@@ -89,7 +89,7 @@ test('adapter echoes generation, corrects optimistic state, no status polling', 
   assert.match(adapter, /invalidateSession\(session\)/);
   assert.match(adapter, /owner\.generation !== generation/);
   assert.ok(!adapter.includes('}, 250)'));
-  assert.ok(adapter.includes('}, 1000)'), 'only slow fallback if events unavailable');
+  assert.ok(adapter.includes('clampProgressUpdateIntervalMillis(requestedIntervalMs, 1000)'), 'only fallback poll if events unavailable');
   // setStatus ordering for audio<->video position preservation.
   const pause = adapter.indexOf("if (status.shouldPlay === false) result = await this.pauseAsync()");
   const seek = adapter.indexOf('result = await this.setPositionAsync(status.positionMillis)');

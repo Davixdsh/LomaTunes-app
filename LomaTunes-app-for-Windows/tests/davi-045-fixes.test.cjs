@@ -53,7 +53,8 @@ test('videoclip failure: native stage in diagnostics, audio restored, no advance
   assert.match(web, /webvideo load error code=/);
   assert.match(web, /webvideo loaded natural=/);
   const adapter = read(W + 'src/adapters/expo-av.windows.js');
-  assert.match(adapter, /nativeLog: status\.nativeLog/);
+  // Error payload (nativeLog included) is built once in playerLogic.
+  assert.match(adapter, /videoErrorPayload\(error\)/);
 });
 
 test('fullscreen: explicit backdrop geometry and late bounce resize', () => {

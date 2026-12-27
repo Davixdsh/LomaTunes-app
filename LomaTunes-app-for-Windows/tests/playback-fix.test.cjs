@@ -118,7 +118,7 @@ test('adapter: no 250ms polling, loading first, timeout, timers stop', () => {
   const src = read('src/adapters/expo-av.windows.js');
   assert.ok(!src.includes('}, 250)'), 'redundant 250ms polling must be gone');
   assert.ok(src.includes('eventBridgeSubscribed'));
-  assert.ok(src.includes('}, 1000)'), 'fallback poll only, at 1s');
+  assert.ok(src.includes('clampProgressUpdateIntervalMillis(requestedIntervalMs, 1000)'), 'fallback poll only, requested interval else 1s');
   assert.ok(src.includes('dispatch(loadingStatus('));
   assert.ok(src.includes('PLAYER_LOAD_TIMEOUT'));
   assert.ok(src.includes('stopPolling()'));
@@ -206,7 +206,7 @@ test('adapter: stale handle cannot drive the single native engine', () => {
 
 test('finish is one-shot: adapter dedupes, native play-after-end never restarts', () => {
   const adapter = read('src/adapters/expo-av.windows.js');
-  assert.match(adapter, /lastFinishedGeneration/);
+  assert.match(adapter, /createStatusDispatchGate/);
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(engine, /m_endedGeneration/);
   assert.match(engine, /EmitStatus\(true\); \/\/ re-report the end/);

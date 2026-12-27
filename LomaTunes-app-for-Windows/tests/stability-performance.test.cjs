@@ -204,8 +204,8 @@ test('prefetch remux-skip keeps its code end to end (Davi 0.6.3)', async () => {
   // clip at 720p, alternateVideo bars a second attempt.
   const playback = android('src/screens/player/usePlayerPlayback.js');
   assert.match(playback, /WEBVIDEO_DECODE_ERROR/);
-  assert.match(playback, /WINDOWS_MP4_INVALID_OUTPUT/);
-  assert.match(playback, /expiredUrl \|\| decodeRejected \|\| invalidRemux/);
+  assert.match(playback, /WINDOWS_\*/);
+  assert.match(playback, /isWindowsVideoRecoveryError\(diagnostic, err\)/);
   assert.match(playback, /!opts\.alternateVideo/);
 });
 test('karaoke and backdrop back to 0.6.2 (optimizations reverted)', () => {

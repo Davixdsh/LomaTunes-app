@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -12,7 +12,7 @@ import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/Pl
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
 import PlayerVideoLoadingOverlay from '../../../LomaTunes-app-for-Android/src/screens/player/PlayerVideoLoadingOverlay';
-import { nativeDiagnostics } from './playerLogic.cjs';
+import { nativeDiagnostics, videoErrorPayload, errorNotificationKey } from './playerLogic.cjs';
 
 /**
  * Windows adaptation of the shared Android video player view: identical
@@ -70,12 +70,49 @@ export default function PlayerVideoView({
   // the previous clip's firstFrameReady=true (no overlay).
   const [firstFrameReady, setFirstFrameReady] = useState(false);
   const [buffering, setBuffering] = useState(false);
+  const errorNotifiedKeyRef = useRef('');
   const [seenGeneration, setSeenGeneration] = useState(videoSource.loadGeneration);
   if (seenGeneration !== videoSource.loadGeneration) {
     setSeenGeneration(videoSource.loadGeneration);
     setFirstFrameReady(false);
     setBuffering(false);
+    errorNotifiedKeyRef.current = '';
   }
+  const generation = videoSource.loadGeneration;
+  // A late callback from the previous clip must not reveal this
+  // clip's surface, flip its buffering overlay, settle its load
+  // gate or report an error into its status handler.
+  const isCurrentGeneration = () =>
+    generation === loadGenerationRef.current;
+  // One failure, one report: onPlaybackStatusUpdate(error) and
+  // onError describe the same failure; reporting both rejected
+  // the gate and then re-entered the status handler after the
+  // gate cleared, driving recovery/diagnostics twice. A loaded
+  // status re-arms it for a later distinct failure.
+  const reportError = (error) => {
+    const failure = videoErrorPayload(error);
+    const key = `${generation}|${errorNotificationKey(failure)}`;
+    if (key === errorNotifiedKeyRef.current) return;
+    errorNotifiedKeyRef.current = key;
+    setBuffering(false);
+    const pending = pendingVideoLoadRef.current;
+    if (pending?.generation === generation) {
+      pending.reject(failure);
+    } else if (!pending && isCurrentGeneration()) {
+      statusHandlerRef.current({
+        isLoaded: false, isPlaying: false, isBuffering: false,
+        mediaType: 'video', generation,
+        error: failure.message,
+        errorCode: failure.code,
+        code: failure.code,
+        httpStatus: failure.httpStatus,
+        diagnostic: failure.diagnostic,
+        stage: failure.stage,
+        nativeLog: failure.nativeLog,
+        ...nativeDiagnostics(failure),
+      });
+    }
+  };
   return (
     <View style={styles.videoContainer} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
       <Video
@@ -87,41 +124,42 @@ export default function PlayerVideoView({
         positionMillis={videoSource.initialPositionMillis || 0}
         useNativeControls={false}
         resizeMode="contain"
-        onReadyForDisplay={() => setFirstFrameReady(true)}
+        // Same 50ms progress interval Android passes: the karaoke/
+        // progress anchor is fed from these samples.
+        progressUpdateIntervalMillis={50}
+        onReadyForDisplay={() => {
+          if (isCurrentGeneration()) setFirstFrameReady(true);
+        }}
         onLoad={status => {
+          if (!isCurrentGeneration()) return;
+          if (status?.error && !status?.isLoaded) {
+            reportError(status);
+            return;
+          }
+          errorNotifiedKeyRef.current = '';
           if (status?.firstFrameReady) setFirstFrameReady(true);
           const pending = pendingVideoLoadRef.current;
-          if (pending?.generation === videoSource.loadGeneration) pending.resolve(status);
+          if (pending?.generation === generation) pending.resolve(status);
         }}
         onError={error => {
-          const pending = pendingVideoLoadRef.current;
-          const failure = error instanceof Error ? error : Object.assign(
-            new Error(String(error?.message || error || 'Falha no videoclipe.')),
-            {
-              code: error?.code || 'PLAYER_LOAD_ERROR',
-              httpStatus: error?.httpStatus || 0,
-              nativeLog: error?.nativeLog || '',
-              ...nativeDiagnostics(error),
-            });
-          if (pending?.generation === videoSource.loadGeneration) pending.reject(failure);
-          else if (!pending && videoSource.loadGeneration === loadGenerationRef.current) {
-            statusHandlerRef.current({ isLoaded: false, error: failure.message, diagnostic: null, nativeLog: failure.nativeLog, ...nativeDiagnostics(failure) });
-          }
+          if (isCurrentGeneration()) reportError(error);
         }}
         onPlaybackStatusUpdate={status => {
+          if (!isCurrentGeneration()) return;
+          if (status?.isLoaded) errorNotifiedKeyRef.current = '';
           // Reveal only on the first-frame signal (or
           // onReadyForDisplay above): loaded+playing can be
           // audible over a frameless grey surface, which is
           // exactly what must stay covered.
           if (status?.firstFrameReady) setFirstFrameReady(true);
-          setBuffering(status?.isBuffering === true);
+          setBuffering(status?.isBuffering === true && !status?.error);
           const pending = pendingVideoLoadRef.current;
-          if (pending?.generation === videoSource.loadGeneration) {
-            if (status.error) pending.reject(Object.assign(new Error(String(status.error)), { code: status.errorCode || 'PLAYER_LOAD_ERROR', httpStatus: status.httpStatus || 0, nativeLog: status.nativeLog || '', ...nativeDiagnostics(status) }));
+          if (pending?.generation === generation) {
+            if (status.error) reportError(status);
             else if (status.isLoaded) pending.resolve(status);
             return;
           }
-          if (!pending && videoSource.loadGeneration === loadGenerationRef.current) statusHandlerRef.current(status);
+          if (!pending) statusHandlerRef.current(status);
         }}
       />
       {(!firstFrameReady || buffering) && (

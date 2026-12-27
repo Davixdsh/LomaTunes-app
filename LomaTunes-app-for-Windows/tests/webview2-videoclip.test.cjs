@@ -546,7 +546,7 @@ test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p fallback', () 
     'utf8');
   assert.match(playback, /Platform\.OS === 'windows' \? '1080p' : '1440p'/);
   assert.match(playback, /prefetchedVideo\.quality === targetVideoQuality/);
-  assert.match(playback, /prefetchedStream\) videoStream = prefetchedStream/);
+  assert.match(playback, /videoStream = prefetchedStream;/);
   const prefetch = fs.readFileSync(path.join(root,
     '../LomaTunes-app-for-Android/src/services/prefetchService.js'),
     'utf8');
@@ -731,7 +731,7 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   // per-generation reset is synchronous during render (no
   // useEffect commit with the previous clip's reveal state).
   assert.doesNotMatch(winView, /isLoaded && status\?\.isPlaying/);
-  assert.match(winView, /setBuffering\(status\?\.isBuffering === true\);/);
+  assert.match(winView, /setBuffering\(status\?\.isBuffering === true && !status\?\.error\);/);
   assert.match(winView, /\(!firstFrameReady \|\| buffering\)/);
   assert.match(winView,
     /if \(seenGeneration !== videoSource\.loadGeneration\) \{\s*setSeenGeneration\(videoSource\.loadGeneration\);\s*setFirstFrameReady\(false\);\s*setBuffering\(false\);/);

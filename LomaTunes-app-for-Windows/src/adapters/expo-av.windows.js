@@ -14,7 +14,7 @@ import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} fro
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import appIdentity from '../appIdentity.json';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
-import {buildLoadRequest, normalizeStatus, statusError, statusLoadError, loadingStatus, nativeDiagnostics} from './playerLogic.cjs';
+import {buildLoadRequest, normalizeStatus, statusError, statusLoadError, loadingStatus, createStatusDispatchGate, clampProgressUpdateIntervalMillis, videoErrorPayload, errorNotificationKey} from './playerLogic.cjs';
 import {createSession, beginLoad, invalidateSession, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
 
 export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch'};
@@ -22,9 +22,12 @@ export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch
 let owner = null; // {onStatus} currently receiving playback events
 const session = createSession(); // single central state/generation guard
 let pollTimer = null;
+let pollIntervalMs = 0;
 let eventBridgeSubscribed = false;
-let lastDispatchedSignature = '';
-let lastFinishedGeneration = null;
+const bridgeSubscriptions = {onPlaybackStatus: false, onMediaButton: false};
+// Identical-repeat suppression + one-shot finish (re-armed by a
+// seek/play back inside the track), shared with the Node tests.
+const dispatchGate = createStatusDispatchGate();
 const mediaButtonListeners = new Set();
 const LOAD_TIMEOUT_MS = 35000; // native timeout is 30s; this only guards a dead bridge
 
@@ -47,32 +50,24 @@ function dispatch(status, generation = status?.generation || session.generation,
   // Late events from a previous track (or after unload) never reach the UI.
   if (!applyNativeStatus(session, generation, status)) return false;
   if (owner && owner.generation !== generation) return false;
-  // didJustFinish is an event, not state: report it once per load
-  // generation. Pause/resume at the end (and the forced correction after
-  // commands) must not re-report the same finish to the shared queue.
-  if (status.didJustFinish) {
-    if (lastFinishedGeneration === generation) {
-      status = {...status, didJustFinish: false};
-    } else {
-      lastFinishedGeneration = generation;
-    }
-  }
-  // Native PositionChanged already arrives ~4x/s; identical repeats only
-  // re-render the whole player (lyrics, queue, HUD) for nothing.
-  const signature = [
-    generation, status.isLoaded, status.firstFrameReady, status.isPlaying, status.isBuffering,
-    status.positionMillis, status.durationMillis, status.didJustFinish,
-    status.errorCode || '', status.transition?.eventSeq || 0,
-    status.transition?.state || '', status.transition?.event || '',
-  ].join('|');
-  if (!force && signature === lastDispatchedSignature) return true;
-  lastDispatchedSignature = signature;
-  owner?.onStatus?.(status);
+  // No listener attached yet: do not consume the signature or the
+  // one-shot finish, or the callback registered a tick later
+  // would never see this state/event.
+  if (!owner?.onStatus) return false;
+  // Identical repeats only re-render the whole player (lyrics,
+  // queue, HUD) for nothing; the gate signature covers every
+  // field a consumer reacts to, and didJustFinish is reported
+  // once per generation until a seek/play back inside the track
+  // re-arms it (pause/resume at the end never re-reports).
+  const accepted = dispatchGate.accept(status, generation, force);
+  if (!accepted) return true;
+  owner.onStatus(accepted);
   return true;
 }
 
 function stopPolling() {
   if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  pollIntervalMs = 0;
 }
 
 // Shared mediaService still applies a few optimistic values after awaiting
@@ -108,20 +103,28 @@ export async function togglePlayerMute() {
 }
 
 function ensureEventBridge() {
-  if (ensureEventBridge.done || !NativeLomaTunesPlayer) return eventBridgeSubscribed;
-  ensureEventBridge.done = true;
+  if (!NativeLomaTunesPlayer) return eventBridgeSubscribed;
+  // Per-event flags, retried on the next call: marking the bridge
+  // "done" before subscribing meant one not-yet-ready emitter (or
+  // a throwing addListener) disabled native events for the whole
+  // session and left only the slow fallback poll.
   const subscribe = (event, handler) => {
-    // Codegen EventEmitters are exposed directly on the TurboModule.
-    const emitter = NativeLomaTunesPlayer[event];
-    if (emitter && typeof emitter.addListener === 'function') {
-      emitter.addListener(handler);
-      return true;
+    if (bridgeSubscriptions[event]) return true;
+    try {
+      // Codegen EventEmitters are exposed directly on the TurboModule.
+      const emitter = NativeLomaTunesPlayer[event];
+      if (emitter && typeof emitter.addListener === 'function') {
+        emitter.addListener(handler);
+      } else if (typeof NativeLomaTunesPlayer.addListener === 'function') {
+        NativeLomaTunesPlayer.addListener(event, handler);
+      } else {
+        return false;
+      }
+    } catch (_) {
+      return false;
     }
-    if (typeof NativeLomaTunesPlayer.addListener === 'function') {
-      NativeLomaTunesPlayer.addListener(event, handler);
-      return true;
-    }
-    return false;
+    bridgeSubscriptions[event] = true;
+    return true;
   };
   eventBridgeSubscribed = subscribe('onPlaybackStatus',
     raw => dispatch(normalizeStatus(raw)));
@@ -140,12 +143,19 @@ export function onMediaButton(callback) {
   return () => mediaButtonListeners.delete(callback);
 }
 
-function startPolling() {
+function startPolling(requestedIntervalMs = 0) {
   // Native events (PositionChanged/PlaybackStateChanged/MediaOpened/
   // MediaFailed) are the source of truth. Polling on top of them doubled
   // every status update and re-rendered the player ~8x/s. Only fall back
-  // to a slow poll if the event bridge could not subscribe at all.
-  if (pollTimer || eventBridgeSubscribed) return;
+  // to polling if the event bridge could not subscribe at all, at
+  // the progress interval the caller asked expo-av for (shared
+  // code requests 50ms for the karaoke/progress anchor; the old
+  // fixed 1s poll silently ignored it), else a slow 1s.
+  if (eventBridgeSubscribed) { stopPolling(); return; }
+  const intervalMs = clampProgressUpdateIntervalMillis(requestedIntervalMs, 1000);
+  if (pollTimer && pollIntervalMs === intervalMs) return;
+  stopPolling();
+  pollIntervalMs = intervalMs;
   pollTimer = setInterval(async () => {
     if (!owner) { stopPolling(); return; }
     const generation = session.generation;
@@ -154,7 +164,7 @@ function startPolling() {
       dispatch(status, generation);
       if (status.error && !status.isLoaded) stopPolling();
     } catch (_) { stopPolling(); }
-  }, 1000);
+  }, intervalMs);
 }
 
 class PlaybackHandle {
@@ -162,8 +172,24 @@ class PlaybackHandle {
     this.mediaType = mediaType;
     this.onStatus = null;
     this.loaded = false;
+    this.progressUpdateIntervalMillis = 0;
   }
   setOnPlaybackStatusUpdate(callback) { this.onStatus = callback; }
+  // Definitive load failure of the CURRENT generation: release
+  // ownership so no dead handle keeps receiving events, and
+  // unload the native source only when one was actually handed
+  // to the engine. A guard rejection before the native load
+  // (incompatible format / page URL) must not unload the audio
+  // that is still playing underneath the failed flip.
+  failCurrentLoad(generation, nativeAttempted) {
+    if (generation !== session.generation) return;
+    invalidateSession(session);
+    if (owner === this) owner = null;
+    this.loaded = false;
+    stopPolling();
+    dispatchGate.resetSignature();
+    if (nativeAttempted) call('unload').catch(() => {});
+  }
   async loadAsync(source, initialStatus = {}, onStatus) {
     ensureEventBridge();
     if (onStatus) this.onStatus = onStatus;
@@ -171,12 +197,15 @@ class PlaybackHandle {
     const generation = beginLoad(session, source, null, -1, this.mediaType);
     this.generation = generation;
     this.loaded = false;
-    lastDispatchedSignature = '';
+    this.progressUpdateIntervalMillis = clampProgressUpdateIntervalMillis(
+      initialStatus.progressUpdateIntervalMillis);
+    dispatchGate.resetSignature();
     // Honest loading state first: controls stay visible and no code path
     // can mistake this for playing before native MediaOpened.
     dispatch(loadingStatus(this.mediaType, generation), generation);
-    startPolling();
+    startPolling(this.progressUpdateIntervalMillis);
     let timeoutTimer = null;
+    let nativeAttempted = false;
     let status;
     try {
       // Inside the try: the Windows MP4-only guard in
@@ -199,6 +228,7 @@ class PlaybackHandle {
           )), LOAD_TIMEOUT_MS);
         }),
       ]);
+      nativeAttempted = true;
       status = await loadNative(request);
       // No fallback in Testing: AUDIO_ENGINE_* failures surface
       // as-is with their structured diagnostic (status.diagnostic).
@@ -208,16 +238,15 @@ class PlaybackHandle {
           isLoaded: false, isPlaying: false, isBuffering: false,
           mediaType: this.mediaType, generation,
           error: error?.message || String(error),
-          errorCode: error?.code || 'PLAYER_LOAD_ERROR',
+          errorCode: error?.code || error?.errorCode || 'PLAYER_LOAD_ERROR',
+          httpStatus: error?.httpStatus || 0,
           audioEngine: !!error?.diagnostic,
           diagnostic: error?.diagnostic || null,
           nativeLog: error?.nativeLog || '',
         }), generation, true);
-        // A timed-out native load must not open later behind an error UI.
-        invalidateSession(session);
-        if (owner === this) owner = null;
-        stopPolling();
-        call('unload').catch(() => {});
+        // A timed-out native load must not open later behind an
+        // error UI; a pre-native guard rejection unloads nothing.
+        this.failCurrentLoad(generation, nativeAttempted);
       }
       throw error;
     } finally {
@@ -229,13 +258,15 @@ class PlaybackHandle {
     if (generation !== session.generation) { this.loaded = false; return status; }
     this.loaded = status.isLoaded;
     dispatch(status, generation, true);
-    scheduleNativeCorrection(generation);
     const error = statusError(status);
-    if (error && !status.isLoaded) { stopPolling(); throw error; }
-    if (!status.isLoaded) {
-      stopPolling();
-      throw statusLoadError(status);
+    if ((error && !status.isLoaded) || !status.isLoaded) {
+      // Same release as the throw path: a failed native source
+      // must not stay the owner (dead surface, events routed to
+      // a handle shared code already abandoned).
+      this.failCurrentLoad(generation, true);
+      throw error || statusLoadError(status);
     }
+    scheduleNativeCorrection(generation);
     return status;
   }
   // One native engine backs every handle. Only the current owner may drive
@@ -280,18 +311,43 @@ class PlaybackHandle {
     if (!this.isCurrent()) return this.staleStatus();
     owner = null;
     stopPolling();
-    lastDispatchedSignature = '';
+    dispatchGate.reset();
     // Invalidate before the native call: any queued MediaOpened/status event
     // for the old source is stale by the time it reaches JS.
     invalidateSession(session);
-    return call('unload');
+    // Best effort: unloading an already-dead native source must
+    // not reject into shared code paths that await it before a
+    // load (that turned cleanup into a load failure).
+    try {
+      return await call('unload');
+    } catch (_) {
+      return this.staleStatus();
+    }
   }
-  async setPositionAsync(positionMillis) { return this.command('seekTo', positionMillis); }
-  async setVolumeAsync(volume) { return this.command('setVolume', volume); }
+  async setPositionAsync(positionMillis) {
+    const target = Math.max(0, Number(positionMillis) || 0);
+    // Seeking back inside the track re-arms the one-shot finish.
+    if (this.isCurrent()) {
+      dispatchGate.noteSeek(this.generation, target, session.durationMs);
+    }
+    return this.command('seekTo', target);
+  }
+  async setVolumeAsync(volume) {
+    return this.command('setVolume',
+      Math.min(1, Math.max(0, Number(volume) || 0)));
+  }
   async setIsMutedAsync(muted) { return this.command('setMuted', muted); }
-  async setRateAsync(rate) { return this.command('setRate', rate); }
+  async setRateAsync(rate) {
+    return this.command('setRate',
+      Number(rate) > 0 ? Math.min(4, Number(rate)) : 1);
+  }
   async replayAsync() { await this.setPositionAsync(0); return this.playAsync(); }
   async setStatusAsync(status = {}) {
+    if (Number.isFinite(status.progressUpdateIntervalMillis)) {
+      this.progressUpdateIntervalMillis =
+        clampProgressUpdateIntervalMillis(status.progressUpdateIntervalMillis);
+      if (this.isCurrent()) startPolling(this.progressUpdateIntervalMillis);
+    }
     // Pause first when requested, seek while still, then play last. The
     // shared audio<->video switch relies on this ordering to preserve the
     // aligned position without a burst of audio from the old position.
@@ -330,14 +386,15 @@ export const Video = forwardRef(function Video(props, ref) {
   if (!handleRef.current) handleRef.current = new PlaybackHandle('video');
   const handle = handleRef.current;
   const {source, style, resizeMode, shouldPlay, positionMillis, onLoad, onError, onReadyForDisplay,
-    onPlaybackStatusUpdate} = props;
-  const sourceKey = `${source?.uri || ''}#${source?.loadGeneration ?? ''}`;
+    onPlaybackStatusUpdate, progressUpdateIntervalMillis} = props;
+  const sourceKey = `${source?.uri || ''}#${source?.loadGeneration ?? ''}#${source?.trackId || ''}`;
   // Davi 0.5.8: audio restored but the grey clip surface stayed.
   // The native view collapses on active=false; a failed load must
   // deactivate it here too, not rely only on React unmounting the
   // island (which can outlive the component on RNW Composition).
   const [surfaceActive, setSurfaceActive] = useState(true);
   const firstFrameNotifiedRef = useRef(false);
+  const errorNotifiedKeyRef = useRef('');
   // Synchronous reset during render, not useEffect: the new
   // source must not paint one commit with the previous clip's
   // surfaceActive=false (missing surface) or a stale
@@ -348,29 +405,35 @@ export const Video = forwardRef(function Video(props, ref) {
     setSeenSourceKey(sourceKey);
     setSurfaceActive(true);
     firstFrameNotifiedRef.current = false;
+    errorNotifiedKeyRef.current = '';
   }
 
   useImperativeHandle(ref, () => handle, [handle]);
 
   useEffect(() => {
     let alive = true;
+    // One failure, one onError: the native error status and the
+    // loadAsync rejection describe the same failure, and firing
+    // both drove the shared recovery/diagnostic twice. A loaded
+    // status re-arms it for a later, distinct failure.
+    const notifyError = (error) => {
+      if (!alive) return;
+      const payload = videoErrorPayload(error);
+      const key = errorNotificationKey(payload);
+      if (key === errorNotifiedKeyRef.current) return;
+      errorNotifiedKeyRef.current = key;
+      setSurfaceActive(false);
+      onError?.(payload);
+    };
     handle.onStatus = status => {
       if (!alive) return;
+      if (status.isLoaded) errorNotifiedKeyRef.current = '';
       if (status.firstFrameReady && !firstFrameNotifiedRef.current) {
         firstFrameNotifiedRef.current = true;
         onReadyForDisplay?.(status);
       }
       onPlaybackStatusUpdate?.(status);
-      if (status.error && !status.isLoaded) {
-        setSurfaceActive(false);
-        onError?.({
-          message: status.error,
-          code: status.errorCode || 'PLAYER_LOAD_ERROR',
-          httpStatus: status.httpStatus || 0,
-          nativeLog: status.nativeLog || '',
-          ...nativeDiagnostics(status),
-        });
-      }
+      if (status.error && !status.isLoaded) notifyError(status);
     };
     if (source?.uri) {
       handle
@@ -380,6 +443,7 @@ export const Video = forwardRef(function Video(props, ref) {
           positionMillis: Number.isFinite(positionMillis)
             ? positionMillis
             : source?.initialPositionMillis,
+          progressUpdateIntervalMillis,
         })
         .then(status => {
           if (!alive) return;
@@ -389,9 +453,19 @@ export const Video = forwardRef(function Video(props, ref) {
           }
           onLoad?.(status);
         })
-        .catch(error => { setSurfaceActive(false); if (alive) onError?.(error); });
+        // Stale catch: a superseded load rejecting late must not
+        // deactivate the NEW clip's surface (or report its error).
+        .catch(error => { if (alive) notifyError(error); });
     }
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      // Unmount unload: leaving the player (or a source change)
+      // must not leave the clip playing on the single native
+      // engine behind the next screen. unloadAsync is a no-op
+      // for a stale handle, so a flip back to audio (audio
+      // already owns the engine) is never silenced here.
+      handle.unloadAsync().catch(() => {});
+    };
     // sourceKey captures uri+generation; callbacks are read fresh via refs
     // in shared code (statusHandlerRef), matching Android behaviour.
     // eslint-disable-next-line react-hooks/exhaustive-deps

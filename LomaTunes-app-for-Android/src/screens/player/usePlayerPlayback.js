@@ -28,7 +28,7 @@ import { identify as identifyTrackCentral } from '../../services/trackIdentifica
 import { getSongPreferences, sourcePairKey } from '../../services/musicPreferencesService';
 import { trackIdentityKey } from '../../services/recommendationService';
 import { alignedPlaybackPosition } from '../../utils/playbackAlignment';
-import { officialClipCounterpart, officialAudioCounterpart, audioClipSegmentMap, translateSegmentPositionMs } from '../../utils/counterpartSync';
+import { officialClipCounterpart, officialAudioCounterpart, audioClipSegmentMap, translateSegmentPositionMs, clampTimelinePositionMs } from '../../utils/counterpartSync';
 import { createFinishGuard, isAtTrackEnd, reanchorPosition } from '../../utils/playbackClock';
 import { createPlaybackSource, sameVideoUri } from '../../utils/streamMetadata';
 import { createVideoLoadGate } from '../../utils/videoLoadGate';
@@ -85,6 +85,99 @@ const ALTERNATE_VIDEO_CODES = new Set([
   'INNERTUBE_TIMEOUT', 'INNERTUBE_EXTRACTION_ERROR', 'STREAM_TIMEOUT',
   'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT',
 ]);
+
+/**
+ * Windows clip failures one alternate extraction of the SAME
+ * clip (720p, alternate client, caches invalidated) can
+ * plausibly fix: an expired/refused signed URL, a decode
+ * rejection, a remux/FFmpeg failure, a network failure during
+ * extraction, a Windows format/stream refusal, or the MP4
+ * codec guard rejecting the delivered format. Permanent
+ * answers (no counterpart, unavailable video, cancellation)
+ * never retry. Exported for the behavioral tests.
+ */
+export function isWindowsVideoRecoveryError(diagnostic, error) {
+  const codes = [diagnostic?.code, error?.code, error?.errorCode]
+    .filter(Boolean).map((code) => String(code));
+  const httpStatus = getHttpStatus(diagnostic) || error?.httpStatus || 0;
+  if ([403, 410].includes(httpStatus)) return true;
+  return codes.some((code) =>
+    code.startsWith('FFMPEG_') || code.startsWith('WINDOWS_')
+    || code === 'NETWORK_ERROR' || code === 'WEBVIDEO_NETWORK_ERROR'
+    || code === 'WEBVIDEO_DECODE_ERROR' || code === 'STREAM_URL_EXPIRED'
+    || code === 'STREAM_TIMEOUT' || code === 'STREAM_INCOMPATIBLE_FORMAT'
+    || code === 'PLAYER_LOAD_ERROR' || code === 'PLAYER_LOAD_TIMEOUT');
+}
+
+/**
+ * Rebuild a prefetched clip stream for createPlaybackSource,
+ * preserving every extraction field the codec guard and the
+ * quality log key on. Dropping vcodec/acodec/format here made
+ * a known video-only or non-AVC prefetch look like unknown
+ * metadata and sail past the Windows MP4 guard.
+ */
+export function buildPrefetchedVideoStream(prefetchedVideo, videoUri) {
+  if (!prefetchedVideo?.url
+      || !sameVideoUri(prefetchedVideo.mediaUrl, videoUri)) return null;
+  const format = prefetchedVideo.format
+    && typeof prefetchedVideo.format === 'object'
+    ? prefetchedVideo.format : {};
+  return {
+    success: true,
+    url: prefetchedVideo.url,
+    headers: prefetchedVideo.headers,
+    ext: prefetchedVideo.ext || format.ext,
+    protocol: prefetchedVideo.protocol || format.protocol,
+    playback_ext: prefetchedVideo.playback_ext || format.playback_ext,
+    mimeType: prefetchedVideo.mimeType || prefetchedVideo.mime_type
+      || format.mime_type || format.mimeType,
+    vcodec: prefetchedVideo.vcodec || format.vcodec || '',
+    acodec: prefetchedVideo.acodec || format.acodec || '',
+    width: Number(prefetchedVideo.width || format.width) || 0,
+    height: Number(prefetchedVideo.height || format.height) || 0,
+    fps: Number(prefetchedVideo.fps || format.fps) || 0,
+    quality: prefetchedVideo.quality || format.quality || '',
+    formatId: prefetchedVideo.formatId || prefetchedVideo.format_id
+      || format.formatId || format.format_id || '',
+    duration: Number(prefetchedVideo.duration || format.duration) || 0,
+    format: {
+      ...format,
+      vcodec: prefetchedVideo.vcodec || format.vcodec || '',
+      acodec: prefetchedVideo.acodec || format.acodec || '',
+    },
+    obtainedAt: prefetchedVideo.obtainedAt,
+    expiresAt: prefetchedVideo.expiresAt,
+    prefetched: true,
+  };
+}
+
+/** Quality/codec evidence for the clip logs (never the URL). */
+export function videoQualityLogDetail(stream, targetQuality) {
+  const format = stream?.format && typeof stream.format === 'object'
+    ? stream.format : {};
+  return {
+    targetQuality: targetQuality || null,
+    quality: stream?.quality || format.quality || null,
+    width: Number(stream?.width || format.width) || null,
+    height: Number(stream?.height || format.height) || null,
+    vcodec: stream?.vcodec || format.vcodec || null,
+    acodec: stream?.acodec || format.acodec || null,
+    ext: stream?.ext || format.ext || null,
+    prefetched: stream?.prefetched === true,
+  };
+}
+
+/**
+ * Seek target clamped inside the known timeline. An unknown
+ * duration must not clamp every seek to 0 (the old
+ * Math.min(duration || 0, target)); the last known duration
+ * is the fallback ceiling.
+ */
+export function clampSeekTargetMs(targetMs, durationMs, lastKnownDurationMs) {
+  const ceiling = Number(durationMs) > 0
+    ? Number(durationMs) : Number(lastKnownDurationMs) || 0;
+  return clampTimelinePositionMs(targetMs, ceiling);
+}
 
 /**
  * Player playback: load/play (audio and video), play/pause,
@@ -826,19 +919,8 @@ export default function usePlayerPlayback({
         }
         const videoUri = videoResolution.uri;
         const targetVideoQuality = Platform.OS === 'windows' ? '1080p' : '1440p';
-        const prefetchedStream = prefetchedVideo?.url && sameVideoUri(prefetchedVideo.mediaUrl, videoUri)
-          ? {
-            success: true,
-            url: prefetchedVideo.url,
-            headers: prefetchedVideo.headers,
-            ext: prefetchedVideo.ext,
-            protocol: prefetchedVideo.protocol,
-            playback_ext: prefetchedVideo.playback_ext,
-            mimeType: prefetchedVideo.mimeType,
-            obtainedAt: prefetchedVideo.obtainedAt,
-            expiresAt: prefetchedVideo.expiresAt,
-            prefetched: true,
-          } : null;
+        const prefetchedStream = buildPrefetchedVideoStream(
+          prefetchedVideo, videoUri);
         videoStream = prefetchedStream && prefetchedVideo.quality === targetVideoQuality
           ? prefetchedStream
           : await getStreamUrl(videoUri, 'video', {
@@ -862,9 +944,25 @@ export default function usePlayerPlayback({
             videoId: videoResolution?.videoId || null,
             fonte: videoResolution?.kind || 'original',
             fallback: videoResolution?.fallback === true,
+            code: videoStream?.success ? null : videoStream?.code || null,
+            ...videoQualityLogDetail(videoStream,
+              opts.alternateVideo === true ? '720p' : targetVideoQuality),
           },
         });
-        if ((!videoStream?.success || !videoStream.url) && prefetchedStream) videoStream = prefetchedStream;
+        if ((!videoStream?.success || !videoStream.url) && prefetchedStream) {
+          // Fresh extraction failed: the prefetched copy is used
+          // even when its quality differs from the target. Log
+          // the quality actually playing, not the requested one.
+          logEvent('PLAYER', 'URL de vídeo fresca falhou; usando a pré-carregada', {
+            level: 'warn',
+            detail: {
+              videoId: videoResolution?.videoId || null,
+              code: videoStream?.code || null,
+              ...videoQualityLogDetail(prefetchedStream, targetVideoQuality),
+            },
+          });
+          videoStream = prefetchedStream;
+        }
         if (!videoStream?.success || !videoStream.url) {
           console.log(`[MODE SWITCH] Video preparation failed: ${videoStream?.code || 'UNKNOWN'}`);
           console.log(`[MODE SWITCH] Error: ${videoStream?.error}`);
@@ -938,6 +1036,9 @@ export default function usePlayerPlayback({
           const applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: clipPosition });
           if (applied?.isLoaded === false) {
             throw Object.assign(new Error(applied.error || 'O player rejeitou a reprodução do clipe.'), {
+              code: applied.errorCode || applied.code || 'PLAYER_LOAD_ERROR',
+              errorCode: applied.errorCode || applied.code || 'PLAYER_LOAD_ERROR',
+              diagnostic: applied.diagnostic || null,
               nativeLog: applied.nativeLog || '',
               httpStatus: applied.httpStatus || 0,
               ...(applied.nativeError != null ? { nativeError: applied.nativeError } : {}),
@@ -947,9 +1048,11 @@ export default function usePlayerPlayback({
           }
         } catch (error) {
           if (audioWasPlaying) await resumeAudio();
-          // Rewrapping must not drop the native evidence of the failure.
+          // Rewrapping must not drop the native evidence -- or
+          // overwrite the real code (WEBVIDEO_*/FFMPEG_*/...)
+          // with a generic one the recovery ladder cannot match.
           throw Object.assign(error, {
-            code: 'PLAYER_LOAD_ERROR',
+            code: error.code || error.errorCode || 'PLAYER_LOAD_ERROR',
             nativeLog: error.nativeLog || '',
             httpStatus: error.httpStatus || 0,
           });
@@ -958,7 +1061,7 @@ export default function usePlayerPlayback({
         mediaTypeRef.current = 'video';
         videoLoadedAtRef.current = monotonicNowMs();
         await stopAudio();
-        logEvent('PLAYER', 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', videoId: videoResolution.videoId, sourceType: videoPayload.overrideFileExtensionAndroid } });
+        logEvent('PLAYER', 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', videoId: videoResolution.videoId, sourceType: videoPayload.overrideFileExtensionAndroid, ...videoQualityLogDetail(videoStream, opts.alternateVideo === true ? '720p' : targetVideoQuality) } });
       } else {
         // Audio uses the global instance and continues when leaving the Player.
         console.log(`[MODE SWITCH] Preparing audio...`);
@@ -1128,24 +1231,22 @@ export default function usePlayerPlayback({
         // different height/client can plausibly fix -- an expired
         // signed URL (403/410 from the native Range proxy), a
         // decode rejection of the delivered MP4 (element code3/4),
-        // or a remux whose output failed structural validation.
-        // Fresh extraction of the SAME clip (counterpart identity
-        // and excludedVideoId preserved, never a new search) at
-        // 720p, muxed-preferred, with every cached copy
-        // invalidated; alternateVideo bars a second recovery, and
-        // any other failure keeps the one-attempt containment and
-        // returns to audio.
-        const expiredUrl = diagnostic.code === 'STREAM_URL_EXPIRED'
-          || err.code === 'STREAM_URL_EXPIRED'
-          || [403, 410].includes(getHttpStatus(diagnostic) || err.httpStatus);
-        const decodeRejected = diagnostic.code === 'WEBVIDEO_DECODE_ERROR'
-          || err.code === 'WEBVIDEO_DECODE_ERROR';
-        const invalidRemux = ['WINDOWS_MP4_INVALID_OUTPUT', 'FFMPEG_REMUX_FAILED']
-          .includes(diagnostic.code) || ['WINDOWS_MP4_INVALID_OUTPUT', 'FFMPEG_REMUX_FAILED'].includes(err.code);
+        // a remux/FFmpeg or Windows format/stream failure, a
+        // network failure during extraction, or the codec guard
+        // rejecting the delivered format (see
+        // isWindowsVideoRecoveryError; FFMPEG_*/WINDOWS_*/NETWORK
+        // included). Extraction-stage failures count too: they
+        // used to return straight to audio because videoStream
+        // had not succeeded yet. Fresh extraction of the SAME
+        // clip (counterpart identity and excludedVideoId
+        // preserved, never a new search) at 720p,
+        // muxed-preferred, with every cached copy invalidated;
+        // alternateVideo bars a second recovery, and any other
+        // failure keeps the one-attempt containment and returns
+        // to audio.
         if (Platform.OS === 'windows' && localAvailable
-            && (expiredUrl || decodeRejected || invalidRemux)
-            && !opts.alternateVideo
-            && (videoStream?.success || invalidRemux)) {
+            && isWindowsVideoRecoveryError(diagnostic, err)
+            && !opts.alternateVideo) {
           invalidateStreamCache(videoResolution.uri, 'video');
           clearPrefetchState(track, 'video');
           logEvent('PLAYER', 'Videoclipe recusado; tentando o mesmo clipe em 720p', {
@@ -1566,9 +1667,17 @@ export default function usePlayerPlayback({
       setError(null);
     }
     if (status.isLoaded) {
+      // Clamp the sample inside its own timeline: a native
+      // position past the duration (end overshoot, seek race)
+      // must not publish progress over 100% or anchor karaoke
+      // beyond the track. Crossfade notePosition keeps the
+      // status duration exactly as reported (0 = unknown).
+      const statusDurationMs = Math.max(0, status.durationMillis || 0);
+      const sampleMs = clampTimelinePositionMs(
+        status.positionMillis || 0, statusDurationMs);
       audioTransitionRef.current.notePosition({
-        positionMs: status.positionMillis || 0,
-        durationMs: status.durationMillis || 0,
+        positionMs: sampleMs,
+        durationMs: statusDurationMs,
       });
       if (!audioTransitionRef.current.isPrepared()
         && playerSettingsRef.current?.audioTransitionMode
@@ -1581,16 +1690,15 @@ export default function usePlayerPlayback({
         logEvent('REFRESH', 'URL renovada carregada pelo player de vídeo', { level: 'success', detail: { operationId: videoSource.refreshOperationId, type: 'video', stage: 'used' } });
         videoRefreshLoggedRef.current = videoSource.refreshOperationId;
       }
-      const sampleMs = status.positionMillis || 0;
       positionRef.current = sampleMs;
       // Fresh anchor for karaoke/progress on EVERY native sample
-      // (every 50ms), not only the 500ms React position publish below:
-      // interpolating from a half-second-old anchor made the fill
-      // jump in steps instead of flowing like the reference --p.
+      // (every 50ms), not only the 1s React position publish below:
+      // interpolating from a stale anchor made the fill jump in
+      // steps instead of flowing like the reference --p.
       if (playbackClockRef) {
         playbackClockRef.current = reanchorPosition(
           playbackClockRef.current, sampleMs, monotonicNowMs(),
-          status.isPlaying === true, status.durationMillis || 0,
+          status.isPlaying === true, statusDurationMs,
         );
       }
       const publishNow = monotonicNowMs();
@@ -1602,9 +1710,13 @@ export default function usePlayerPlayback({
         setPosition(sampleMs);
       }
       // Samples arrive every 50ms: only publish state that changed, so
-      // the anchor stays fresh without 20 React renders/s.
-      if ((status.durationMillis || 0) !== duration) setDuration(status.durationMillis || 0);
-      lastKnownDurationMs = status.durationMillis || lastKnownDurationMs;
+      // the anchor stays fresh without 20 React renders/s. A 0
+      // duration sample (metadata not probed yet) never collapses
+      // a known timeline to 0:00; the positive sample replaces it.
+      if (statusDurationMs > 0 && statusDurationMs !== duration) {
+        setDuration(statusDurationMs);
+      }
+      lastKnownDurationMs = statusDurationMs || lastKnownDurationMs;
       if (status.isPlaying !== isPlayingRef.current) setIsPlaying(status.isPlaying);
       isPlayingRef.current = status.isPlaying;
       reportYouTubeHistory(currentTrackRef.current, status);
@@ -1615,8 +1727,8 @@ export default function usePlayerPlayback({
       const missedFinish = !status.didJustFinish && !status.isPlaying &&
         desiredPlayingRef.current && !isLoadingRef.current &&
         !modeSwitchingRef.current && !pendingVideoLoadRef.current &&
-        (status.durationMillis || 0) > 0 &&
-        (status.positionMillis || 0) >= (status.durationMillis || 0) - 500 &&
+        statusDurationMs > 0 &&
+        sampleMs >= statusDurationMs - 500 &&
         positionRef.current > 1000;
       if ((status.didJustFinish || missedFinish) && !transitionCompletedNow) {
         if (audioTransitionRef.current.shouldSuppressFinish()) {
@@ -1636,8 +1748,8 @@ export default function usePlayerPlayback({
         // source. Advancing then skips to the next song's audio -- the
         // exact flip failure Davi reported. Only a finish at the real
         // end, outside any load/switch, advances the queue.
-        const finishDuration = status.durationMillis || lastKnownDurationMs || 0;
-        const finishPosition = status.positionMillis || 0;
+        const finishDuration = statusDurationMs || lastKnownDurationMs || 0;
+        const finishPosition = sampleMs;
         const justFlippedToVideo = mediaTypeRef.current === 'video' &&
           monotonicNowMs() - videoLoadedAtRef.current < 5000;
         const spuriousFinish = isLoadingRef.current || modeSwitchingRef.current
@@ -1944,7 +2056,7 @@ export default function usePlayerPlayback({
   };
 
   const formatTime = (ms) => {
-    if (!ms || !isFinite(ms)) return '0:00';
+    if (!ms || !isFinite(ms) || ms < 0) return '0:00';
     const seconds = Math.floor(ms / 1000);
     return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   };
@@ -1964,7 +2076,7 @@ export default function usePlayerPlayback({
       return;
     }
     const type = mediaTypeRef.current;
-    const clamped = Math.max(0, Math.min(duration || 0, targetMs || 0));
+    const clamped = clampSeekTargetMs(targetMs, duration, lastKnownDurationMs);
     const epoch = ++seekEpochRef.current;
     const trackAtStart = currentTrackRef.current;
     const previewAtStart = seekPreviewRef.current;
@@ -2034,11 +2146,13 @@ export default function usePlayerPlayback({
 
   const handleSeekDirection = useCallback((direction) => {
     if (direction !== 'LEFT' && direction !== 'RIGHT') return false;
-    if (!(duration > 0)) return false;
+    const effectiveDuration = duration > 0 ? duration : lastKnownDurationMs;
+    if (!(effectiveDuration > 0)) return false;
     const base = seekPreviewRef.current != null ? seekPreviewRef.current : positionRef.current;
     // Steps proportional to the duration (minimum 5s) for comfortable seeking.
-    const step = Math.max(SEEK_MIN_STEP_MS, Math.round(duration / 80));
-    const nextPosition = Math.min(duration, Math.max(0, base + (direction === 'RIGHT' ? step : -step)));
+    const step = Math.max(SEEK_MIN_STEP_MS, Math.round(effectiveDuration / 80));
+    const nextPosition = clampTimelinePositionMs(
+      base + (direction === 'RIGHT' ? step : -step), effectiveDuration);
     if (nextPosition === base) return false;
     seekPreviewRef.current = nextPosition;
     setSeekPreviewMs(nextPosition);
@@ -2052,9 +2166,10 @@ export default function usePlayerPlayback({
 
   const handleBarTouchSeek = useCallback((event) => {
     const locationX = event?.nativeEvent?.locationX;
-    if (locationX == null || !(duration > 0) || !seekBarWidthRef.current) return;
+    const effectiveDuration = duration > 0 ? duration : lastKnownDurationMs;
+    if (locationX == null || !(effectiveDuration > 0) || !seekBarWidthRef.current) return;
     const ratio = Math.max(0, Math.min(1, locationX / seekBarWidthRef.current));
-    commitSeek(ratio * duration);
+    commitSeek(ratio * effectiveDuration);
   }, [duration, commitSeek]);
 
   return {

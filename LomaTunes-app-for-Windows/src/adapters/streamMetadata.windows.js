@@ -31,7 +31,8 @@ export function parseDurationMs(value) {
   if (typeof value === 'string' && value.includes(':')) {
     const parts = value.split(':').map((part) => Number(part));
     if (parts.length >= 2 && parts.length <= 3
-      && parts.every((part) => Number.isFinite(part) && part >= 0)) {
+      && parts.every((part) => Number.isFinite(part) && part >= 0)
+      && parts.slice(1).every((part) => part < 60)) {
       const seconds = parts.reduce((acc, part) => acc * 60 + part, 0);
       return seconds > 0 ? Math.round(seconds * 1000) : 0;
     }
@@ -66,7 +67,8 @@ export function sameVideoUri(a, b) {
   if (!a || !b) return false;
   if (a === b) return true;
   const id = (uri) => {
-    const match = String(uri).match(/(?:[?&]v=|youtu\.be\/)([A-Za-z0-9_-]{11})/);
+    const match = String(uri).match(
+      /(?:[?&]v=|youtu\.be\/|\/(?:shorts|live|embed|v|clip)\/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])/);
     return match ? match[1] : null;
   };
   const left = id(a); const right = id(b);
@@ -93,55 +95,86 @@ function incompatibleVideoError() {
  * carry no extension and sometimes no codec metadata; unknown is
  * allowed through and the native decode error stays specific.
  */
+function codecOf(stream, format, key) {
+  return String(format?.[key] || stream?.[key] || '').trim().toLowerCase();
+}
+
 function assertWindowsVideoMp4(stream, format, uri) {
   const protocol = String(stream.protocol || format.protocol || '').toLowerCase();
   const mimeType = String(stream.mimeType || stream.mime_type ||
     format.mime_type || format.mimeType || '').toLowerCase();
   const path = uri.split(/[?#]/)[0].toLowerCase();
   if (/m3u8|mpegurl|dash|mpd|webm/.test(`${protocol} ${mimeType}`) ||
-      /\.(?:m3u8|mpd|webm|mkv|mov|avi)$/.test(path)) {
+      /\.(?:m3u8|mpd|webm|mkv|mov|avi|html?)$/.test(path)) {
     throw incompatibleVideoError();
   }
   const knownExt = String(stream.playback_ext || format.playback_ext ||
-    stream.ext || format.ext || '').toLowerCase().replace(/^\./, '');
+    stream.ext || format.ext || '').trim().toLowerCase().replace(/^\.+/, '');
   const pathExt = (path.match(/\.([a-z0-9]{2,5})$/) || [])[1] || '';
   const ext = knownExt || pathExt;
   if (ext && ext !== 'mp4') throw incompatibleVideoError();
-  const vcodec = String(format.vcodec || stream.vcodec || '').toLowerCase();
-  if (vcodec && vcodec !== 'none' && !/^(?:avc1|avc3|h264)/.test(vcodec)) {
+  const vcodec = codecOf(stream, format, 'vcodec');
+  const acodec = codecOf(stream, format, 'acodec');
+  // Declared 'none' is a known missing side, not unknown metadata:
+  // a video-only stream would play the clip silent, an audio-only
+  // stream would paint the grey surface. Both are rejected here,
+  // at the top level or inside format, before any native load.
+  if (vcodec === 'none' || acodec === 'none') {
+    throw Object.assign(
+      new Error('A fonte de vídeo precisa conter imagem e áudio na mesma transmissão.'),
+      {code: 'STREAM_INCOMPATIBLE_FORMAT'},
+    );
+  }
+  if (vcodec && !/^(?:avc1|avc3|h264)/.test(vcodec)) {
     throw incompatibleVideoError();
   }
-  const acodec = String(format.acodec || stream.acodec || '').toLowerCase();
-  if (acodec && acodec !== 'none' && !/^(?:mp4a|aac)/.test(acodec)) {
+  if (acodec && !/^(?:mp4a|aac)/.test(acodec)) {
     throw incompatibleVideoError();
   }
-  if (/codecs\s*=/.test(mimeType) && !/avc1|avc3/.test(mimeType)) {
+  // A declared codecs list must name both sides of the muxed MP4.
+  const mimeCodecs = (mimeType.match(/codecs\s*=\s*"?([^";]+)"?/) || [])[1] || '';
+  if (mimeCodecs && !(/avc1|avc3/.test(mimeCodecs)
+      && /mp4a|aac/.test(mimeCodecs))) {
     throw incompatibleVideoError();
   }
-  if (/opus|vorbis/.test(mimeType)) throw incompatibleVideoError();
+  if (/opus|vorbis|vp0?9|av01|hev1|hvc1/.test(mimeType)) {
+    throw incompatibleVideoError();
+  }
 }
 
+const YOUTUBE_PAGE_URL =
+  /^https?:\/\/(?:[a-z0-9-]+\.)?(?:youtube(?:-nocookie)?\.com\/(?:watch|shorts|live|embed|v|clip|playlist)(?:[/?#]|$)|youtu\.be\/)/i;
+
 export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
-  const uri = stream?.url || stream?.uri || '';
-  if (!/^(https?|file):\/\//i.test(uri) && !/^[A-Za-z]:[\\/]/.test(uri) || /https?:\/\/(?:www\.|m\.)?(?:youtube\.com\/watch|youtu\.be\/)/i.test(uri)) {
+  const uri = String(stream?.url || stream?.uri || '').trim();
+  // Direct media only: YouTube page URLs are not media, and plain
+  // http would expose the signed stream/headers in clear text.
+  // Local files, drive/UNC paths and http loopback stay valid.
+  const loopbackHttp = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[/?#]|$)/i
+    .test(uri);
+  const playable = /^https:\/\//i.test(uri) || loopbackHttp
+    || /^file:\/\//i.test(uri) || /^[A-Za-z]:[\\/]/.test(uri)
+    || /^\\\\[^\\]+\\/.test(uri);
+  if (!playable || YOUTUBE_PAGE_URL.test(uri)) {
     throw Object.assign(
       new Error('A extração não retornou uma URL de mídia reproduzível.'),
       {code: 'STREAM_INVALID_MEDIA_URL'},
     );
   }
   const format = typeof stream.format === 'object' ? stream.format || {} : {};
-  if (mediaType === 'video' && (format.acodec === 'none' || format.vcodec === 'none')) {
+  if (mediaType === 'video') assertWindowsVideoMp4(stream, format, uri);
+  else if (codecOf(stream, format, 'acodec') === 'none') {
     throw Object.assign(
-      new Error('A fonte de vídeo precisa conter imagem e áudio na mesma transmissão.'),
+      new Error('A fonte de áudio não contém áudio reproduzível.'),
       {code: 'STREAM_INCOMPATIBLE_FORMAT'},
     );
   }
-  if (mediaType === 'video') assertWindowsVideoMp4(stream, format, uri);
   const protocol = stream.protocol || format.protocol || '';
   const mimeType = stream.mimeType || stream.mime_type || format.mime_type || format.mimeType || '';
   const extension = mediaType === 'video'
     ? 'mp4'
-    : stream.playback_ext || format.playback_ext || stream.ext || format.ext || 'm4a';
+    : String(stream.playback_ext || format.playback_ext || stream.ext
+      || format.ext || 'm4a').trim().toLowerCase().replace(/^\.+/, '') || 'm4a';
   // Prefer the raw extraction headers (format.http_headers) over an
   // already-filtered copy, so User-Agent survives every shared-code path.
   const headers = normalizePlayerHeaders(
@@ -154,6 +187,17 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
     mimeType,
     protocol,
     mediaType,
+    // Preserve the extraction metadata the downstream codec guard
+    // and quality log key on; dropping it here made a known
+    // video-only/non-AVC stream look like unknown metadata.
+    vcodec: codecOf(stream, format, 'vcodec'),
+    acodec: codecOf(stream, format, 'acodec'),
+    width: Math.max(0, Number(stream.width || format.width) || 0),
+    height: Math.max(0, Number(stream.height || format.height) || 0),
+    fps: Math.max(0, Number(stream.fps || format.fps) || 0),
+    quality: String(stream.quality || format.quality || ''),
+    formatId: String(stream.formatId || stream.format_id
+      || format.formatId || format.format_id || ''),
   };
   if (headers) source.headers = headers;
   // Track identity for the SMTC flyout: the shared callers pass trackMeta
