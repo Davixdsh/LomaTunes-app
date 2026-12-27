@@ -4,15 +4,21 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -25,6 +31,7 @@ import com.facebook.react.bridge.LifecycleEventListener
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.UiThreadUtil
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -35,7 +42,7 @@ import kotlin.math.abs
  * window that stays on top of other apps after leaving LomaTunes,
  * like the Windows always-on-top miniplayer. Playback itself keeps
  * running through LomaAudioEngineService (foreground service); this
- * window is only cover/title/transport, and its buttons drive the
+ * window is cover/title/lyrics/transport, and its buttons drive the
  * same JS Player session through DeviceEventEmitter.
  *
  * Requires the special "draw over other apps" access
@@ -59,6 +66,15 @@ class LomaFloatingMiniPlayerModule(
     private var artistView: TextView? = null
     private var playButton: TextView? = null
     private var progressView: ProgressBar? = null
+    private var lyricsBox: LinearLayout? = null
+    private var lyricCurrentView: TextView? = null
+    private var lyricNextView: TextView? = null
+    // Synced lyrics from the shared miniplayer state (same payload
+    // Windows renders): lines with segments for the karaoke fill.
+    private var lyricLines: JSONArray = JSONArray()
+    private var lyricPlainLines: List<String> = emptyList()
+    private var lyricStatus: String = "unavailable"
+    private var lastLyricRenderKey: String = ""
     private var currentCoverUrl: String = ""
     private var playing: Boolean = false
     // State waiting for the overlay permission: shown automatically
@@ -77,6 +93,8 @@ class LomaFloatingMiniPlayerModule(
         val params = layoutParams
         if (view != null && params != null) {
             val metrics = reactContext.resources.displayMetrics
+            val screenDp = (metrics.widthPixels / metrics.density).toInt()
+            params.width = dp(minOf(360, maxOf(240, screenDp - 16)))
             params.x = params.x.coerceIn(
                 0, maxOf(0, metrics.widthPixels - view.width))
             params.y = params.y.coerceIn(
@@ -178,17 +196,22 @@ class LomaFloatingMiniPlayerModule(
             gravity = Gravity.CENTER_VERTICAL
         }
         coverView = ImageView(reactContext).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
             scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(Color.DKGRAY)
-        }
-        val screenDp = reactContext.resources.displayMetrics.let {
-            (it.widthPixels / it.density).toInt()
+            // Rounded cover corners, clipped to the view outline.
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height,
+                        dp(8).toFloat())
+                }
+            }
+            clipToOutline = true
         }
         val texts = LinearLayout(reactContext).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
-                dp(minOf(110, maxOf(56, screenDp - 252))), dp(52)).apply {
+                0, dp(56), 1f).apply {
                 marginStart = dp(10)
                 marginEnd = dp(4)
             }
@@ -228,12 +251,38 @@ class LomaFloatingMiniPlayerModule(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(4),
             ).apply { topMargin = dp(6) }
         }
+        // Lyrics under the progress bar: current line (karaoke fill
+        // by segment) plus the next line dimmed, like the Player.
+        lyricCurrentView = TextView(reactContext).apply {
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        lyricNextView = TextView(reactContext).apply {
+            setTextColor(Color.GRAY)
+            textSize = 13f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        lyricsBox = LinearLayout(reactContext).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) }
+            visibility = View.GONE
+            addView(lyricCurrentView)
+            addView(lyricNextView)
+        }
         return LinearLayout(reactContext).apply {
             orientation = LinearLayout.VERTICAL
             this.background = background
             setPadding(dp(8), dp(8), dp(6), dp(8))
             addView(row)
             addView(progressView)
+            addView(lyricsBox)
             setOnTouchListener(DragTouchListener())
         }
     }
@@ -326,7 +375,7 @@ class LomaFloatingMiniPlayerModule(
         }.start()
     }
 
-    /** Cover download with timeouts, downsampled for the 48dp view. */
+    /** Cover download with timeouts, downsampled for the 56dp view. */
     private fun decodeCover(url: String): android.graphics.Bitmap? {
         fun open(): java.io.InputStream {
             val connection = URL(url).openConnection() as HttpURLConnection
@@ -338,8 +387,8 @@ class LomaFloatingMiniPlayerModule(
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             open().use { BitmapFactory.decodeStream(it, null, bounds) }
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= dp(96) &&
-                bounds.outHeight / (sample * 2) >= dp(96)
+            while (bounds.outWidth / (sample * 2) >= dp(112) &&
+                bounds.outHeight / (sample * 2) >= dp(112)
             ) {
                 sample *= 2
             }
@@ -368,6 +417,147 @@ class LomaFloatingMiniPlayerModule(
             state.optString("coverUrl", ""),
             state.optString("coverFallbackUrl", ""),
         )
+        lyricLines = state.optJSONArray("lyricsLines") ?: JSONArray()
+        lyricPlainLines = state.optString("lyricsPlainText", "").lines()
+            .map { it.trim() }.filter { it.isNotEmpty() }
+        lyricStatus = state.optString("lyricsStatus", "unavailable")
+        lastLyricRenderKey = ""
+        updateLyrics(state.optLong("positionMs", 0))
+    }
+
+    /**
+     * Paint the lyric for [positionMs]: last line at or before the
+     * position is current (segments already sung turn green), the
+     * following line shows dimmed. Plain lyrics show their first
+     * lines; loading shows a hint; unavailable hides the box.
+     * Re-renders only when line/segment actually changes, so the
+     * 100 ms position tick stays cheap.
+     */
+    private fun updateLyrics(positionMs: Long) {
+        val box = lyricsBox ?: return
+        val current = lyricCurrentView ?: return
+        val next = lyricNextView ?: return
+        if (lyricLines.length() == 0) {
+            val plain = lyricPlainLines
+            when {
+                plain.isNotEmpty() -> {
+                    val key = "plain:${plain.first()}"
+                    if (key != lastLyricRenderKey) {
+                        lastLyricRenderKey = key
+                        current.visibility = View.VISIBLE
+                        current.text = plain[0]
+                        next.text = plain.getOrElse(1) { "" }
+                        next.visibility =
+                            if (plain.size > 1) View.VISIBLE else View.GONE
+                    }
+                    box.visibility = View.VISIBLE
+                }
+                lyricStatus == "loading" -> {
+                    if (lastLyricRenderKey != "loading") {
+                        lastLyricRenderKey = "loading"
+                        current.visibility = View.VISIBLE
+                        current.text = "Carregando letra…"
+                        next.visibility = View.GONE
+                    }
+                    box.visibility = View.VISIBLE
+                }
+                else -> box.visibility = View.GONE
+            }
+            clampIntoScreen()
+            return
+        }
+        var index = -1
+        var lo = 0
+        var hi = lyricLines.length() - 1
+        while (lo <= hi) {
+            val mid = (lo + hi) / 2
+            val time = lyricLines.optJSONObject(mid)?.optLong("timeMs", 0) ?: 0
+            if (time <= positionMs) {
+                index = mid
+                lo = mid + 1
+            } else {
+                hi = mid - 1
+            }
+        }
+        val line = if (index >= 0) lyricLines.optJSONObject(index) else null
+        val segments = line?.optJSONArray("segments")
+        var sungSegments = 0
+        if (segments != null) {
+            for (i in 0 until segments.length()) {
+                val seg = segments.optJSONObject(i) ?: continue
+                if (positionMs >= seg.optLong("startMs", 0)) sungSegments = i + 1
+            }
+        }
+        val key = "synced:$index:$sungSegments"
+        box.visibility = View.VISIBLE
+        if (key == lastLyricRenderKey) return
+        lastLyricRenderKey = key
+        if (line == null) {
+            // Intro: nothing sung yet, preview the first line dimmed.
+            current.text = ""
+            current.visibility = View.GONE
+        } else {
+            current.visibility = View.VISIBLE
+            current.text = karaokeText(line, segments, sungSegments)
+        }
+        val nextLine = lyricLines.optJSONObject(index + 1)
+        next.text = nextLine?.optString("text", "") ?: ""
+        next.visibility = if (nextLine != null) View.VISIBLE else View.GONE
+        clampIntoScreen()
+    }
+
+    /** Lyrics change the window height; keep it fully on screen. */
+    private fun clampIntoScreen() {
+        val view = rootView ?: return
+        val params = layoutParams ?: return
+        view.post {
+            val metrics = reactContext.resources.displayMetrics
+            val maxY = maxOf(0, metrics.heightPixels - view.height)
+            val maxX = maxOf(0, metrics.widthPixels - view.width)
+            if (params.y > maxY || params.x > maxX) {
+                params.y = params.y.coerceIn(0, maxY)
+                params.x = params.x.coerceIn(0, maxX)
+                try {
+                    windowManager?.updateViewLayout(view, params)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    /** Current line with already-sung segments in the app green. */
+    private fun karaokeText(
+        line: JSONObject,
+        segments: JSONArray?,
+        sungSegments: Int,
+    ): CharSequence {
+        if (segments == null || segments.length() == 0 || sungSegments == 0) {
+            return line.optString("text", "")
+        }
+        val builder = StringBuilder()
+        val spans = mutableListOf<Pair<Int, Int>>()
+        for (i in 0 until segments.length()) {
+            val seg = segments.optJSONObject(i) ?: continue
+            val text = seg.optString("text", "")
+            if (text.isEmpty()) continue
+            val start = builder.length
+            builder.append(text)
+            if (i < sungSegments) spans.add(start to builder.length)
+            if (seg.optBoolean("spaceAfter", false) &&
+                i < segments.length() - 1
+            ) {
+                builder.append(' ')
+            }
+        }
+        if (builder.isEmpty()) return line.optString("text", "")
+        val spannable = SpannableString(builder.toString())
+        for ((start, end) in spans) {
+            spannable.setSpan(
+                ForegroundColorSpan(Color.rgb(29, 185, 84)),
+                start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+        return spannable
     }
 
     private fun updateProgress(positionMs: Long, durationMs: Long) {
@@ -396,8 +586,11 @@ class LomaFloatingMiniPlayerModule(
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE
             }
+            val screenDp = reactContext.resources.displayMetrics.let {
+                (it.widthPixels / it.density).toInt()
+            }
             val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
+                dp(minOf(360, maxOf(240, screenDp - 16))),
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 type,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -434,6 +627,12 @@ class LomaFloatingMiniPlayerModule(
         artistView = null
         playButton = null
         progressView = null
+        lyricsBox = null
+        lyricCurrentView = null
+        lyricNextView = null
+        lyricLines = JSONArray()
+        lyricPlainLines = emptyList()
+        lastLyricRenderKey = ""
         currentCoverUrl = ""
     }
 
@@ -472,6 +671,7 @@ class LomaFloatingMiniPlayerModule(
                     playButton?.text = if (playing) "❚❚" else "▶"
                 }
                 updateProgress(positionMs.toLong(), durationMs.toLong())
+                updateLyrics(positionMs.toLong())
                 promise.resolve("visible")
             }
         }

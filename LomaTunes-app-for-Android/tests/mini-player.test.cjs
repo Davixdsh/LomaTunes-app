@@ -132,6 +132,12 @@ test('miniPlayerService: Windows TurboModule + Android overlay module', () => {
   const pkg = read(
     'android/app/src/main/java/com/lomatunes/app/LomaTunesPackage.kt');
   assert.match(pkg, /LomaFloatingMiniPlayerModule\(reactContext\)/);
+  // Cover + synced lyrics render in the overlay (Davi 2026-12-26):
+  // same state payload Windows uses, karaoke segment fill included.
+  assert.match(kotlin, /lyricsLines/);
+  assert.match(kotlin, /updateLyrics\(positionMs\.toLong\(\)\)/);
+  assert.match(kotlin, /karaokeText/);
+  assert.match(kotlin, /clipToOutline = true/);
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /SYSTEM_ALERT_WINDOW/);
 });
