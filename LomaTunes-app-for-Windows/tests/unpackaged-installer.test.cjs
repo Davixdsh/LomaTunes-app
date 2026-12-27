@@ -425,7 +425,8 @@ test('FFmpeg payload verified before overwrite; orphan ffmpeg killed; notice acc
   // succeed; post-success cleanup cannot abort the install;
   // $current requires more than marker + dll.
   const prereq = read('installer/install-prerequisites.ps1');
-  assert.ok(prereq.indexOf('Remove-LegacyPythonPackages\nCopy-PythonDlls')
+  assert.ok(prereq.search(/Remove-LegacyPythonPackages\r?\nCopy-PythonDlls/) >= 0 &&
+    prereq.search(/Remove-LegacyPythonPackages\r?\nCopy-PythonDlls/)
     < prereq.indexOf('Set-Content -Path $pendingMarker'),
     'marker must be written after legacy removal/DLL copy');
   assert.match(prereq, /Cleanup after success must not abort/);
@@ -443,7 +444,7 @@ test('re-review: root DLL verification and FFmpeg temp cleanup on error', () => 
     assert.ok(copy.includes(dll), `Copy-PythonDlls must cover ${dll}`);
   }
   assert.match(copy, /if \(-not \(Test-Path \(Join-Path \$Destination \$dll\)\)\) \{\s+throw "Python runtime DLL is missing: \$dll"/);
-  assert.ok(prereq.indexOf('Copy-PythonDlls\nif ($pendingMarker)') >= 0,
+  assert.ok(/Copy-PythonDlls\r?\nif \(\$pendingMarker\)/.test(prereq),
     'DLL verification runs before the marker write');
   // $current must NOT require the four root DLLs beside the
   // exe: an intact python\ tree lets Copy-PythonDlls repair a

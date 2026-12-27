@@ -199,7 +199,7 @@ test('adapter: stale handle cannot drive the single native engine', () => {
   const unload = src.slice(src.indexOf('async unloadAsync()'));
   assert.ok(unload.indexOf('isCurrent') < unload.indexOf("call('unload')"),
     'stale unload returns before the native unload');
-  assert.ok(!src.includes('owner = this;\n    return this.command'),
+  assert.ok(!/owner = this;\r?\n    return this\.command/.test(src),
     'stale playAsync must not reclaim ownership');
 });
 
