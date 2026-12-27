@@ -4823,6 +4823,19 @@ def _merged_artists(refs, artist):
     return merged
 
 
+def _primary_artist_name(artist):
+    """First credited artist of a composite credit ("A feat. B",
+    "A & B", "A, B") -- resolution targets the primary official
+    channel instead of dead-ending on the composite string."""
+    text = str(artist or "").strip()
+    for separator in (" feat. ", " feat ", " ft. ", " featuring ",
+                      " & ", ", "):
+        index = text.lower().find(separator)
+        if index > 0:
+            return text[:index].strip()
+    return text
+
+
 def _primary_artist_browse_id(refs, artist):
     """Browse id of the ref that IS this artist, or "".
 
@@ -4830,12 +4843,13 @@ def _primary_artist_browse_id(refs, artist):
     artist or another channel, and opening that channel showed
     incomplete/wrong artist data (Davi 2026-12-26). With no name
     match the caller resolves the official channel by name."""
-    wanted = _fold_label(artist)
-    if not wanted:
-        return ""
-    for entry in refs or []:
-        if _fold_label(entry.get("name")) == wanted:
-            return entry.get("browseId") or ""
+    for wanted in (_fold_label(artist),
+                   _fold_label(_primary_artist_name(artist))):
+        if not wanted:
+            continue
+        for entry in refs or []:
+            if _fold_label(entry.get("name")) == wanted:
+                return entry.get("browseId") or ""
     return ""
 
 def _has_official_badge(item) -> bool:
@@ -4860,6 +4874,16 @@ def _has_official_badge(item) -> bool:
 
 
 def _artist_search_candidate(name: str):
+    candidate = _artist_search_candidate_exact(name)
+    if candidate:
+        return candidate
+    primary = _primary_artist_name(name)
+    if primary and _fold_label(primary) != _fold_label(name):
+        return _artist_search_candidate_exact(primary)
+    return None
+
+
+def _artist_search_candidate_exact(name: str):
     """Resolve an artist name to its official YouTube Music channel.
 
     Uses the Artists search filter (the unfiltered search omits the
@@ -4991,7 +5015,16 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
         # BE the named artist. A featured/label/homonym channel
         # from an old cache fails validation and only then do we
         # resolve the official channel by name and re-browse.
-        data, header = fetch(browse_id)
+        try:
+            data, header = fetch(browse_id)
+        except InnerTubeError:
+            # Dead hint: fall back to resolving the official
+            # channel by name instead of failing the page.
+            candidate = _artist_search_candidate(name) if name else None
+            if not candidate or candidate["browseId"] == browse_id:
+                raise
+            browse_id = candidate["browseId"]
+            data, header = fetch(browse_id)
         header_title = _runs_text(header.get("title"))
         folded_title = _fold_label(header_title)
         folded_name = _fold_label(name)
@@ -5002,7 +5035,7 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
             folded_title == folded_name
             or folded_name.startswith(folded_title + " ")
             or folded_title.startswith(folded_name + " "))
-        if name and header_title and not related:
+        if name and not related:
             candidate = _artist_search_candidate(name)
             if candidate and candidate["browseId"] != browse_id:
                 browse_id = candidate["browseId"]
