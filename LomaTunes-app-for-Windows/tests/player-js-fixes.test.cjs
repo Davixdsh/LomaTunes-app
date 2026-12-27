@@ -187,6 +187,13 @@ test('dispatch gate: signature covers volume/error, finish re-arms', () => {
   // Seeking back inside the track re-arms: a replay can finish.
   gate.noteSeek(7, 0, 200000);
   assert.equal(gate.accept(finish, 7, true).didJustFinish, true);
+  // An explicit seek into the last 3s (or to the end) also
+  // re-arms unconditionally for the matching generation; a
+  // seek noted for another generation does not.
+  gate.noteSeek(9, 199000, 200000);
+  assert.equal(gate.accept(finish, 7, true).didJustFinish, false);
+  gate.noteSeek(7, 199000, 200000);
+  assert.equal(gate.accept(finish, 7, true).didJustFinish, true);
   // Playing back inside the track also re-arms.
   gate.accept({...base, positionMillis: 5000}, 7);
   assert.equal(gate.accept(finish, 7, true).didJustFinish, true);

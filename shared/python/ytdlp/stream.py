@@ -975,11 +975,25 @@ def get_video_file(url: str, quality: str = "720p",
     # Android: muxed InnerTube source, no merge. Windows: the same
     # MP4-only selection as playback (progressive muxed download or
     # local AVC+AAC remux), never HLS/WebM.
+    # One shared deadline for extraction + download (like
+    # get_audio_file): `deadline` is a duration in seconds for
+    # the WHOLE call. Extraction gets only what remains and
+    # _download_direct gets the absolute deadline_at -- the old
+    # code handed extraction the full duration and then started
+    # a second full duration for the download, doubling the
+    # bound the caller asked for.
+    deadline_at = (time.monotonic() + float(deadline)) if deadline else None
+
+    def _remaining():
+        if deadline_at is None:
+            return None
+        return max(1.0, deadline_at - time.monotonic())
+
     if platform == "windows":
         if not url.startswith(("https://", "http://")):
             return _error("Unsupported URL")
         stream = get_windows_video_stream_url(
-            url, quality, cancelled=cancelled, deadline=deadline)
+            url, quality, cancelled=cancelled, deadline=_remaining())
         if not stream.get("success"):
             return stream
         if stream.get("preparation") == "ffmpeg-remux":
@@ -999,9 +1013,7 @@ def get_video_file(url: str, quality: str = "720p",
             return _file_result(path, "video", from_cache=True, stream=stream)
         try:
             _download_direct(
-                stream, path, cancelled=cancelled,
-                deadline=(time.monotonic() + float(deadline))
-                if deadline else None)
+                stream, path, cancelled=cancelled, deadline=deadline_at)
         except InterruptedError:
             return {"success": False, "code": "CANCELLED",
                     "cancelled": True, "error": "Download cancelado."}
@@ -1034,15 +1046,13 @@ def get_video_file(url: str, quality: str = "720p",
                 pass
     _cleanup_old(download_dir, base, (".mp4", ".webm"))
     stream = get_video_stream_url(url, quality, cancelled=cancelled,
-                                  deadline=deadline)
+                                  deadline=_remaining())
     if not stream.get("success"):
         return stream
     path = base + "." + (stream.get("ext") or "mp4")
     try:
         _download_direct(
-            stream, path, cancelled=cancelled,
-            deadline=(time.monotonic() + float(deadline))
-            if deadline else None)
+            stream, path, cancelled=cancelled, deadline=deadline_at)
     except InterruptedError:
         return {"success": False, "code": "CANCELLED", "cancelled": True,
                 "error": "Download cancelado."}

@@ -946,6 +946,38 @@ class WindowsRoutingTest(unittest.TestCase):
             video_file.assert_called_once_with(
                 VIDEO_URL, "720p", None, platform="windows")
 
+    def test_video_file_deadline_shared_extraction_and_download(self):
+        # deadline bounds the WHOLE call: extraction spending
+        # 40s of a 100s budget leaves the download the absolute
+        # start+100, not a fresh 100s from download start.
+        clock = {"now": 1000.0}
+        seen = {}
+
+        def fake_extract(url, quality, cancelled=None, deadline=None):
+            seen["extract_deadline"] = deadline
+            clock["now"] += 40.0
+            return {"success": True, "ext": "webm",
+                    "url": "https://cdn.example/videoplayback"}
+
+        def fake_download(result, path, cancelled=None, deadline=None):
+            seen["download_deadline"] = deadline
+            with open(path, "wb") as fh:
+                fh.write(b"x")
+            return path
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(stream.time, "monotonic",
+                             lambda: clock["now"]), \
+                patch.object(stream, "get_video_stream_url",
+                             side_effect=fake_extract), \
+                patch.object(stream, "_download_direct",
+                             side_effect=fake_download):
+            result = stream.get_video_file(
+                VIDEO_URL, "720p", download_dir=tmp, deadline=100)
+        self.assertTrue(result["success"])
+        self.assertAlmostEqual(seen["extract_deadline"], 100.0)
+        self.assertAlmostEqual(seen["download_deadline"], 1100.0)
+
     def test_stream_url_windows_exact_avc_aac_mp4_passes(self):
         exact = {"success": True, "protocol": "https", "ext": "mp4",
                  "url": "https://cdn.example/videoplayback",

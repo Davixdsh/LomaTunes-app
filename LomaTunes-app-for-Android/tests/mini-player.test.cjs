@@ -138,6 +138,11 @@ test('miniPlayerService: Windows TurboModule + Android overlay module', () => {
   assert.match(kotlin, /updateLyrics\(positionMs\.toLong\(\)\)/);
   assert.match(kotlin, /karaokeText/);
   assert.match(kotlin, /clipToOutline = true/);
+  // Cover decode is scheme-aware: file:// (offline) and
+  // content:// covers must not hit the HttpURLConnection cast.
+  assert.match(kotlin, /when \(uri\.scheme\?\.lowercase\(\)\)/);
+  assert.match(kotlin, /"content" -> reactContext\.contentResolver/);
+  assert.match(kotlin, /java\.io\.FileInputStream/);
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /SYSTEM_ALERT_WINDOW/);
 });

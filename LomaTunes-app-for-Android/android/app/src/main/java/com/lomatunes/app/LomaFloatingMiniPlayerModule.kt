@@ -375,13 +375,37 @@ class LomaFloatingMiniPlayerModule(
         }.start()
     }
 
-    /** Cover download with timeouts, downsampled for the 56dp view. */
+    /**
+     * Cover decode with timeouts, downsampled for the 56dp view.
+     * Scheme-aware: downloaded/offline covers arrive as file://
+     * (or a plain path) and library covers as content:// -- the
+     * old unconditional HttpURLConnection cast threw
+     * ClassCastException for both, so those covers never showed.
+     * Only http(s) goes through HttpURLConnection.
+     */
     private fun decodeCover(url: String): android.graphics.Bitmap? {
         fun open(): java.io.InputStream {
-            val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
-            return connection.inputStream
+            val uri = Uri.parse(url)
+            return when (uri.scheme?.lowercase()) {
+                "http", "https" -> {
+                    val connection =
+                        URL(url).openConnection() as HttpURLConnection
+                    connection.connectTimeout = 5000
+                    connection.readTimeout = 5000
+                    connection.inputStream
+                }
+                "content" -> reactContext.contentResolver
+                    .openInputStream(uri)
+                    ?: throw java.io.IOException("content cover unreadable")
+                // file:// and plain paths (offline/downloaded cover).
+                else -> java.io.FileInputStream(
+                    if (uri.scheme.equals("file", ignoreCase = true)) {
+                        uri.path ?: url
+                    } else {
+                        url
+                    },
+                )
+            }
         }
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

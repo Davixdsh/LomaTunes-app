@@ -415,9 +415,10 @@ function statusSignature(status, generation) {
 /**
  * Dispatch gate for the single native engine: identical repeats
  * are dropped, and didJustFinish (an event, not state) is
- * reported once per load generation. Seeking/playing back
- * inside the track re-arms the finish, so a replayed track can
- * finish again; pause/resume at the end cannot re-report it.
+ * reported once per load generation. An explicit seek (any
+ * target) or playing back inside the track re-arms the finish,
+ * so a replayed track can finish again; pause/resume at the
+ * end cannot re-report it.
  */
 function createStatusDispatchGate() {
   let lastSignature = '';
@@ -449,7 +450,17 @@ function createStatusDispatchGate() {
       return next;
     },
     noteSeek(generation, positionMs, durationMs) {
-      rearmIfInsideTrack(generation, positionMs, durationMs);
+      // An explicit seek re-arms unconditionally (matching
+      // generation only): seeking into the last 3s -- or to
+      // the very end -- is still a replay the user asked for,
+      // and its finish must report. The inside-track guard
+      // stays on the status path, where pause/resume at the
+      // end must not re-report. position/duration are kept in
+      // the signature for callers; they no longer gate this.
+      void positionMs; void durationMs;
+      if (finishedGeneration === generation) {
+        finishedGeneration = null;
+      }
       lastSignature = '';
     },
     resetSignature() { lastSignature = ''; },
