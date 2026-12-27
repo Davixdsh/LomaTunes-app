@@ -242,8 +242,8 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
        Pattern = '(?m)^\s*D\s+mov(,|\s)' },
     @{ Args = @('-hide_banner', '-muxers'); Name = 'mp4 muxer'
        Pattern = '(?m)^\s*E\s+mp4\s' },
-    @{ Args = @('-hide_banner', '-muxers'); Name = 'pcm_f32le muxer'
-       Pattern = '(?m)^\s*E\s+pcm_f32le\s' },
+    @{ Args = @('-hide_banner', '-muxers'); Name = 'f32le muxer'
+       Pattern = '(?m)^\s*E\s+f32le\s' },
     @{ Args = @('-hide_banner', '-decoders'); Name = 'aac decoder'
        Pattern = '(?m)^\s*A\S*\s+aac\s' },
     @{ Args = @('-hide_banner', '-encoders'); Name = 'pcm_f32le encoder'
