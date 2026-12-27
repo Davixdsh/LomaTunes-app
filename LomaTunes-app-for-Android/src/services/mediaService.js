@@ -498,8 +498,15 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       }
     } catch (_) { offlineStream = null; }
 
-    let prefetched = diagnosticOptions.cacheInvalidated || diagnosticOptions.alternateClient ? null : getPrefetchedStream(track, 'audio');
-    if (!prefetched?.url && !diagnosticOptions.cacheInvalidated && !diagnosticOptions.alternateClient) {
+    // A stream prepared ahead for exactly this source (the
+    // instrumental version, extracted anonymously while the
+    // original played): using it is what makes the swap land
+    // immediately instead of extracting after the click.
+    const preparedStream = diagnosticOptions.preparedStream?.url
+      && sameVideoUri(diagnosticOptions.preparedStream.mediaUrl, effectiveUri)
+      ? diagnosticOptions.preparedStream : null;
+    let prefetched = preparedStream || (diagnosticOptions.cacheInvalidated || diagnosticOptions.alternateClient ? null : getPrefetchedStream(track, 'audio'));
+    if (!prefetched?.url && !preparedStream && !diagnosticOptions.cacheInvalidated && !diagnosticOptions.alternateClient) {
       // Advance landed while this URL was still being prefetched:
       // join that extraction instead of starting a second one.
       prefetched = await waitForPrefetchedStream(track, 'audio');
@@ -614,7 +621,12 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     const bufferingStart = monotonicNowMs();
     // 50ms native position samples keep the karaoke anchor fresh;
     // React position publishing stays throttled in the status handler.
-    const initialStatus = { shouldPlay: true, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume, progressUpdateIntervalMillis: 50 };
+    const initialStatus = { shouldPlay: diagnosticOptions.shouldPlay !== false, rate: playbackStatus.rate, shouldCorrectPitch: playbackStatus.shouldCorrectPitch, volume: playbackStatus.volume, progressUpdateIntervalMillis: 50,
+      // Same-position source swap (instrumental on/off): the
+      // position goes INTO the load on both engines, so the
+      // new source never bursts from zero before a seek lands.
+      ...(Number.isFinite(diagnosticOptions.initialPositionMillis) && diagnosticOptions.initialPositionMillis >= 0
+        ? { positionMillis: Math.round(diagnosticOptions.initialPositionMillis) } : null) };
     const onPlaybackStatus = (status) => {
         if (generation !== playGeneration) return;
         if (!bufferLogged && status.isLoaded && (status.isPlaying || (status.playableDurationMillis || 0) > 0)) {
@@ -711,8 +723,13 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     }
 
     if (streamResult.refreshOperationId) logEvent('REFRESH', 'URL renovada carregada pelo player de áudio', { level: 'success', detail: { operationId: streamResult.refreshOperationId, type: 'audio', stage: 'used' } });
-    currentSound = sound; currentTrack = track; currentMediaType = 'audio';
-    playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: true, didJustFinish: false, error: null, errorCode: null, diagnostic: null };
+    currentSound = sound;
+    // Identity is the original song even when the sounding
+    // source is its instrumental version: detached/now-playing/
+    // reattach must never adopt the fan upload as the track.
+    currentTrack = diagnosticOptions.identityTrack || track;
+    currentMediaType = 'audio';
+    playbackStatus = { ...playbackStatus, isLoaded: true, isPlaying: diagnosticOptions.shouldPlay !== false, didJustFinish: false, error: null, errorCode: null, diagnostic: null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
 
     return { success: true, sound, source: streamResult.source || 'youtube-innertube' };

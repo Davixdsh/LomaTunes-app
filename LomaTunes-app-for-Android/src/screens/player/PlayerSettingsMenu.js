@@ -140,7 +140,7 @@ function DurationSlider({
   );
 }
 
-export default function PlayerSettingsMenu({ visible, anchor, track, onClose, onLyricsPickerChange, onAddToPlaylist }) {
+export default function PlayerSettingsMenu({ visible, anchor, track, onClose, onLyricsPickerChange, onAddToPlaylist, instrumentalMode, onToggleInstrumental }) {
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [transitionLeadMs, setLeadState] = useState(TRANSITION_LEAD_DEFAULT_MS);
   // Not loaded yet: show off, never the new-profile Crossfade
@@ -219,7 +219,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
   // rows that will render (a duration slider adds ~64 DIP).
   const panelNeededHeight = panelContentHeight > 0
     ? panelContentHeight + 16
-    : (audioTransitionMode === 'off' ? 376 : 440);
+    : (audioTransitionMode === 'off' ? 416 : 480);
   let panelStyle;
   let panelMaxHeight;
   if (anchor && anchor.width > 0) {
@@ -505,6 +505,10 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
               if (onLyricsPickerChange) onLyricsPickerChange(true);
               onClose();
             })}
+            {!!onToggleInstrumental && row('instrumental', '🎼', 'Ouvir só instrumental', () => {
+              onClose();
+              onToggleInstrumental();
+            }, instrumentalMode ? '✓' : '')}
 
             <View style={styles.divider} />
             <Text style={styles.section}>Transição entre músicas</Text>
@@ -544,7 +548,7 @@ const styles = StyleSheet.create({
   panelWrap: { position: 'absolute', flexShrink: 1 },
   panel: {
     width: '100%', flexShrink: 1, backgroundColor: '#212121',
-    borderRadius: 12, paddingVertical: 8,
+    borderRadius: 12, overflow: 'hidden', paddingVertical: 8,
     shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 16,
     shadowOffset: { width: 0, height: 4 }, elevation: 8,
   },

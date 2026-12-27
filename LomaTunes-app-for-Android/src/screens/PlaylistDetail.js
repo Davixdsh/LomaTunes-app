@@ -334,7 +334,10 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16}
       nestedScrollEnabled
-      scrollEnabled
+      // Davi (2026-12-26): while the track three-dot menu (or the
+      // save-to-playlist window it opens) is open, the playlist
+      // behind it must not scroll; closing it restores scrolling.
+      scrollEnabled={!menuTrack && !saveTrack}
       showsVerticalScrollIndicator
       persistentScrollbar
       keyboardShouldPersistTaps="handled"
@@ -595,6 +598,8 @@ const styles = StyleSheet.create({
   menuBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.55)' },
   menuPanel: {
     width: 300, maxWidth: '92%', backgroundColor: '#212121', borderRadius: 12,
+    // Clip the first/last rows to the rounded corners.
+    overflow: 'hidden',
     paddingVertical: 8, elevation: 8,
   },
   menuRow: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingVertical: 13, paddingHorizontal: 18 },

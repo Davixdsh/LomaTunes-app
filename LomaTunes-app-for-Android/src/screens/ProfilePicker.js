@@ -21,9 +21,11 @@ import {
   TouchableOpacity,
   StyleSheet,
   ScrollView,
+  BackHandler,
 } from 'react-native';
 
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 import {
   loadProfiles,
   onProfileChange,
@@ -121,8 +123,34 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
     }
   }, [busy]);
 
+  // Davi (2026-12-26): while a profile's three-dot menu is open,
+  // the background must not scroll; closing it restores scrolling.
+  // menuFor stays set through the delete confirmation, so this
+  // covers both. Name editing is the one exception: it has a
+  // TextInput, and with the keyboard up on a small screen the
+  // user may need to scroll to reach Salvar/Cancelar.
+  const menuOpen = !!menuFor && !editingFor;
+
+  // Android D-pad: overlay rows own focus while open, Back
+  // closes the menu instead of leaving the picker (Windows
+  // focus is inert, mouse/touch use the backdrop).
+  useEffect(() => {
+    if (!menuOpen) return undefined;
+    FocusManager.setActiveGroups(['profile-picker-menu'], 'profile-picker-menu');
+    const close = () => { setConfirmFor(null); setMenuFor(null); return true; };
+    const removeBack = FocusManager.pushBackHandler?.(close);
+    const hardwareBack = BackHandler.addEventListener('hardwareBackPress', close);
+    return () => {
+      removeBack?.();
+      hardwareBack.remove();
+      FocusManager.setActiveGroups(['profile-picker', 'default'], 'profile-picker');
+    };
+  }, [menuOpen]);
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    <>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content}
+      scrollEnabled={!menuOpen}>
       <Text style={styles.title}>Quem está ouvindo?</Text>
       <View style={styles.grid}>
         {profiles.map((profile, index) => (
@@ -193,41 +221,8 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
         </Focusable>
       </View>
 
-      {menuFor && !confirmFor && !editingFor && (
-        <View style={styles.addBox}>
-          <Text style={styles.addTitle}>{displayName(menuFor)}</Text>
-          <Focusable id="profile-picker-edit-name" group="profile-picker" order={profiles.length * 2 + 2}
-            onPress={() => { setEditName(displayName(menuFor)); setDeleteError(''); setEditingFor(menuFor); }}>
-            <TouchableOpacity focusable={false} style={styles.createButton}
-              onPress={() => { setEditName(displayName(menuFor)); setDeleteError(''); setEditingFor(menuFor); }}
-              disabled={busy}
-              accessibilityRole="button" accessibilityLabel="Editar nome">
-              <Text style={styles.createButtonText}>Editar nome</Text>
-            </TouchableOpacity>
-          </Focusable>
-          {menuFor.id !== DEFAULT_PROFILE_ID && (
-          <Focusable id="profile-picker-delete" group="profile-picker" order={profiles.length * 2 + 3}
-            onPress={() => setConfirmFor(menuFor)}>
-            <TouchableOpacity focusable={false} style={[styles.deleteButton, styles.menuButtonGap]}
-              onPress={() => setConfirmFor(menuFor)} disabled={busy}
-              accessibilityRole="button" accessibilityLabel="Excluir perfil">
-              <Text style={styles.deleteButtonText}>Excluir perfil</Text>
-            </TouchableOpacity>
-          </Focusable>
-          )}
-          <Focusable id="profile-picker-menu-cancel" group="profile-picker" order={profiles.length * 2 + 4}
-            onPress={() => setMenuFor(null)}>
-            <TouchableOpacity focusable={false} style={[styles.cancelButton, styles.menuButtonGap]}
-              onPress={() => setMenuFor(null)} disabled={busy}
-              accessibilityRole="button" accessibilityLabel="Cancelar">
-              <Text style={styles.cancelButtonText}>Cancelar</Text>
-            </TouchableOpacity>
-          </Focusable>
-        </View>
-      )}
-
       {editingFor && (
-        <View style={styles.addBox}>
+        <View style={[styles.addBox, styles.menuPanel]}>
           <Text style={styles.addTitle}>Editar nome</Text>
           <TextInput
             style={styles.input}
@@ -269,35 +264,6 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
         </View>
       )}
 
-      {confirmFor && (
-        <View style={styles.addBox}>
-          <Text style={styles.addTitle}>Excluir o perfil {displayName(confirmFor)}?</Text>
-          <Text style={styles.addHint}>
-            Todos os dados deste perfil serão apagados: playlists, favoritos,
-            histórico, recomendações, preferências, downloads e as contas do
-            Google/YouTube conectadas nele. Só os dados deste perfil — o perfil
-            principal e os outros perfis não são afetados. Não dá para desfazer.
-          </Text>
-          {!!deleteError && <Text style={styles.errorText}>{deleteError}</Text>}
-          <Focusable id="profile-picker-delete-confirm" group="profile-picker" order={profiles.length * 2 + 2}
-            onPress={() => remove(confirmFor)}>
-            <TouchableOpacity focusable={false} style={styles.deleteButton}
-              onPress={() => remove(confirmFor)} disabled={busy}
-              accessibilityRole="button" accessibilityLabel="Excluir perfil">
-              <Text style={styles.deleteButtonText}>{busy ? 'Excluindo…' : 'Excluir perfil'}</Text>
-            </TouchableOpacity>
-          </Focusable>
-          <Focusable id="profile-picker-delete-cancel" group="profile-picker" order={profiles.length * 2 + 3}
-            onPress={() => { setConfirmFor(null); setMenuFor(null); setDeleteError(''); }}>
-            <TouchableOpacity focusable={false} style={styles.cancelButton}
-              onPress={() => { setConfirmFor(null); setMenuFor(null); setDeleteError(''); }} disabled={busy}
-              accessibilityRole="button" accessibilityLabel="Cancelar">
-              <Text style={styles.cancelButtonText}>Cancelar</Text>
-            </TouchableOpacity>
-          </Focusable>
-        </View>
-      )}
-
       {adding && (
         <View style={styles.addBox}>
           <Text style={styles.addTitle}>Novo perfil</Text>
@@ -322,6 +288,78 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
         </View>
       )}
     </ScrollView>
+    {(menuFor && !editingFor) && (
+      <View style={styles.menuOverlay}>
+        <TouchableOpacity focusable={false} style={styles.menuBackdrop}
+          onPress={() => { setConfirmFor(null); setMenuFor(null); }}
+          accessibilityLabel="Fechar menu" />
+        <View style={styles.menuOverlayPanel}>
+      {!confirmFor && (
+        <View style={[styles.addBox, styles.menuPanel]}>
+          <Text style={styles.addTitle}>{displayName(menuFor)}</Text>
+          <Focusable id="profile-picker-edit-name" group="profile-picker-menu" order={profiles.length * 2 + 2}
+            onPress={() => { setEditName(displayName(menuFor)); setDeleteError(''); setEditingFor(menuFor); }}>
+            <TouchableOpacity focusable={false} style={styles.createButton}
+              onPress={() => { setEditName(displayName(menuFor)); setDeleteError(''); setEditingFor(menuFor); }}
+              disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Editar nome">
+              <Text style={styles.createButtonText}>Editar nome</Text>
+            </TouchableOpacity>
+          </Focusable>
+          {menuFor.id !== DEFAULT_PROFILE_ID && (
+          <Focusable id="profile-picker-delete" group="profile-picker-menu" order={profiles.length * 2 + 3}
+            onPress={() => setConfirmFor(menuFor)}>
+            <TouchableOpacity focusable={false} style={[styles.deleteButton, styles.menuButtonGap]}
+              onPress={() => setConfirmFor(menuFor)} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Excluir perfil">
+              <Text style={styles.deleteButtonText}>Excluir perfil</Text>
+            </TouchableOpacity>
+          </Focusable>
+          )}
+          <Focusable id="profile-picker-menu-cancel" group="profile-picker-menu" order={profiles.length * 2 + 4}
+            onPress={() => setMenuFor(null)}>
+            <TouchableOpacity focusable={false} style={[styles.cancelButton, styles.menuButtonGap]}
+              onPress={() => setMenuFor(null)} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Cancelar">
+              <Text style={styles.cancelButtonText}>Cancelar</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
+
+      {confirmFor && (
+        <View style={[styles.addBox, styles.menuPanel]}>
+          <Text style={styles.addTitle}>Excluir o perfil {displayName(confirmFor)}?</Text>
+          <Text style={styles.addHint}>
+            Todos os dados deste perfil serão apagados: playlists, favoritos,
+            histórico, recomendações, preferências, downloads e as contas do
+            Google/YouTube conectadas nele. Só os dados deste perfil — o perfil
+            principal e os outros perfis não são afetados. Não dá para desfazer.
+          </Text>
+          {!!deleteError && <Text style={styles.errorText}>{deleteError}</Text>}
+          <Focusable id="profile-picker-delete-confirm" group="profile-picker-menu" order={profiles.length * 2 + 2}
+            onPress={() => remove(confirmFor)}>
+            <TouchableOpacity focusable={false} style={styles.deleteButton}
+              onPress={() => remove(confirmFor)} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Excluir perfil">
+              <Text style={styles.deleteButtonText}>{busy ? 'Excluindo…' : 'Excluir perfil'}</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <Focusable id="profile-picker-delete-cancel" group="profile-picker-menu" order={profiles.length * 2 + 3}
+            onPress={() => { setConfirmFor(null); setMenuFor(null); setDeleteError(''); }}>
+            <TouchableOpacity focusable={false} style={styles.cancelButton}
+              onPress={() => { setConfirmFor(null); setMenuFor(null); setDeleteError(''); }} disabled={busy}
+              accessibilityRole="button" accessibilityLabel="Cancelar">
+              <Text style={styles.cancelButtonText}>Cancelar</Text>
+            </TouchableOpacity>
+          </Focusable>
+        </View>
+      )}
+
+        </View>
+      </View>
+    )}
+    </>
   );
 }
 
@@ -376,6 +414,16 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   addBox: { width: '100%', maxWidth: 420, marginTop: 24 },
+  // Rounded panel for the three-dot menu and the edit/confirm
+  // steps it opens (Davi 2026-12-26), matching the other menus:
+  // same #212121 surface and 12 radius, contents clipped to the
+  // corners. "Adicionar perfil" keeps the plain addBox.
+  menuPanel: {
+    backgroundColor: '#212121',
+    borderRadius: 12,
+    overflow: 'hidden',
+    padding: 20,
+  },
   addTitle: { color: '#ffffff', fontSize: 20, fontWeight: '700', marginBottom: 8 },
   addHint: { color: '#b3b3b3', fontSize: 14, marginBottom: 16 },
   input: {
@@ -421,4 +469,16 @@ const styles = StyleSheet.create({
   cancelButtonText: { color: '#ffffff', fontSize: 16, fontWeight: '700' },
   errorText: { color: '#ff6b81', fontSize: 14, marginBottom: 16 },
   menuButtonGap: { marginTop: 12 },
+  // Menu/confirmation float centered like the playlist menu:
+  // inline below the grid they could be born below the fold
+  // with the background scroll locked, unreachable.
+  menuOverlay: {
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+    zIndex: 1000, alignItems: 'center', justifyContent: 'center', padding: 20,
+  },
+  menuBackdrop: {
+    position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
+    backgroundColor: 'rgba(0,0,0,0.55)',
+  },
+  menuOverlayPanel: { width: '100%', maxWidth: 420 },
 });

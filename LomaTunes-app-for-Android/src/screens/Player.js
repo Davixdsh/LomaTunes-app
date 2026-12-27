@@ -726,6 +726,9 @@ export default function PlayerScreen({ route, navigation }) {
     beginIdentification,
     handleDiagnosticDirection,
     reprepareAudioTransitionAfterSeek,
+    instrumentalMode,
+    toggleInstrumental,
+    prepareInstrumentalWindow,
     isTransitionActive,
   } = usePlayerPlayback({
     videoSource,
@@ -798,6 +801,14 @@ export default function PlayerScreen({ route, navigation }) {
     },
     onAudioTransitionState: setAudioTransition,
   });
+  // Instrumental version searched on Player entry (current
+  // track always; next too while the mode is on), after the
+  // load settles so it never cancels the playing extraction.
+  useEffect(() => {
+    if (!isLoading && currentTrack) prepareInstrumentalWindow();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoading, currentTrack?.uri, upcomingKey, instrumentalMode]);
+
   playQueueTrackRef.current = playQueueTrack;
   mediaTypeChangeRef.current = handleMediaTypeChange;
 
@@ -1114,6 +1125,8 @@ export default function PlayerScreen({ route, navigation }) {
       track={currentTrack}
       onClose={closePlayerSettingsMenu}
       onAddToPlaylist={openAddToPlaylist}
+      instrumentalMode={instrumentalMode}
+      onToggleInstrumental={toggleInstrumental}
       onLyricsPickerChange={(open) => {
         playerLyricsPickerOpenRef.current = open;
         playerSettingsMenuVisibleRef.current = open
@@ -1148,6 +1161,7 @@ export default function PlayerScreen({ route, navigation }) {
       videoQueueRef={videoQueueRef}
       videoQueueOffsetRef={videoQueueOffsetRef}
       onQueueScroll={onQueueScroll}
+      scrollEnabled={!playerSettingsMenuVisible && !playerLyricsPickerOpen && !showAddToPlaylist && !showMusicPreferences}
     />
   );
   const audioLyricsMode = lyricsVisible && !controlsVisible && mediaType !== 'video';
@@ -1606,6 +1620,7 @@ export default function PlayerScreen({ route, navigation }) {
       playbackErrorPanel={playbackErrorPanel}
       preferencesModal={preferencesModal}
       playerSettingsMenu={playerSettingsMenu}
+      menuOpen={playerSettingsMenuVisible || playerLyricsPickerOpen || showAddToPlaylist}
       showAddToPlaylist={showAddToPlaylist}
       closeAddToPlaylist={closeAddToPlaylist}
       autoLyrics={autoLyrics}

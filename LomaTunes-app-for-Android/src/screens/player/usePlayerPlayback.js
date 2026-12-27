@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useRef } from 'react';
+import { useEffect, useCallback, useRef, useState } from 'react';
 import { Platform } from 'react-native';
 
 import {
@@ -48,6 +48,11 @@ import { cancelPrefetch, clearPrefetchState, getPrefetchedStream, getPrefetchSta
 import { getPlayerSettings, onPlayerSettingsChange } from '../../services/playerSettingsService';
 import { createAudioTransitionController, audioTransitionTrackKey, parseTrackDurationMs } from '../../utils/audioTransitionController';
 import { reportYouTubeHistory } from '../../services/youtubeHistoryService';
+import {
+  isInstrumentalMode, setInstrumentalMode, onInstrumentalModeChange,
+  prepareInstrumental, getPreparedInstrumental, instrumentalKey,
+} from '../../services/instrumentalService';
+import { scheduleBackgroundWork, PRIORITY } from '../../services/backgroundWorkScheduler';
 
 const SEEK_MIN_STEP_MS = 5000;
 // Automatic recovery ladder for a refused/expired stream URL: attempt 1 as
@@ -255,6 +260,11 @@ export default function usePlayerPlayback({
   onTrackSelected,
   onAudioTransitionState,
 }) {
+  // Instrumental mode lives in instrumentalService (survives
+  // Player remount/detach); this state only mirrors it for the
+  // menu check mark.
+  const [instrumentalMode, setInstrumentalModeState] = useState(isInstrumentalMode());
+  useEffect(() => onInstrumentalModeChange(setInstrumentalModeState), []);
   const applyIdentifiedTrack = useCallback((identifiedTrack) => {
     if (!identifiedTrack || !identifiedTrack.uri) return;
     setCurrentTrack((prev) => {
@@ -292,6 +302,8 @@ export default function usePlayerPlayback({
   const playerSettingsRef = useRef(null);
   const audioTransitionPrepareAtRef = useRef(0);
   const transitionCallbacksRef = useRef({});
+  const prepareInstrumentalWindowRef = useRef(null);
+  const instrumentalKickRef = useRef(new Map());
   transitionCallbacksRef.current = {
     markTrackPlayed, onTrackSelected, scheduleQueuePrefetch, beginIdentification, onAudioTransitionState,
   };
@@ -459,6 +471,7 @@ export default function usePlayerPlayback({
             positionMs: incomingPosition },
         });
         callbacks.scheduleQueuePrefetch?.();
+        prepareInstrumentalWindowRef.current?.();
       },
     });
   }
@@ -490,9 +503,19 @@ export default function usePlayerPlayback({
       return { settings, args: null, selection,
         skipReason: 'queue-end-no-next' };
     }
-    // Only a URL the existing prefetch already resolved: preparing
-    // never starts a new extraction of its own.
-    const stream = getPrefetchedStream(nextTrack, 'audio');
+    // Only a URL already resolved ahead: preparing never starts
+    // a new extraction of its own. In instrumental mode that
+    // URL is the next track's prepared instrumental stream, so
+    // the Crossfade mixes instrumental into instrumental; the
+    // queue identity (key/title) stays the original song, only
+    // the duration follows the version actually sounding.
+    const instrumentalNext = isInstrumentalMode()
+      ? getPreparedInstrumental(nextTrack) : null;
+    const stream = isInstrumentalMode()
+      ? (instrumentalNext?.stream?.url
+        ? { ...instrumentalNext.stream, duration: instrumentalNext.track?.duration }
+        : null)
+      : getPrefetchedStream(nextTrack, 'audio');
     if (!stream?.url) {
       // Why the extraction is not usable yet: still running,
       // failed (code/category), unavailable, expired or absent.
@@ -515,7 +538,9 @@ export default function usePlayerPlayback({
       args: {
         settings,
         currentTrack: currentTrackRef.current || q[idx],
-        nextTrack,
+        nextTrack: instrumentalNext
+          ? { ...nextTrack, duration: instrumentalNext.track?.duration || nextTrack.duration, durationMs: undefined, durationSeconds: undefined }
+          : nextTrack,
         nextIndex: idx + 1,
         stream,
       },
@@ -578,6 +603,18 @@ export default function usePlayerPlayback({
         && heldPair.crossfadeDurationMs === settings.crossfadeDurationMs) {
         return true;
       }
+      if (skipReason === 'extraction-not-ready' && isInstrumentalMode()) {
+        // Next instrumental missing/expired: prepare it now;
+        // its completion re-prepares the pair. Backed off per
+        // next track so a version that does not exist cannot
+        // spin prepare->complete->prepare forever.
+        const kickKey = selection?.nextKey || '';
+        const lastKick = instrumentalKickRef.current.get(kickKey) || 0;
+        if (Date.now() - lastKick > 60 * 1000) {
+          instrumentalKickRef.current.set(kickKey, Date.now());
+          prepareInstrumentalWindow();
+        }
+      }
       // Mode off, video, queue end/shrunk, or next URL not
       // resolved for a pair the engine does not hold: any
       // stale pair dies here so it can never suppress the
@@ -612,6 +649,58 @@ export default function usePlayerPlayback({
       ...args, reason: 'seek-reprepare', cancelReason: 'seek',
     });
   }, [buildAudioTransitionArgs]);
+
+  // Instrumental preparation window (Davi 2026-12-26): the
+  // current track's instrumental version is searched as soon
+  // as the Player opens it, so the menu click swaps instantly;
+  // in instrumental mode the next track is prepared too, so
+  // the advance and the Crossfade stay instrumental. Heavy
+  // work goes through the gradual background scheduler (one
+  // job at a time) instead of cancelling the next-track
+  // prefetch on the single native bridge.
+  const prepareInstrumentalWindow = useCallback(() => {
+    const current = currentTrackRef.current;
+    if (!current || isLoadingRef.current) return;
+    const jobs = [{ track: current, priority: PRIORITY.HIGH + 2 }];
+    if (isInstrumentalMode()) {
+      const nextTrack = (queueRef.current || [])[queueIndexRef.current + 1];
+      if (nextTrack) jobs.push({ track: nextTrack, priority: PRIORITY.HIGH + 4 });
+    }
+    jobs.forEach(({ track, priority }) => {
+      if (getPreparedInstrumental(track)) return;
+      scheduleBackgroundWork({
+        label: 'instrumental-prepare',
+        priority,
+        key: `instrumental:${instrumentalKey(track)}`,
+        dedupe: true,
+        // Never compete with a load that started after this
+        // was scheduled, and never prepare a track the queue
+        // already moved past (fast skip): the native bridge
+        // runs one InnerTube request at a time and a search
+        // here could cancel the playing extraction.
+        isStale: () => isLoadingRef.current
+          || (instrumentalKey(currentTrackRef.current) !== instrumentalKey(track)
+            && instrumentalKey((queueRef.current || [])[queueIndexRef.current + 1])
+              !== instrumentalKey(track)),
+        run: () => (isLoadingRef.current
+          ? null : prepareInstrumental(track, {
+            isStale: () => isLoadingRef.current
+              || (instrumentalKey(currentTrackRef.current) !== instrumentalKey(track)
+                && instrumentalKey((queueRef.current || [])[queueIndexRef.current + 1])
+                  !== instrumentalKey(track)),
+          })),
+      }).then((prepared) => {
+        // A next instrumental landing late still earns its
+        // Crossfade pair instead of waiting for a status tick.
+        // Only a real stream re-prepares: none/failed results
+        // must not loop back into prepare.
+        if (prepared?.stream?.url && isInstrumentalMode()) {
+          void prepareAudioTransition({ reason: 'instrumental-ready' });
+        }
+      }).catch(() => {});
+    });
+  }, [prepareAudioTransition]);
+  prepareInstrumentalWindowRef.current = prepareInstrumentalWindow;
 
   useEffect(() => {
     let alive = true;
@@ -778,7 +867,7 @@ export default function usePlayerPlayback({
     // Queue advance (automatic or manual next/previous/pick) always
     // autoplays: a stale paused flip seek must never leave the next
     // song loaded paused waiting for a manual play press.
-    const desiredPlayback = opts.autoplay === true ? true : (modeSwitchSeekRef.current?.shouldPlay ?? true);
+    const desiredPlayback = opts.autoplay === true ? true : (opts.shouldPlay ?? modeSwitchSeekRef.current?.shouldPlay ?? true);
     desiredPlayingRef.current = desiredPlayback;
     if (opts.autoplay === true) modeSwitchSeekRef.current = null;
     // Milestone of the total time until playback starts ([TOTAL] diagnostics).
@@ -1066,11 +1155,66 @@ export default function usePlayerPlayback({
         // Audio uses the global instance and continues when leaving the Player.
         console.log(`[MODE SWITCH] Preparing audio...`);
         console.log(`[MODE SWITCH] URL: ${redactUrl(track.uri)}`);
-        const result = await playAudio(track, null, isRetry ? 'initial-retry' : 'initial', {
+        // Instrumental mode: the sounding source is the prepared
+        // instrumental version; identity (title/cover/lyrics/
+        // queue) stays the original track. The counterpart and
+        // catalog stamps are stripped from the source copy so
+        // resolveAudioSource cannot reroute it back to the
+        // studio audio. No version found: the original plays
+        // and the notice says so -- never a silent fake.
+        let audioTrack = track;
+        let preparedStream = null;
+        if (isInstrumentalMode() && opts.instrumentalBypass !== true) {
+          const prepared = getPreparedInstrumental(track)
+            || await prepareInstrumental(track, { force: opts.instrumentalSwitch === true });
+          if (generation !== loadGenerationRef.current) return supersededResult(chainId);
+          if (prepared?.track?.uri) {
+            audioTrack = {
+              ...track,
+              id: prepared.track.videoId || prepared.track.id,
+              videoId: prepared.track.videoId || prepared.track.id,
+              uri: prepared.track.uri,
+              duration: prepared.track.duration || track.duration,
+              counterpart: null,
+              counterpartAbsentAuthoritative: false,
+              resultType: 'video',
+              musicVideoType: null,
+              videoType: null,
+              offlineFilePath: null,
+              instrumental: true,
+              instrumentalOf: track.videoId || track.id || null,
+            };
+            preparedStream = prepared.stream?.url && !opts.cacheInvalidated && !opts.alternateClient ? prepared.stream : null;
+          } else if (opts.instrumentalSwitch === true
+            && getCurrentTrack()?.uri === track?.uri
+            && getPlaybackStatus().isLoaded) {
+            // No version: the original keeps playing untouched
+            // instead of reloading at the click position.
+            setError('Versão instrumental não encontrada; tocando a original.');
+            setTimeout(() => setError((prev) => (prev && prev.includes('instrumental') || prev && prev.includes('Instrumental') ? null : prev)), 6000);
+            return { success: false, mediaType: 'audio', reason: 'instrumental-not-found-preserved', chainId };
+          } else {
+            setError('Versão instrumental não encontrada; tocando a original.');
+            setTimeout(() => setError((prev) => (prev && prev.includes('instrumental') || prev && prev.includes('Instrumental') ? null : prev)), 6000);
+          }
+        }
+        const result = await playAudio(audioTrack, null, isRetry ? 'initial-retry' : 'initial', {
           retryAttempt,
           attempts: opts.attempts,
           cacheInvalidated: opts.cacheInvalidated,
           alternateClient: opts.alternateClient === true,
+          preparedStream,
+          identityTrack: track,
+          // Same-position swap: position and play state go into
+          // the load itself, no stop/transition/seek burst. The
+          // position is re-read at swap time, so a search that
+          // took seconds does not rewind to the click.
+          ...(Number.isFinite(opts.startPositionMs)
+            ? { initialPositionMillis: opts.instrumentalSwitch === true
+              && getPlaybackStatus().isLoaded
+              ? getPlaybackStatus().position || opts.startPositionMs
+              : opts.startPositionMs } : null),
+          ...(opts.shouldPlay != null ? { shouldPlay: opts.shouldPlay } : null),
         });
         console.log(`[MODE SWITCH] Audio result: success=${result?.success}, source=${result?.source}`);
         if (!result.success) {
@@ -1137,6 +1281,11 @@ export default function usePlayerPlayback({
       // New background artist-confirmation query — playback
       // has already started and does not wait for it.
       beginIdentification(track);
+      // Search this track's instrumental version now (and the
+      // next one's in instrumental mode): the menu click then
+      // swaps instantly at the same position.
+      // (window preparation runs in finally, once loading
+      // actually settled -- here isLoadingRef is still true)
       console.log(`[PLAYER] pronto modo=${requestedMediaType} id=${track?.id || track?.videoId || ''}`);
       console.log(`[TOTAL] type=${requestedMediaType} ms=${elapsedSince(loadStartedAtMono)}`);
       logEvent('PLAYER', `Pronto para tocar: ${track?.title || ''}`, {
@@ -1310,8 +1459,30 @@ export default function usePlayerPlayback({
           attempts,
           cacheInvalidated: true,
           alternateClient: retryAttempt + 1 >= MAX_LOAD_ATTEMPTS,
+          startPositionMs: opts.startPositionMs,
+          shouldPlay: opts.shouldPlay,
+          instrumentalSwitch: opts.instrumentalSwitch,
           _chainId: chainId,
         });
+      }
+
+      // Instrumental source failed every attempt: the original
+      // version returns at the same position instead of the
+      // music ending on a fan upload's refusal.
+      if (requestedMediaType === 'audio' && isInstrumentalMode()
+          && opts.instrumentalBypass !== true && isCurrentChain()) {
+        const recovered = await loadAndPlay(track, 'audio', {
+          retry: true, instrumentalBypass: true, _chainId: chainId,
+          startPositionMs: opts.startPositionMs ?? positionRef.current ?? 0,
+          shouldPlay: desiredPlayingRef.current,
+        });
+        if (!isCurrentChain()) return supersededResult(chainId);
+        if (recovered?.success) {
+          setError('Instrumental indisponível agora; tocando a original.');
+          setTimeout(() => setError((prev) => (prev && prev.includes('instrumental') || prev && prev.includes('Instrumental') ? null : prev)), 6000);
+          return { success: false, mediaType: 'audio', reason: 'instrumental-failed-original-restored', diagnostic, chainId };
+        }
+        return recovered || { success: false, mediaType: 'audio', reason: 'instrumental-and-original-failed', diagnostic, chainId };
       }
 
       // FALLBACK: If switching to VIDEO failed, try going back to AUDIO.
@@ -1431,6 +1602,9 @@ export default function usePlayerPlayback({
       if (generation === loadGenerationRef.current
         && mediaTypeRef.current === 'audio') {
         void prepareAudioTransition({ reason: 'load-finished' });
+        // Detached advances have no Player effect: prepare the
+        // current/next instrumental here too.
+        prepareInstrumentalWindow();
       }
     }
   };
@@ -2172,6 +2346,45 @@ export default function usePlayerPlayback({
     commitSeek(ratio * effectiveDuration);
   }, [duration, commitSeek]);
 
+  // "Ouvir só instrumental" (Davi 2026-12-26): flip the mode
+  // and swap the sounding source at the SAME position -- no
+  // transition, no stop, no restart. The version was searched
+  // and extracted when the Player opened the track, so the
+  // click only loads the prepared stream. Turning it off
+  // returns the original at the same position. Next tracks
+  // follow the mode (loadAndPlay + Crossfade preparation).
+  const toggleInstrumental = useCallback(async () => {
+    const track = currentTrackRef.current;
+    if (!track || modeSwitchingRef.current || isLoadingRef.current) return;
+    // A sounding Crossfade owns both decks, like next/seek:
+    // toggling mid-fade would destroy it and lose promotion.
+    if (audioTransitionRef.current.isActive()) return;
+    const enabling = !isInstrumentalMode();
+    setInstrumentalMode(enabling);
+    if (mediaTypeRef.current === 'video') {
+      // Flip through the aligned audio path (segmentMap), so
+      // the instrumental lands at the clip's song position.
+      await handleMediaTypeChange('audio');
+      prepareInstrumentalWindow();
+      return;
+    }
+    const status = getPlaybackStatus();
+    const positionMs = mediaTypeRef.current === 'audio' && status?.isLoaded
+      ? status.position || 0 : positionRef.current || 0;
+    const shouldPlay = desiredPlayingRef.current !== false;
+    logEvent('PLAYER', enabling ? 'Instrumental ligado' : 'Instrumental desligado', {
+      detail: { title: track.title || '', positionMs: Math.round(positionMs) },
+    });
+    await loadAndPlay(track, 'audio', {
+      instrumentalSwitch: true,
+      startPositionMs: positionMs,
+      shouldPlay,
+    });
+    // Prepare the next track's version right away so the
+    // advance/Crossfade is instrumental too.
+    prepareInstrumentalWindow();
+  }, [prepareInstrumentalWindow, handleMediaTypeChange]);
+
   return {
     showPlaybackDiagnostic,
     loadAndPlay,
@@ -2189,6 +2402,9 @@ export default function usePlayerPlayback({
     beginIdentification,
     handleDiagnosticDirection,
     reprepareAudioTransitionAfterSeek,
+    instrumentalMode,
+    toggleInstrumental,
+    prepareInstrumentalWindow,
     isTransitionActive: () => audioTransitionRef.current.isActive(),
   };
 }

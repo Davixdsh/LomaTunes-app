@@ -60,6 +60,7 @@ export default function PlayerAudioView({
   playbackErrorPanel,
   preferencesModal,
   playerSettingsMenu,
+  menuOpen,
   showAddToPlaylist,
   closeAddToPlaylist,
   autoLyrics,
@@ -171,6 +172,7 @@ export default function PlayerAudioView({
       onScrollBeginDrag={() => touchVisibleControls('scroll')}
       scrollEventThrottle={16}
       nestedScrollEnabled
+      scrollEnabled={!menuOpen}
       keyboardShouldPersistTaps="handled"
     >
       <View style={[styles.audioLayout, adaptiveLayout?.playerStacked && styles.audioLayoutStacked, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>

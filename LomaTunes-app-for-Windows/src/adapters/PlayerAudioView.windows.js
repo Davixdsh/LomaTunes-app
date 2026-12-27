@@ -75,6 +75,7 @@ function PlayerAudioView({
   playbackErrorPanel,
   preferencesModal,
   playerSettingsMenu,
+  menuOpen,
   showAddToPlaylist,
   closeAddToPlaylist,
   autoLyrics,
@@ -197,6 +198,7 @@ function PlayerAudioView({
       }}
       scrollEventThrottle={16}
       nestedScrollEnabled
+      scrollEnabled={!menuOpen}
       keyboardShouldPersistTaps="handled"
     >
       {currentTrack && (
