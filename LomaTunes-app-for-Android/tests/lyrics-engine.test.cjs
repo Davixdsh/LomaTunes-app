@@ -36,10 +36,10 @@ test('LRC.RED TTML: Korean original preserved despite xml:lang=en, word sync, by
   assert.equal(parsed.translation.lines[0], 'Ding dong');
 });
 
-test('ranking: syllable beats word, LRC.RED wins ties', () => {
+test('ranking: syllable beats word, LyricsPlus wins ties', () => {
   const c = (provider, syncLevel) => ({ provider, syncLevel, lines: [{ text: 'x' }] });
   assert.equal(engine.pickBestCandidate([c('lrc.red', 'word'), c('liriqo', 'syllable')]).provider, 'liriqo');
-  assert.equal(engine.pickBestCandidate([c('liriqo', 'word'), c('lrc.red', 'word'), c('lyricsplus', 'word')]).provider, 'lrc.red');
+  assert.equal(engine.pickBestCandidate([c('liriqo', 'word'), c('lrc.red', 'word'), c('lyricsplus', 'word')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('lrc.red', 'line'), c('lyricsplus', 'word')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('lrc.red', 'plain'), c('lyricsplus', 'line')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('betterlyrics', 'line')]).provider, 'betterlyrics');
@@ -213,7 +213,7 @@ test('Hall of Fame regression: LRC.RED word lyric beats line lyric, cover kept',
   const service = lyricsServiceSource();
   assert.match(service, /best\.noCache = true/);
   assert.match(service, /!data\.noCache\) writeCache/);
-  assert.match(service, /v\.provider !== 'lrc\.red' && \(v\.isrc \|\| v\.coverUrl\)/);
+  assert.match(service, /v\.provider !== 'lrc\.red' && v\.provider !== 'lyricsplus' &&\s*\(v\.isrc \|\| v\.coverUrl\)/);
   assert.match(service, /declared.*word|word.*declared/s);
 });
 

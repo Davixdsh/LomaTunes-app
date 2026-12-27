@@ -3,13 +3,13 @@
  *
  * Normalizes every provider into one model and ranks by REAL sync
  * granularity first (syllable > word > line > plain), then by provider
- * preference (LRC.RED > LiriQo > LyricsPlus > Better Lyrics > LRCLIB).
+ * preference (LyricsPlus > LRC.RED > Better Lyrics > LRCLIB > LiriQo).
  * Never invents timestamps: a segment only exists when the source timed it.
  * Internal times are integer milliseconds; `lines[].time` stays in seconds
  * for the existing player contract.
  */
 
-export const PROVIDER_ORDER = ['lrc.red', 'lyricsplus', 'betterlyrics', 'lrclib', 'liriqo'];
+export const PROVIDER_ORDER = ['lyricsplus', 'lrc.red', 'betterlyrics', 'lrclib', 'liriqo'];
 export const SYNC_RANK = { syllable: 3, word: 2, line: 1, plain: 0 };
 
 export function rankCandidate(candidate) {

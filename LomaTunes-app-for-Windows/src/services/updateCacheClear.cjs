@@ -15,6 +15,7 @@ const CACHE_KEYS = [
   // lives in music-preferences and is intentionally not listed here.
   '@loma_lyrics_cache_v1',
   '@loma_lyrics_cache_v2',
+  '@loma_lyrics_cache_v3',
   // Track/artist identification derived from providers.
   '@loma_artist_identification_v2',
   // Registry for temporary downloaded audio/video cache files.

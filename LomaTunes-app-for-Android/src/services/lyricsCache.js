@@ -1,14 +1,18 @@
 /**
- * Local lyrics cache (AsyncStorage). Split from lyricsService; the
- * storage key, TTLs, alias migration and stale-entry revalidation are
- * unchanged. The cache is disposable and shared between profiles.
+ * Local lyrics cache (AsyncStorage). Split from lyricsService; TTLs,
+ * alias migration and stale-entry revalidation are unchanged, and the
+ * storage key is versioned when the provider hierarchy changes. The
+ * cache is disposable and shared between profiles.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { cleanArtistName, cleanNormalizedArtistKey } from './artistService';
 import { parseTtmlTime } from './lyricsEngine';
 
-const STORAGE_KEY = '@loma_lyrics_cache_v2';
+// v3: provider hierarchy changed (LyricsPlus first); entries cached
+// under the old order would keep serving the previous winner for the
+// 30-day TTL. The cache is disposable; approved lyrics live elsewhere.
+const STORAGE_KEY = '@loma_lyrics_cache_v3';
 const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 // 1. Negative cache reduced to 15 minutes (it was too long before)
@@ -123,7 +127,8 @@ export function readCache(key) {
   // the survivor of a transient LRC.RED failure; revalidate instead of
   // serving it for 30 days when a word/syllable lyric may exist.
   if ((v.syncLevel === 'line' || v.syncLevel === 'plain') &&
-      v.provider !== 'lrc.red' && (v.isrc || v.coverUrl)) {
+      v.provider !== 'lrc.red' && v.provider !== 'lyricsplus' &&
+      (v.isrc || v.coverUrl)) {
     delete memoryCache[key];
     return null;
   }
@@ -134,6 +139,7 @@ export async function clearLyricsCacheEntries() {
   memoryCache = {};
   await AsyncStorage.removeItem(STORAGE_KEY);
   await AsyncStorage.removeItem('@loma_lyrics_cache_v1');
+  await AsyncStorage.removeItem('@loma_lyrics_cache_v2');
   return { success: true };
 }
 

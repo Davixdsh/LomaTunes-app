@@ -187,7 +187,7 @@ await test('lyrics key is clean and contaminated cache entry is aliased', async 
       queriedArtist: 'Música • Stray Kids', queriedTitle: 'MANIAC',
     },
   };
-  h.stored.set('@loma_lyrics_cache_v2', JSON.stringify({
+  h.stored.set('@loma_lyrics_cache_v3', JSON.stringify({
     'lrc:musica stray kids::maniac': entry,
   }));
   let fetches = 0;
@@ -199,7 +199,7 @@ await test('lyrics key is clean and contaminated cache entry is aliased', async 
   assert.equal(result.ok, true);
   assert.equal(result.data.fromCache, true);
   assert.equal(fetches, 0);
-  const stored = JSON.parse(h.stored.get('@loma_lyrics_cache_v2'));
+  const stored = JSON.parse(h.stored.get('@loma_lyrics_cache_v3'));
   assert.ok(stored['lrc:stray kids::maniac'], 'clean alias copied');
   assert.ok(stored['lrc:musica stray kids::maniac'], 'original kept');
   assert.equal(stored['lrc:stray kids::maniac'].value.queriedArtist, 'Stray Kids');

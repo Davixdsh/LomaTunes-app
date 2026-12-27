@@ -159,7 +159,7 @@ test('disposable caches are shared between profiles, identity is Google-first', 
   // cover or media file fetched under one profile serves the others.
   // The lyrics cache key lives in the lyricsCache sibling.
   const lyrics = read('src/services/lyricsService.js') + read('src/services/lyricsCache.js');
-  assert.match(lyrics, /const STORAGE_KEY = '@loma_lyrics_cache_v2';/);
+  assert.match(lyrics, /const STORAGE_KEY = '@loma_lyrics_cache_v3';/);
   assert.doesNotMatch(lyrics, /profileScopedKey/);
   assert.match(read('src/services/coverCacheService.js'),
     /COVER_CACHE_KEY = '@loma_cover_cache_v1'/);

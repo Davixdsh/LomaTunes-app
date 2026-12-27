@@ -11,7 +11,7 @@ import { textSimilarity, candidateMatches } from './lyricsMatching';
 import { USER_AGENT } from './lyricsLrclib';
 
 // ---------------------------------------------------------------------------
-// Multi-provider Lyrics Engine: LRC.RED > LyricsPlus > Better
+// Multi-provider Lyrics Engine: LyricsPlus > LRC.RED > Better
 // Lyrics > LRCLIB, ranked by real sync granularity first. Unison is never
 // contacted (its servers do not work). No endpoint is invented: every URL
 // below is the provider's documented/public contract from the brief.
