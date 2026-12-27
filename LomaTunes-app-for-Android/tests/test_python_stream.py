@@ -33,15 +33,24 @@ def _track(handler, entry, chunk_offset):
     mdhd = _box(b"mdhd", b"\x00" * 4 + struct.pack(">IIII", 0, 0, 1000, 200000)
                 + b"\x00" * 4)
     hdlr = _box(b"hdlr", b"\x00" * 8 + handler + b"\x00" * 12)
-    stsd = _box(b"stsd", b"\x00" * 4 + struct.pack(">I", 1)
-                + _box(entry, b"\x00" * 8))
+    # Sample entry with its codec configuration child (avcC after
+    # the 78-byte visual fixed fields, esds after the 28-byte
+    # audio fixed fields), as a real ffmpeg remux writes.
+    if entry == b"avc1":
+        entry_box = _box(entry, b"\x00" * 78 + _box(b"avcC", b"\x01d\x00(\xff"))
+    else:
+        entry_box = _box(entry, b"\x00" * 28 + _box(b"esds", b"\x00" * 8))
+    stsd = _box(b"stsd", b"\x00" * 4 + struct.pack(">I", 1) + entry_box)
     stts = _box(b"stts", b"\x00" * 4 + struct.pack(">III", 1, 6000, 33))
-    stsz = _box(b"stsz", b"\x00" * 4 + struct.pack(">II", 100, 6000))
+    stsc = _box(b"stsc", b"\x00" * 4 + struct.pack(">IIII", 1, 1, 6000, 1))
+    stsz = _box(b"stsz", b"\x00" * 4 + struct.pack(">II", 1, 6000))
     stco = _box(b"stco", b"\x00" * 4 + struct.pack(">II", 1, chunk_offset))
-    stbl = _box(b"stbl", stsd + stts + stsz + stco)
+    stbl = _box(b"stbl", stsd + stts + stsc + stsz + stco)
     minf = _box(b"minf", stbl)
     mdia = _box(b"mdia", mdhd + hdlr + minf)
-    return _box(b"trak", mdia)
+    tkhd = _box(b"tkhd", b"\x00" * 76
+                + struct.pack(">II", 1920 << 16, 1080 << 16))
+    return _box(b"trak", tkhd + mdia)
 
 
 def make_mp4(chunk_offset=None):
@@ -55,7 +64,7 @@ def make_mp4(chunk_offset=None):
         chunk_offset = len(ftyp) + len(probe) + 8  # mdat payload
     moov = _box(b"moov", mvhd + _track(b"vide", b"avc1", chunk_offset)
                 + _track(b"soun", b"mp4a", chunk_offset))
-    return ftyp + moov + _box(b"mdat", b"\x00" * 4096)
+    return ftyp + moov + _box(b"mdat", b"\x00" * 16384)
 
 
 MP4_BYTES = make_mp4()
@@ -109,15 +118,18 @@ def run_windows(clients, quality="1080p", url_ok=None, token="",
         calls.append(client_name)
         return copy.deepcopy(clients.get(client_name, EMPTY))
 
-    def fake_account(_video_id, client_name):
+    def fake_account(_video_id, client_name, **_kwargs):
         calls.append(client_name)
         return copy.deepcopy(account if account is not None else EMPTY)
 
     with patch.object(innertube, "_player", side_effect=fake_player), \
             patch.object(innertube, "_account_player",
                          side_effect=fake_account), \
-            patch.object(innertube, "_url_ok",
-                         side_effect=url_ok or (lambda *_a: True)), \
+            patch.object(innertube, "_url_status",
+                         side_effect=lambda url, _ua, **_kw: (
+                             (lambda ok: (ok, 200 if ok else 403))(
+                                 url_ok(url, _ua))
+                             if url_ok else (True, 200))), \
             patch.object(innertube._auth, "access_token",
                          return_value=token), \
             patch.object(innertube._auth, "web_session_snapshot",
@@ -387,6 +399,9 @@ def write_fake_ffmpeg(directory, fail=False, record=None, output=None):
     script = (
         "#!/usr/bin/env python3\n"
         "import sys\n"
+        "if '-version' in sys.argv:\n"
+        "    print('ffmpeg version 7.1-test')\n"
+        "    sys.exit(0)\n"
         + ("open(%r, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
            % record if record else "")
         + ("sys.stderr.write('boom https://cdn.example/x?sig=secret\\n')\n"
@@ -618,6 +633,11 @@ class WindowsRemuxTest(unittest.TestCase):
             "missing-audio-codec": MP4_BYTES.replace(b"mp4a", b"xxxx"),
             "bad-chunk-offset": make_mp4(chunk_offset=10),
             "offset-past-eof": make_mp4(chunk_offset=10 ** 9),
+            "missing-avcc": MP4_BYTES.replace(b"avcC", b"xxxx"),
+            "missing-esds": MP4_BYTES.replace(b"esds", b"xxxx"),
+            "zero-dimensions": MP4_BYTES.replace(
+                struct.pack(">II", 1920 << 16, 1080 << 16),
+                struct.pack(">II", 0, 0)),
             "html": b"<html>error</html>" + b" " * 128,
             "empty": b"",
         }
@@ -727,7 +747,10 @@ class RangeDownloadTest(unittest.TestCase):
         record = []
         opener = range_opener(body, record=record,
                               fail_once={self.CHUNK})
+        started = time.monotonic()
         result, path, _progress = self.download(opener)
+        # Retry backs off instead of hammering the edge instantly.
+        self.assertGreaterEqual(time.monotonic() - started, 0.35)
         self.assertEqual(result, len(body))
         with open(path, "rb") as handle:
             self.assertEqual(handle.read(), body)
@@ -826,8 +849,11 @@ class HeadValidationTest(unittest.TestCase):
                     expected, code)
 
     def test_head_validation_capped_at_four_candidates(self):
+        # Budget is 12 real HEAD requests per round; the remaining
+        # candidates are tried in the next round instead of the
+        # clip being declared unavailable with candidates untried.
         formats = [muxed(100 + index, 1080 - index * 10)
-                   for index in range(12)]
+                   for index in range(20)]
         head_calls = []
 
         def refused(url, _ua):
@@ -838,13 +864,15 @@ class HeadValidationTest(unittest.TestCase):
             {"ANDROID_VR": player(formats)}, url_ok=refused)
         self.assertIsInstance(result, innertube.InnerTubeError)
         self.assertEqual(result.code, "WINDOWS_VIDEO_STREAM_UNAVAILABLE")
-        self.assertEqual(len(head_calls), 4)
+        self.assertEqual(len(head_calls), 20)
+        self.assertEqual(len(set(head_calls)), 20)
         outcomes = [entry["outcome"] for entry in result.attempts]
         self.assertIn("head-validation-capped", outcomes)
         capped = [entry for entry in result.attempts
                   if entry["outcome"] == "head-validation-capped"][0]
-        self.assertEqual(capped["candidates"], 12)
-        self.assertEqual(capped["validated"], 4)
+        self.assertEqual(capped["candidates"], 20)
+        self.assertEqual(capped["validated"], 12)
+        self.assertEqual(result.http_status, 403)
 
 
 class WindowsRoutingTest(unittest.TestCase):
@@ -907,7 +935,8 @@ class WindowsRoutingTest(unittest.TestCase):
             result = stream.get_video_file(
                 VIDEO_URL, "720p", platform="windows")
         self.assertIs(result, remuxed)
-        windows.assert_called_once_with(VIDEO_URL, "720p")
+        windows.assert_called_once_with(
+            VIDEO_URL, "720p", cancelled=None, deadline=None)
         android.assert_not_called()
         with patch.object(main.stream_api, "get_video_file",
                           return_value={"success": True}) as video_file:
@@ -935,6 +964,206 @@ class WindowsRoutingTest(unittest.TestCase):
         self.assertEqual(stream._error("Private video")["code"],
                          "INNERTUBE_VIDEO_UNAVAILABLE")
 
+
+
+class SelectionHardeningTest(unittest.TestCase):
+    def test_portrait_1080_is_a_1080p_candidate(self):
+        portrait = fmt(137, 'video/mp4; codecs="avc1.640028"',
+                       height=1920, width=1080, fps=30,
+                       bitrate=4_000_000)
+        result, _ = run_windows(
+            {"ANDROID_VR": player(adaptive=[portrait, audio_only()])},
+            quality="1080p")
+        self.assertEqual(result["preparation"], "ffmpeg-remux")
+        self.assertEqual(result["height"], 1920)
+        self.assertEqual(result["width"], 1080)
+
+    def test_live_stream_yields_no_windows_candidate(self):
+        live = player(adaptive=[video_only(137, 1080), audio_only()])
+        live["videoDetails"]["isLive"] = True
+        result, _ = run_windows({"ANDROID_VR": live})
+        self.assertIsInstance(result, innertube.InnerTubeError)
+        self.assertEqual(result.code, "WINDOWS_MP4_NOT_FOUND")
+        self.assertIn("ao vivo", str(result))
+
+    def test_default_audio_track_and_aac_lc_preferred(self):
+        dubbed = audio_only(140, bitrate=256_000)
+        dubbed["audioTrack"] = {"audioIsDefault": False}
+        default = audio_only(141, bitrate=96_000)
+        default["audioTrack"] = {"audioIsDefault": True}
+        result, _ = run_windows({"ANDROID_VR": player(adaptive=[
+            video_only(137, 1080), dubbed, default])})
+        self.assertEqual(result["format_id"], "137+141")
+        he_aac = audio_only(140, bitrate=256_000, codec="mp4a.40.5")
+        lc_aac = audio_only(141, bitrate=96_000, codec="mp4a.40.2")
+        result, _ = run_windows({"ANDROID_VR": player(adaptive=[
+            video_only(137, 1080), he_aac, lc_aac])})
+        self.assertEqual(result["format_id"], "137+141")
+
+    def test_high10_avc_rejected_avc3_accepted(self):
+        result, _ = run_windows({"ANDROID_VR": player(adaptive=[
+            video_only(137, 1080, codec="avc1.6e0032"), audio_only()])})
+        self.assertIsInstance(result, innertube.InnerTubeError)
+        result, _ = run_windows({"ANDROID_VR": player(adaptive=[
+            video_only(137, 1080, codec="avc3.640028"), audio_only()])})
+        self.assertEqual(result["preparation"], "ffmpeg-remux")
+
+    def test_head_answers_deduped_by_url(self):
+        refused = "https://cdn.example/video-refused"
+        head_calls = []
+
+        def url_ok(url, _ua):
+            head_calls.append(url)
+            return url != refused
+
+        result, _ = run_windows(
+            {"ANDROID_VR": player(adaptive=[
+                video_only(137, 1080, url=refused),
+                audio_only(140), audio_only(141, bitrate=96_000)]),
+             "IOS": player(adaptive=[audio_only(142, bitrate=64_000)])},
+            url_ok=url_ok)
+        self.assertIsInstance(result, innertube.InnerTubeError)
+        # One video URL paired with several audios: HEADed once.
+        self.assertEqual(head_calls.count(refused), 1)
+
+    def test_remux_plan_carries_fallback_muxed(self):
+        result, _ = run_windows({"ANDROID_VR": player(
+            [muxed(22, 720)],
+            [video_only(137, 1080), audio_only(140)])})
+        self.assertEqual(result["preparation"], "ffmpeg-remux")
+        fallback = result["fallback_muxed"]
+        self.assertEqual(fallback["preparation"], "progressive-mp4")
+        self.assertEqual(fallback["height"], 720)
+        self.assertNotIn("video_url", fallback)
+
+    def test_fallback_muxed_used_when_remux_fails(self):
+        plan = remux_plan()
+        plan["fallback_muxed"] = {
+            "success": True, "preparation": "progressive-mp4",
+            "protocol": "https", "url": "https://cdn.example/muxed",
+            "ext": "mp4", "height": 720, "format_id": "22"}
+        with patch.object(innertube, "get_windows_video_stream",
+                          return_value=plan), \
+                patch.object(windows_video, "prepare_remux",
+                             side_effect=windows_video.WindowsVideoError(
+                                 "ffmpeg não encontrado",
+                                 "FFMPEG_UNAVAILABLE")):
+            result = stream.get_windows_video_stream_url(VIDEO_URL)
+        self.assertTrue(result["success"])
+        self.assertEqual(result["preparation"], "progressive-mp4")
+        self.assertEqual(result["recoveredFrom"], "FFMPEG_UNAVAILABLE")
+
+
+class CacheAndDiscoveryTest(unittest.TestCase):
+    def test_cache_matches_duration_and_dimensions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "clip.mp4")
+            with open(path, "wb") as handle:
+                handle.write(MP4_BYTES)
+            self.assertTrue(windows_video._cache_matches(
+                remux_plan(), path))
+            self.assertFalse(windows_video._cache_matches(
+                remux_plan(duration=999), path))
+            self.assertFalse(windows_video._cache_matches(
+                remux_plan(width=1280, height=720), path))
+            info = windows_video.mp4_info(path)
+            self.assertEqual(info["width"], 1920)
+            self.assertAlmostEqual(info["duration"], 200.0)
+
+    def test_ffmpeg_discovery_validates_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = os.path.join(tmp, "ffmpeg")
+            with open(text, "w") as handle:
+                handle.write("not a binary")
+            os.chmod(text, 0o755)
+            self.assertIsNone(windows_video.find_ffmpeg(text))
+            self.assertIsNone(windows_video.find_ffmpeg(tmp))
+            fake = write_fake_ffmpeg(tmp)
+            self.assertEqual(windows_video.find_ffmpeg(fake), fake)
+
+    def test_dedupe_follower_gets_cloned_leader_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = os.path.join(tmp, "cache")
+            ffmpeg = write_fake_ffmpeg(tmp, fail=True)
+            entered = threading.Event()
+            release = threading.Event()
+
+            def opener(request, timeout=None):
+                entered.set()
+                release.wait(5)
+                return FakeResponse(MP4_BYTES)
+
+            errors = []
+
+            def run():
+                try:
+                    windows_video.prepare_remux(
+                        remux_plan(), cache_directory=cache,
+                        ffmpeg_path=ffmpeg, opener=opener)
+                except BaseException as exc:  # noqa: BLE001
+                    errors.append(exc)
+
+            first = threading.Thread(target=run)
+            first.start()
+            self.assertTrue(entered.wait(5))
+            second = threading.Thread(target=run)
+            second.start()
+            time.sleep(0.2)
+            release.set()
+            first.join(10)
+            second.join(10)
+            self.assertEqual(len(errors), 2)
+            self.assertIsNot(errors[0], errors[1])
+            self.assertEqual({e.code for e in errors},
+                             {"FFMPEG_REMUX_FAILED"})
+
+    def test_download_side_size_cap(self):
+        body = MP4_BYTES + b"x" * (2 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "side.part.mp4")
+            with self.assertRaises(windows_video.WindowsVideoError):
+                windows_video._download_side(
+                    "video", "https://cdn.example/video",
+                    {"User-Agent": "ua"}, path,
+                    lambda done, total: None, None,
+                    range_opener(body), max_bytes=1024 * 1024)
+
+    def test_ffmpeg_sync_flags_and_loglevel(self):
+        captured = {}
+
+        class FakeProcess:
+            returncode = 0
+
+            def poll(self):
+                return 0
+
+        def fake_popen(command, **kw):
+            captured["command"] = command
+            return FakeProcess()
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(windows_video.subprocess, "Popen",
+                             side_effect=fake_popen):
+            windows_video._run_ffmpeg(
+                "ffmpeg", "v.mp4", "a.m4a", "out.mp4", tmp, None, 10)
+        command = captured["command"]
+        for expected in ("-loglevel", "error", "+genpts",
+                         "-avoid_negative_ts", "make_zero",
+                         "-max_muxing_queue_size"):
+            self.assertIn(expected, command)
+
+
+class HeadStatusTest(unittest.TestCase):
+    def test_head_429_and_5xx_are_refusals(self):
+        for code in (429, 500, 502, 503):
+            error = urllib.error.HTTPError(
+                "https://cdn.example/x", code, "x", {}, None)
+            with patch.object(innertube.urllib.request, "urlopen",
+                              side_effect=error):
+                ok, status = innertube._url_status(
+                    "https://cdn.example/x", "ua")
+                self.assertFalse(ok, code)
+                self.assertEqual(status, code)
 
 if __name__ == "__main__":
     unittest.main()

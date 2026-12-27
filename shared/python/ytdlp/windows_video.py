@@ -47,14 +47,30 @@ _FFMPEG_TIMEOUT = 600
 # parallel Range chunks written at their offsets.
 _RANGE_WORKERS = 8
 _RANGE_CHUNK = 4 * 1024 * 1024
+# Size caps per side: a clip side is bounded by the requested
+# height and a song-length duration; an unbounded total (live
+# stream, wrong URL, hostile Content-Length) must not fill the
+# disk. Generous enough for a long 1080p clip / lossless-length
+# audio, finite enough to stop a runaway download.
+_MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024
+_MAX_AUDIO_BYTES = 512 * 1024 * 1024
+# Whole-preparation budget (both downloads + remux) when the
+# caller does not impose one.
+_PREPARE_DEADLINE = 900.0
 
 
 class WindowsVideoError(Exception):
-    """Preparation failure with a stable machine-readable code."""
+    """Preparation failure with a stable machine-readable code.
 
-    def __init__(self, message: str, code: str):
+    http_status carries the CDN status when a download side was
+    refused, so the recovery diagnostic in JS sees the real
+    403/429/503 instead of httpStatus=0.
+    """
+
+    def __init__(self, message: str, code: str, http_status: int = 0):
         super().__init__(message)
         self.code = code
+        self.http_status = int(http_status or 0)
 
 
 def _cancelled_error() -> WindowsVideoError:
@@ -100,16 +116,93 @@ def _ffmpeg_candidates():
     return candidates
 
 
+_FFMPEG_VALIDATED = {}
+_FFMPEG_VALIDATED_LOCK = threading.Lock()
+
+
+def _ffmpeg_looks_executable(candidate: str) -> bool:
+    """Cheap shape check before running anything: a real file,
+    non-empty, executable, with a binary/script signature. A
+    truncated installer payload or a text file named ffmpeg.exe
+    must not be "found" and then fail as a remux error."""
+    try:
+        if not candidate or not os.path.isfile(candidate):
+            return False
+        if os.path.getsize(candidate) <= 0:
+            return False
+        if os.name != "nt" and not os.access(candidate, os.X_OK):
+            return False
+        with open(candidate, "rb") as handle:
+            magic = handle.read(4)
+    except OSError:
+        return False
+    if os.name == "nt":
+        return magic[:2] == b"MZ"
+    return magic[:2] == b"#!" or magic[:4] in (
+        b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe")
+
+
+def _validate_ffmpeg(candidate: str) -> bool:
+    """Run ``-version`` once per (path, mtime, size): the binary
+    must answer as ffmpeg, not merely exist. A wrong/corrupt
+    binary is FFMPEG_UNAVAILABLE at discovery time, where the
+    fallback muxed plan can still save the clip, instead of a
+    cryptic remux failure after both sides downloaded."""
+    if not _ffmpeg_looks_executable(candidate):
+        return False
+    try:
+        stat = os.stat(candidate)
+        key = (os.path.abspath(candidate), stat.st_mtime_ns,
+               stat.st_size)
+    except OSError:
+        return False
+    with _FFMPEG_VALIDATED_LOCK:
+        cached = _FFMPEG_VALIDATED.get(key)
+    if cached is not None:
+        return cached
+    valid = False
+    try:
+        completed = subprocess.run(
+            [candidate, "-hide_banner", "-version"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, timeout=5,
+            **_no_window_kwargs())
+        output = (completed.stdout or b"").decode("utf-8", "replace")
+        valid = completed.returncode == 0 and "ffmpeg version" in output
+    except Exception:
+        valid = False
+    with _FFMPEG_VALIDATED_LOCK:
+        if len(_FFMPEG_VALIDATED) > 16:
+            _FFMPEG_VALIDATED.clear()
+        _FFMPEG_VALIDATED[key] = valid
+    return valid
+
+
 def find_ffmpeg(explicit: Optional[str] = None) -> Optional[str]:
-    """Locate ffmpeg, or None. ``explicit`` is a test/dev override."""
-    candidates = [explicit] if explicit else _ffmpeg_candidates()
-    for candidate in candidates:
-        if candidate and os.path.isfile(candidate) and (
-                os.name == "nt" or os.access(candidate, os.X_OK)):
+    """Locate a validated ffmpeg, or None.
+
+    ``explicit`` is a test/dev override. Candidates are deduped
+    (the host exe dir, argv[0] dir and cwd are often the same
+    folder) and each must pass _validate_ffmpeg; an explicit or
+    env override that does not validate is a broken install and
+    reports unavailable instead of silently using another binary.
+    """
+    if explicit:
+        return explicit if _validate_ffmpeg(explicit) else None
+    seen = set()
+    for candidate in _ffmpeg_candidates():
+        absolute = os.path.abspath(candidate)
+        if absolute in seen:
+            continue
+        seen.add(absolute)
+        if _validate_ffmpeg(candidate):
             return candidate
-    if explicit or os.environ.get("LOMATUNES_FFMPEG_PATH", "").strip():
+    if os.environ.get("LOMATUNES_FFMPEG_PATH", "").strip():
         return None
-    return shutil.which("ffmpeg")
+    found = shutil.which("ffmpeg")
+    return found if found and _validate_ffmpeg(found) else None
 
 
 # ---------------------------------------------------------------------------
@@ -189,28 +282,66 @@ def _find_child(data: bytes, start: int, end: int, name: str):
     return None
 
 
-def _duration_fields(data: bytes, box) -> bool:
-    """mvhd/mdhd: version-aware timescale + duration, both > 0."""
+def _duration_seconds(data: bytes, box) -> float:
+    """mvhd/mdhd duration in seconds, or 0 when malformed."""
     _name, _start, size, payload = box
     if size < 8 + 20 or payload + 20 > len(data):
-        return False
+        return 0.0
     version = data[payload]
     if version == 1:
         if payload + 32 > len(data):
-            return False
+            return 0.0
         timescale, duration = struct.unpack_from(">IQ", data, payload + 20)
     elif version == 0:
         timescale, duration = struct.unpack_from(">II", data, payload + 12)
     else:
+        return 0.0
+    if timescale <= 0 or duration <= 0:
+        return 0.0
+    return duration / timescale
+
+
+def _duration_fields(data: bytes, box) -> bool:
+    return _duration_seconds(data, box) > 0
+
+
+def _entry_has_child(data: bytes, entry_start: int, entry_size: int,
+                     fixed_bytes: int, child_name: bytes) -> bool:
+    """avcC inside avc1 / esds inside mp4a, as a tiling child box
+    after the sample entry's fixed fields. An entry without its
+    codec configuration is exactly what Chromium rejects while a
+    box-name scan still calls the file valid."""
+    offset = entry_start + 8 + fixed_bytes
+    end = entry_start + entry_size
+    if offset > end:
         return False
-    return timescale > 0 and duration > 0
+    while offset < end:
+        if end - offset < 8:
+            return False
+        size, box_type = struct.unpack_from(">I4s", data, offset)
+        if size < 8 or offset + size > end:
+            return False
+        if box_type == child_name:
+            return size > 8
+        offset += size
+    return False
 
 
-def _valid_track(data: bytes, trak, mdat_payload: int,
-                 file_size: int) -> Optional[str]:
-    """Handler type ('vide'/'soun') for a structurally sound track."""
+def _valid_track(data: bytes, trak, mdat_start: int, mdat_end: int,
+                 mdat_bytes: int) -> Optional[Dict[str, Any]]:
+    """Track info for a structurally sound track, or None.
+
+    Beyond presence: stts sample count must equal stsz count, stts
+    duration must agree with mdhd, sample sizes must fit inside
+    mdat (a truncated remux whose moov survived fails here), stsc
+    must account for every sample across the chunk offsets, chunk
+    offsets increase inside mdat, the sample entry carries its
+    codec configuration (avcC/esds), and a video track's tkhd
+    dimensions are real.
+    """
     _name, start, size, payload = trak
-    mdia = _find_child(data, payload, start + size, "mdia")
+    trak_end = start + size
+    mdia = _find_child(data, payload, trak_end, "mdia")
     if not mdia:
         return None
     _n, mdia_start, mdia_size, mdia_payload = mdia
@@ -218,7 +349,8 @@ def _valid_track(data: bytes, trak, mdat_payload: int,
     mdhd = _find_child(data, mdia_payload, mdia_end, "mdhd")
     hdlr = _find_child(data, mdia_payload, mdia_end, "hdlr")
     minf = _find_child(data, mdia_payload, mdia_end, "minf")
-    if not mdhd or not _duration_fields(data, mdhd) or not hdlr or not minf:
+    track_duration = _duration_seconds(data, mdhd) if mdhd else 0.0
+    if not mdhd or track_duration <= 0 or not hdlr or not minf:
         return None
     # hdlr payload: version/flags(4) + pre_defined(4) + handler(4).
     if hdlr[3] + 12 > len(data):
@@ -227,28 +359,56 @@ def _valid_track(data: bytes, trak, mdat_payload: int,
     expected_entry = {b"vide": b"avc1", b"soun": b"mp4a"}.get(handler)
     if expected_entry is None:
         return None
+    width = height = 0
+    tkhd = _find_child(data, payload, trak_end, "tkhd")
+    if handler == b"vide":
+        if not tkhd or tkhd[3] + 8 > len(data):
+            return None
+        # tkhd ends with width/height as 16.16 fixed point.
+        tkhd_end = tkhd[1] + tkhd[2]
+        if tkhd_end - tkhd[3] < 8:
+            return None
+        width, height = struct.unpack_from(">II", data, tkhd_end - 8)
+        width >>= 16
+        height >>= 16
+        if width <= 0 or height <= 0:
+            return None
     stbl = _find_child(data, minf[3], minf[1] + minf[2], "stbl")
     if not stbl:
         return None
     stbl_end = stbl[1] + stbl[2]
     stsd = _find_child(data, stbl[3], stbl_end, "stsd")
     stts = _find_child(data, stbl[3], stbl_end, "stts")
+    stsc = _find_child(data, stbl[3], stbl_end, "stsc")
     stsz = _find_child(data, stbl[3], stbl_end, "stsz")
     offsets_box = (_find_child(data, stbl[3], stbl_end, "stco")
                    or _find_child(data, stbl[3], stbl_end, "co64"))
-    if not stsd or not stts or not stsz or not offsets_box:
+    if not stsd or not stts or not stsc or not stsz or not offsets_box:
         return None
     # stsd: version/flags + entry_count, then the first sample
     # entry box. The codec must be exactly the MP4 pair Chromium is
-    # promised (avc1 video, mp4a audio), never a renamed WebM/VP9.
+    # promised (avc1 video, mp4a audio), never a renamed WebM/VP9,
+    # and it must carry avcC/esds after its fixed fields (78 bytes
+    # for a visual entry, 28 for a version-0 audio entry; some
+    # muxers write the 36-byte QuickTime audio entry).
     if stsd[3] + 16 > len(data):
         return None
     entry_count = struct.unpack_from(">I", data, stsd[3] + 4)[0]
-    entry_size, entry_type = struct.unpack_from(">I4s", data, stsd[3] + 8)
+    entry_start = stsd[3] + 8
+    entry_size, entry_type = struct.unpack_from(">I4s", data, entry_start)
     if entry_count < 1 or entry_type != expected_entry \
-            or entry_size < 8 or stsd[3] + 8 + entry_size > stsd[1] + stsd[2]:
+            or entry_size < 8 or entry_start + entry_size > stsd[1] + stsd[2]:
         return None
-    # stts: at least one entry with samples and a nonzero delta.
+    if handler == b"vide":
+        if not _entry_has_child(data, entry_start, entry_size, 78, b"avcC"):
+            return None
+    elif not (_entry_has_child(data, entry_start, entry_size, 28, b"esds")
+              or _entry_has_child(data, entry_start, entry_size, 36,
+                                  b"esds")):
+        return None
+    # stts: entries with samples and nonzero deltas, agreeing with
+    # mdhd duration (edit lists can shift a track a little, not a
+    # lot: a truncated track disagrees by its missing tail).
     if stts[3] + 8 > len(data):
         return None
     stts_count = struct.unpack_from(">I", data, stts[3] + 4)[0]
@@ -259,100 +419,179 @@ def _valid_track(data: bytes, trak, mdat_payload: int,
     for index in range(stts_count):
         count, delta = struct.unpack_from(
             ">II", data, stts[3] + 8 + index * 8)
+        if count <= 0 or delta <= 0:
+            return None
         total_samples += count
         total_duration += count * delta
     if total_samples <= 0 or total_duration <= 0:
         return None
-    # stsz: sample_count > 0 (and a table that fits when sizes vary).
+    mdhd_timescale = 0
+    version = data[mdhd[3]]
+    if version == 1:
+        mdhd_timescale = struct.unpack_from(">I", data, mdhd[3] + 20)[0]
+    elif version == 0:
+        mdhd_timescale = struct.unpack_from(">I", data, mdhd[3] + 12)[0]
+    if mdhd_timescale > 0:
+        stts_seconds = total_duration / mdhd_timescale
+        if abs(stts_seconds - track_duration) > max(
+                2.0, track_duration * 0.05):
+            return None
+    # stsz: same sample count as stts, and the samples must fit in
+    # mdat -- the truncated-file check a moov scan cannot make.
     if stsz[3] + 12 > len(data):
         return None
     sample_size, sample_count = struct.unpack_from(
         ">II", data, stsz[3] + 4)
-    if sample_count <= 0:
+    if sample_count <= 0 or sample_count != total_samples:
         return None
-    if sample_size == 0 and \
-            stsz[3] + 12 + sample_count * 4 > stsz[1] + stsz[2]:
+    if sample_size > 0:
+        samples_bytes = sample_size * sample_count
+    else:
+        if stsz[3] + 12 + sample_count * 4 > stsz[1] + stsz[2]:
+            return None
+        samples_bytes = sum(struct.unpack_from(
+            ">%dI" % sample_count, data, stsz[3] + 12))
+    if samples_bytes <= 0 or samples_bytes > mdat_bytes:
         return None
-    # Chunk offsets must land inside this file's mdat payload: an
-    # offset table pointing elsewhere is exactly the kind of remux
+    # Chunk offsets must land inside mdat and increase: an offset
+    # table pointing elsewhere is exactly the kind of remux
     # Chromium rejects with a bare MEDIA_ERR_SRC_NOT_SUPPORTED.
     if offsets_box[3] + 8 > len(data):
         return None
     offset_count = struct.unpack_from(">I", data, offsets_box[3] + 4)[0]
-    width = 8 if offsets_box[0] == "co64" else 4
-    if offset_count < 1 or offsets_box[3] + 8 + offset_count * width \
+    offset_width = 8 if offsets_box[0] == "co64" else 4
+    if offset_count < 1 or offsets_box[3] + 8 + offset_count * offset_width \
             > offsets_box[1] + offsets_box[2]:
         return None
-    fmt = ">Q" if width == 8 else ">I"
-    for index in range(offset_count):
-        offset = struct.unpack_from(
-            fmt, data, offsets_box[3] + 8 + index * width)[0]
-        if offset < mdat_payload or offset >= file_size:
+    fmt = ">Q" if offset_width == 8 else ">I"
+    offsets = [struct.unpack_from(
+        fmt, data, offsets_box[3] + 8 + index * offset_width)[0]
+        for index in range(offset_count)]
+    if any(offset < mdat_start or offset >= mdat_end
+           for offset in offsets):
+        return None
+    if offsets != sorted(offsets) or len(set(offsets)) != len(offsets):
+        return None
+    # stsc: samples-per-chunk runs must account for every sample
+    # across exactly the chunk offsets above.
+    if stsc[3] + 8 > len(data):
+        return None
+    stsc_count = struct.unpack_from(">I", data, stsc[3] + 4)[0]
+    if stsc_count < 1 or stsc[3] + 8 + stsc_count * 12 > stsc[1] + stsc[2]:
+        return None
+    runs = [struct.unpack_from(">III", data, stsc[3] + 8 + index * 12)
+            for index in range(stsc_count)]
+    accounted = 0
+    for index, (first_chunk, per_chunk, _desc) in enumerate(runs):
+        if first_chunk < 1 or per_chunk < 1:
             return None
-    return handler.decode("ascii")
+        next_first = (runs[index + 1][0] if index + 1 < len(runs)
+                      else offset_count + 1)
+        if next_first <= first_chunk or next_first > offset_count + 1:
+            return None
+        accounted += (next_first - first_chunk) * per_chunk
+    if runs[0][0] != 1 or accounted != sample_count:
+        return None
+    return {"handler": handler.decode("ascii"),
+            "duration": track_duration,
+            "width": width, "height": height,
+            "samples": sample_count}
 
 
-def valid_mp4(path: str) -> bool:
-    """Structural proof a remuxed clip is the faststart H.264/AAC
-    MP4 the Windows page is promised.
+def mp4_info(path: str) -> Optional[Dict[str, Any]]:
+    """Structural proof + identity of a remuxed clip, or None.
 
     FFmpeg exiting 0 is not enough, and neither was the old check
     (ftyp + the bytes 'moov' somewhere): a truncated, non-faststart,
     wrong-codec or bad-offset file passed it and Chromium answered
-    with a generic code4. This parses the box tree instead: ftyp
-    first, moov before a non-empty mdat, movie/track durations, one
-    avc1 video track and one mp4a audio track whose sample tables
-    and chunk offsets all land inside the file. The bundled minimal
-    ffmpeg has no decoders/ffprobe, so structural validation here
-    is the decode-adjacent gate; actual decode stays Chromium's.
+    with a generic code4. This parses the box tree instead: known
+    ftyp brand first, exactly one moov before non-empty mdat,
+    movie/track durations agreeing with each other, one avc1 video
+    track (avcC, real tkhd dimensions) and one mp4a audio track
+    (esds) whose sample tables are mutually consistent, fit inside
+    mdat, and whose chunk offsets land inside mdat. The bundled
+    minimal ffmpeg has no decoders/ffprobe, so structural
+    validation here is the decode-adjacent gate; actual decode
+    stays Chromium's. The returned duration/dimensions let the
+    cache prove a hit is this clip, not a truncated or different
+    file under the same name.
     """
     try:
         file_size = os.path.getsize(path)
         if file_size <= 0:
-            return False
+            return None
         with open(path, "rb") as handle:
             top = []
             offset = 0
             while offset < file_size:
                 box = _box_header(handle, offset, file_size)
                 if box is None:
-                    return False
+                    return None
                 top.append(box)
                 offset += box[2]
             if offset != file_size or not top or top[0][0] != "ftyp":
-                return False
-            moov = next((b for b in top if b[0] == "moov"), None)
-            mdat = next((b for b in top if b[0] == "mdat"), None)
-            if not moov or not mdat:
-                return False
+                return None
+            ftyp = top[0]
+            if ftyp[2] < 16:
+                return None
+            handle.seek(ftyp[3])
+            brand = handle.read(4)
+            if brand not in (b"isom", b"iso2", b"iso5", b"iso6",
+                             b"avc1", b"mp41", b"mp42", b"dash",
+                             b"M4V ", b"M4A "):
+                return None
+            moovs = [b for b in top if b[0] == "moov"]
+            mdats = [b for b in top if b[0] == "mdat"]
+            if len(moovs) != 1 or not mdats:
+                return None
+            moov = moovs[0]
             # Faststart: metadata before media, so the element can
             # read duration/seek from the first range slice.
-            if moov[1] > mdat[1] or mdat[2] <= (mdat[3] - mdat[1]):
-                return False
-            if moov[2] > 128 * 1024 * 1024:
-                return False
+            if moov[1] > mdats[0][1]:
+                return None
+            mdat_bytes = sum(b[2] - (b[3] - b[1]) for b in mdats)
+            if mdat_bytes <= 0 or moov[2] > 128 * 1024 * 1024:
+                return None
             handle.seek(moov[1])
             data = handle.read(moov[2])
             if len(data) != moov[2]:
-                return False
+                return None
         # Rebase: moov payload inside `data` starts at its header.
         moov_local = ("moov", 0, moov[2], moov[3] - moov[1])
         children = _child_boxes(data, moov_local[3], moov_local[2])
         if children is None:
-            return False
+            return None
         mvhd = next((b for b in children if b[0] == "mvhd"), None)
-        if not mvhd or not _duration_fields(data, mvhd):
-            return False
-        handlers = []
+        movie_duration = _duration_seconds(data, mvhd) if mvhd else 0.0
+        if movie_duration <= 0:
+            return None
+        tracks = []
         for child in children:
             if child[0] == "trak":
-                handler = _valid_track(data, child, mdat[3], file_size)
-                if handler is None:
-                    return False
-                handlers.append(handler)
-        return "vide" in handlers and "soun" in handlers
-    except (OSError, struct.error, IndexError):
-        return False
+                track = _valid_track(
+                    data, child, mdats[0][3],
+                    mdats[-1][1] + mdats[-1][2], mdat_bytes)
+                if track is None:
+                    return None
+                # Track and movie durations agree within edit-list
+                # slack; a truncated track disagrees by its tail.
+                if abs(track["duration"] - movie_duration) > max(
+                        2.0, movie_duration * 0.05):
+                    return None
+                tracks.append(track)
+        handlers = [track["handler"] for track in tracks]
+        if handlers.count("vide") != 1 or handlers.count("soun") != 1:
+            return None
+        video = next(t for t in tracks if t["handler"] == "vide")
+        return {"duration": movie_duration,
+                "width": video["width"], "height": video["height"],
+                "fileSize": file_size}
+    except (OSError, struct.error, IndexError, OverflowError):
+        return None
+
+
+def valid_mp4(path: str) -> bool:
+    return mp4_info(path) is not None
 
 
 def _safe_key_part(value: Any, fallback: str) -> str:
@@ -361,16 +600,46 @@ def _safe_key_part(value: Any, fallback: str) -> str:
 
 
 def cache_key(plan: Dict[str, Any]) -> str:
-    """videoId + height + format ids. Never the signed URL: it
-    rotates per extraction and must not leak into a file name."""
+    """videoId + dimensions + duration + format ids.
+
+    Never the signed URL: it rotates per extraction and must not
+    leak into a file name. Duration and width are part of the
+    identity so a same-height file for a different cut (or a
+    portrait/landscape pair at one height) can never be served as
+    this clip; _cache_matches then proves the file on disk really
+    has that duration/dimensions before reuse.
+    """
     video_id = _safe_key_part(plan.get("video_id") or plan.get("videoId"), "")
     if not video_id:
         seed = "%s|%s|%s" % (plan.get("title", ""), plan.get("height", 0),
                               plan.get("format_id", ""))
         video_id = "vid-" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:16]
     height = int(plan.get("height") or 0)
+    width = int(plan.get("width") or 0)
+    duration = int(plan.get("duration") or 0)
     formats = _safe_key_part(plan.get("format_id"), "remux")
-    return "%s-%dp-%s" % (video_id, height, formats)
+    return "%s-%dx%d-%ds-%s" % (video_id, width, height, duration, formats)
+
+
+def _cache_matches(plan: Dict[str, Any], path: str) -> bool:
+    """A cache hit must be this clip: structurally valid, with the
+    plan's duration (within container slack) and dimensions. A
+    truncated remux that kept its moov, or another clip's file
+    under this name, is reprepared instead of played."""
+    info = mp4_info(path)
+    if info is None:
+        return False
+    duration = float(plan.get("duration") or 0)
+    if duration > 0 and abs(info["duration"] - duration) > max(
+            2.0, duration * 0.02):
+        return False
+    width = int(plan.get("width") or 0)
+    height = int(plan.get("height") or 0)
+    if width and info["width"] and info["width"] != width:
+        return False
+    if height and info["height"] and info["height"] != height:
+        return False
+    return True
 
 
 def cleanup_cache(directory: str, protect: Optional[str] = None) -> None:
@@ -426,6 +695,20 @@ def cleanup_cache(directory: str, protect: Optional[str] = None) -> None:
 # Download + remux
 # ---------------------------------------------------------------------------
 
+class _ChunkHttpError(Exception):
+    def __init__(self, status, retry_after=None):
+        super().__init__("HTTP %d" % status)
+        self.status = int(status or 0)
+        self.retry_after = retry_after
+
+
+def _retry_after(exc):
+    try:
+        return exc.headers.get("Retry-After")
+    except Exception:
+        return None
+
+
 class _RangeFallback(Exception):
     """Range download cannot be trusted for this URL (unsupported,
     refused, or no usable total): restart as a single plain GET."""
@@ -434,7 +717,8 @@ class _RangeFallback(Exception):
 def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
                    report: Callable[[int, int], None],
                    cancelled: Optional[Callable[[], bool]],
-                   opener) -> int:
+                   opener, deadline: Optional[float] = None,
+                   max_bytes: Optional[int] = None) -> int:
     """Download one DASH side to ``path``; specific error per side.
 
     A ranged probe (first chunk) decides the strategy, because a
@@ -446,27 +730,61 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
     into a restarted file; a refused/invalid ranged answer falls
     back to one plain GET, whose outcome decides the error. Every
     chunk is validated (206, exact Content-Range, exact length)
-    and retried once on a network/invalid-response error; refusal
-    statuses (401/403/404/410) are not retried per chunk.
+    and retried with backoff on a network/invalid-response error
+    (Retry-After honoured, capped); refusal statuses
+    (401/403/404/410) are not retried per chunk. The side is
+    size-capped and deadline-bound: neither a huge declared total
+    nor a trickling connection can run forever.
     """
     label = "vídeo" if side == "video" else "áudio"
     unavailable = ("WINDOWS_VIDEO_STREAM_UNAVAILABLE" if side == "video"
                    else "WINDOWS_AUDIO_STREAM_UNAVAILABLE")
     base_headers = {str(k): str(v) for k, v in (headers or {}).items()}
+    if max_bytes is None:
+        max_bytes = _MAX_VIDEO_BYTES if side == "video" else _MAX_AUDIO_BYTES
+    abort = threading.Event()
 
     def check_cancelled():
         if cancelled and cancelled():
+            abort.set()
             raise _cancelled_error()
+        if deadline is not None and time.monotonic() > deadline:
+            abort.set()
+            raise WindowsVideoError(
+                "Download do %s excedeu o tempo limite" % label,
+                "NETWORK_ERROR")
 
     def refused_error(status):
         return WindowsVideoError(
             "Stream de %s recusado pelo provedor (HTTP %d)" % (label, status),
-            unavailable)
+            unavailable, http_status=int(status or 0))
 
-    def network_error(detail):
+    def network_error(detail, status=0):
         return WindowsVideoError(
             "Falha de rede ao baixar o %s (%s)" % (label, detail),
-            "NETWORK_ERROR")
+            "NETWORK_ERROR", http_status=int(status or 0))
+
+    def too_large_error(total):
+        return WindowsVideoError(
+            "Stream de %s excede o tamanho máximo (%d bytes)"
+            % (label, int(total or 0)), unavailable)
+
+    def backoff(attempt, retry_after=None):
+        """Sleep between retries, honouring cancel/deadline and a
+        capped Retry-After. Immediate retries against a 429/503
+        edge only deepen the throttle."""
+        delay = min(4.0, 0.4 * (2 ** attempt))
+        try:
+            if retry_after is not None:
+                delay = max(delay, min(5.0, float(retry_after)))
+        except (TypeError, ValueError):
+            pass
+        end = time.monotonic() + delay
+        while time.monotonic() < end:
+            check_cancelled()
+            if abort.is_set():
+                raise network_error("abortado")
+            time.sleep(min(0.05, end - time.monotonic()))
 
     def make_request(range_header=None):
         request_headers = dict(base_headers)
@@ -536,6 +854,12 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
         total = None if match.group(3) == "*" else int(match.group(3))
         return int(match.group(1)), int(match.group(2)), total
 
+    def _opener_timeout():
+        if deadline is None:
+            return _DOWNLOAD_TIMEOUT
+        return max(1.0, min(float(_DOWNLOAD_TIMEOUT),
+                            deadline - time.monotonic()))
+
     def single_stream(response=None):
         """Sequential download into a restarted (truncated) file."""
         reset_progress()
@@ -544,32 +868,37 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
         try:
             if response is None:
                 check_cancelled()
-                response = opener(make_request(), timeout=_DOWNLOAD_TIMEOUT)
+                response = opener(make_request(),
+                                  timeout=_opener_timeout())
             with response:
                 status = status_of(response)
                 if status in (401, 403, 404, 410):
                     raise refused_error(status)
                 if status >= 400:
-                    raise network_error("HTTP %d" % status)
+                    raise network_error("HTTP %d" % status, status)
                 try:
                     total = int(header(response, "Content-Length") or 0)
                 except (TypeError, ValueError):
                     total = 0
+                if total > max_bytes:
+                    raise too_large_error(total)
                 with open(path, "wb") as handle:
                     while True:
                         check_cancelled()
                         chunk = response.read(256 * 1024)
                         if not chunk:
                             break
-                        handle.write(chunk)
                         downloaded += len(chunk)
+                        if downloaded > max_bytes:
+                            raise too_large_error(downloaded)
+                        handle.write(chunk)
                         set_progress("single", downloaded, total)
         except WindowsVideoError:
             raise
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403, 404, 410):
                 raise refused_error(exc.code)
-            raise network_error("HTTP %d" % exc.code)
+            raise network_error("HTTP %d" % exc.code, exc.code)
         except Exception as exc:
             raise network_error(type(exc).__name__)
         if total > 0 and downloaded != total:
@@ -577,22 +906,26 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
         return downloaded
 
     def fetch_chunk(start, end, total, write_at):
-        """One Range chunk, retried once on network/invalid errors."""
+        """One Range chunk, retried with backoff on network,
+        throttling (429/5xx) or invalid-response errors."""
         length = end - start + 1
         last_error = None
-        for _attempt in range(2):
+        for attempt in range(3):
             check_cancelled()
+            if abort.is_set():
+                raise last_error or network_error("abortado")
             set_progress(start, 0, total)
             try:
                 with opener(make_request("bytes=%d-%d" % (start, end)),
-                            timeout=_DOWNLOAD_TIMEOUT) as response:
+                            timeout=_opener_timeout()) as response:
                     status = status_of(response)
                     if status == 200:
                         raise _RangeFallback()
                     if status in (401, 403, 404, 410):
                         raise _RangeFallback()
                     if status != 206:
-                        raise ValueError("HTTP %d" % status)
+                        raise _ChunkHttpError(status, header(
+                            response, "Retry-After"))
                     if parse_content_range(response) != (start, end, total):
                         raise ValueError("Content-Range inválido")
                     declared = header(response, "Content-Length")
@@ -603,18 +936,29 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
                 return length
             except (_RangeFallback, WindowsVideoError):
                 raise
+            except _ChunkHttpError as exc:
+                last_error = network_error("HTTP %d" % exc.status,
+                                           exc.status)
+                if attempt < 2:
+                    backoff(attempt, exc.retry_after)
             except urllib.error.HTTPError as exc:
                 if exc.code in (401, 403, 404, 410):
                     raise _RangeFallback()
-                last_error = network_error("HTTP %d" % exc.code)
+                last_error = network_error("HTTP %d" % exc.code, exc.code)
+                if attempt < 2:
+                    backoff(attempt, _retry_after(exc))
             except Exception as exc:
                 last_error = network_error(type(exc).__name__)
+                if attempt < 2:
+                    backoff(attempt)
         raise last_error or network_error("chunk")
 
     def parallel_stream(probe_response, first_range):
         _start, first_end, total = first_range
         if not total or total <= 0:
             raise _RangeFallback()
+        if total > max_bytes:
+            raise too_large_error(total)
         chunk_size = _RANGE_CHUNK
         # Preallocate: chunk workers write at their offsets into
         # this file; success requires every chunk exact, so no
@@ -663,6 +1007,9 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
                         error = future.exception()
                         if error is not None:
                             errors.append(error)
+                            # Stop sibling chunks retrying against
+                            # a side that already failed/cancelled.
+                            abort.set()
                             for other in futures:
                                 other.cancel()
                 for error in errors:
@@ -683,23 +1030,34 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
     downloaded = None
     probe = None
     probe_error = None
-    for _attempt in range(2):
+    for attempt in range(3):
+        check_cancelled()
         try:
             candidate = opener(
                 make_request("bytes=0-%d" % (_RANGE_CHUNK - 1)),
-                timeout=_DOWNLOAD_TIMEOUT)
+                timeout=_opener_timeout())
         except urllib.error.HTTPError as exc:
             if exc.code in (401, 403, 404, 410):
                 probe_error = None
                 break  # probe stays None: plain-GET fallback below
-            probe_error = network_error("HTTP %d" % exc.code)
+            probe_error = network_error("HTTP %d" % exc.code, exc.code)
+            if attempt < 2:
+                backoff(attempt, _retry_after(exc))
             continue
+        except WindowsVideoError:
+            raise
         except Exception as exc:
             probe_error = network_error(type(exc).__name__)
+            if attempt < 2:
+                backoff(attempt)
             continue
-        if status_of(candidate) >= 500:
+        if status_of(candidate) == 429 or status_of(candidate) >= 500:
+            status = status_of(candidate)
+            retry_after = header(candidate, "Retry-After")
             candidate.close()
-            probe_error = network_error("HTTP %d" % status_of(candidate))
+            probe_error = network_error("HTTP %d" % status, status)
+            if attempt < 2:
+                backoff(attempt, retry_after)
             continue
         probe = candidate
         probe_error = None
@@ -720,7 +1078,7 @@ def _download_side(side: str, url: str, headers: Dict[str, Any], path: str,
             downloaded = single_stream()
         elif status != 206:
             probe.close()
-            raise network_error("HTTP %d" % status)
+            raise network_error("HTTP %d" % status, status)
         else:
             first_range = parse_content_range(probe)
             if first_range is None or first_range[0] != 0 \
@@ -791,11 +1149,23 @@ def _run_ffmpeg(ffmpeg: str, video_path: str, audio_path: str,
                 timeout: float) -> None:
     """Stream-copy remux only. No recode fallback: if the codecs
     cannot be copied into MP4, that is a selection bug to surface,
-    not something to paper over with a slow transcode."""
-    command = [ffmpeg, "-hide_banner", "-nostdin", "-y",
-               "-i", video_path, "-i", audio_path,
+    not something to paper over with a slow transcode.
+
+    Sync: the two DASH sides carry independent start timestamps
+    (edit lists / priming samples), so genpts + avoid_negative_ts
+    rebase both to a common zero instead of letting the muxer
+    keep an offset that plays as lip-sync drift; max_muxing_queue
+    keeps a burst of one side from aborting the copy. loglevel
+    error keeps stderr to the sanitized failure tail.
+    """
+    command = [ffmpeg, "-hide_banner", "-loglevel", "error",
+               "-nostdin", "-y",
+               "-fflags", "+genpts", "-i", video_path,
+               "-fflags", "+genpts", "-i", audio_path,
                "-map", "0:v:0", "-map", "1:a:0",
                "-c:v", "copy", "-c:a", "copy",
+               "-avoid_negative_ts", "make_zero",
+               "-max_muxing_queue_size", "1024",
                "-movflags", "+faststart", "-f", "mp4", out_path]
     stderr_path = os.path.join(op_dir, "ffmpeg.stderr")
     with open(stderr_path, "wb") as stderr_handle:
@@ -870,9 +1240,10 @@ def _result(plan: Dict[str, Any], path: str, from_cache: bool) -> Dict[str, Any]
     return result
 
 
-def _prepare_once(plan, directory, key, final_path, ffmpeg,
-                  progress, cancelled, opener, timeout):
-    if valid_mp4(final_path):
+def _prepare_once(plan, directory, key, final_path, ffmpeg_path,
+                  progress, cancelled, opener, timeout,
+                  deadline=None):
+    if _cache_matches(plan, final_path):
         try:
             os.utime(final_path, None)  # LRU touch for cleanup bounds
         except OSError:
@@ -880,6 +1251,14 @@ def _prepare_once(plan, directory, key, final_path, ffmpeg,
         return _result(plan, final_path, from_cache=True)
     if cancelled and cancelled():
         raise _cancelled_error()
+    if deadline is not None and time.monotonic() > deadline:
+        raise WindowsVideoError(
+            "Preparação do videoclipe excedeu o tempo limite",
+            "FFMPEG_TIMEOUT")
+    # ffmpeg is discovered/validated only on a cache miss: a valid
+    # cached clip plays even if the binary later broke, and the
+    # -version validation never delays a cache hit.
+    ffmpeg = find_ffmpeg(ffmpeg_path)
     if not ffmpeg:
         raise WindowsVideoError(
             "ffmpeg não encontrado para preparar o videoclipe",
@@ -914,10 +1293,12 @@ def _prepare_once(plan, directory, key, final_path, ffmpeg,
             futures = [
                 pool.submit(_download_side, "video", plan["video_url"],
                             plan.get("video_headers") or {}, video_path,
-                            _report("video"), cancelled, opener),
+                            _report("video"), cancelled, opener,
+                            deadline=deadline),
                 pool.submit(_download_side, "audio", plan["audio_url"],
                             plan.get("audio_headers") or {}, audio_path,
-                            _report("audio"), cancelled, opener),
+                            _report("audio"), cancelled, opener,
+                            deadline=deadline),
             ]
             errors = []
             for future in futures:
@@ -933,13 +1314,17 @@ def _prepare_once(plan, directory, key, final_path, ffmpeg,
                         raise exc
                 raise errors[0]
         out_path = os.path.join(op_dir, "out.part.mp4")
+        ffmpeg_timeout = timeout
+        if deadline is not None:
+            ffmpeg_timeout = min(
+                float(timeout), max(1.0, deadline - time.monotonic()))
         _run_ffmpeg(ffmpeg, video_path, audio_path, out_path, op_dir,
-                    cancelled, timeout)
-        if not valid_mp4(out_path):
+                    cancelled, ffmpeg_timeout)
+        if not _cache_matches(plan, out_path):
             raise WindowsVideoError(
                 "ffmpeg produziu um MP4 inválido",
                 "WINDOWS_MP4_INVALID_OUTPUT")
-        if valid_mp4(final_path):
+        if _cache_matches(plan, final_path):
             # Another process prepared the same clip meanwhile; do
             # not overwrite a file the player may already have open.
             return _result(plan, final_path, from_cache=True)
@@ -959,12 +1344,37 @@ _REGISTRY = {}
 _REGISTRY_LOCK = threading.Lock()
 
 
+def _clone_leader_error(error):
+    """A follower gets its own copy of the leader's failure.
+
+    Raising the leader's exception object in another thread shares
+    its traceback and lets one caller's mutation (stream.py stamps
+    extraction attempts onto it) leak into the other's error.
+    """
+    if isinstance(error, WindowsVideoError):
+        clone = WindowsVideoError(
+            str(error), error.code,
+            http_status=getattr(error, "http_status", 0))
+        attempts = getattr(error, "attempts", None)
+        if attempts:
+            clone.attempts = list(attempts)
+        return clone
+    return WindowsVideoError(
+        "Preparação do videoclipe falhou", "FFMPEG_REMUX_FAILED")
+
+
 def prepare_remux(plan: Dict[str, Any], progress=None, cancelled=None,
                   cache_directory: Optional[str] = None,
                   ffmpeg_path: Optional[str] = None,
-                  opener=None, timeout: float = _FFMPEG_TIMEOUT
+                  opener=None, timeout: float = _FFMPEG_TIMEOUT,
+                  deadline: Optional[float] = None
                   ) -> Dict[str, Any]:
-    """Prepare (or reuse) the local MP4 for an ffmpeg-remux plan."""
+    """Prepare (or reuse) the local MP4 for an ffmpeg-remux plan.
+
+    ``deadline`` is an absolute monotonic bound for the whole
+    preparation (downloads + remux, and a follower's wait); the
+    default bounds it to _PREPARE_DEADLINE from entry.
+    """
     if not plan.get("video_url") or not plan.get("audio_url"):
         raise WindowsVideoError(
             "Plano de videoclipe incompleto", "WINDOWS_MP4_NOT_FOUND")
@@ -974,23 +1384,29 @@ def prepare_remux(plan: Dict[str, Any], progress=None, cancelled=None,
     final_path = os.path.join(directory, key + ".mp4")
     registry_key = (os.path.abspath(directory), key)
     opener = opener or urllib.request.urlopen
+    if deadline is None:
+        deadline = time.monotonic() + _PREPARE_DEADLINE
+    leader_rounds = 0
+    follower_retries = 0
 
     while True:
         with _REGISTRY_LOCK:
             entry = _REGISTRY.get(registry_key)
             if entry is None:
                 entry = {"event": threading.Event(), "result": None,
-                         "error": None}
+                         "error": None, "ffmpeg_path": ffmpeg_path,
+                         "format_id": str(plan.get("format_id") or "")}
                 _REGISTRY[registry_key] = entry
                 leader = True
             else:
                 leader = False
         if leader:
+            leader_rounds += 1
             try:
                 result = _prepare_once(
                     plan, directory, key, final_path,
-                    find_ffmpeg(ffmpeg_path), progress, cancelled,
-                    opener, timeout)
+                    ffmpeg_path, progress, cancelled,
+                    opener, timeout, deadline=deadline)
                 entry["result"] = result
                 cleanup_cache(directory, protect=final_path)
                 return dict(result)
@@ -1003,17 +1419,41 @@ def prepare_remux(plan: Dict[str, Any], progress=None, cancelled=None,
                     if _REGISTRY.get(registry_key) is entry:
                         del _REGISTRY[registry_key]
                 entry["event"].set()
-        # Follower: poll so its own cancellation is honoured.
+        # Follower: poll so its own cancellation/deadline is honoured
+        # without disturbing the leader.
         while not entry["event"].wait(0.05):
             if cancelled and cancelled():
                 raise _cancelled_error()
+            if time.monotonic() > deadline:
+                raise WindowsVideoError(
+                    "Preparação do videoclipe excedeu o tempo limite",
+                    "FFMPEG_TIMEOUT")
         if entry["result"] is not None:
-            return dict(entry["result"])
+            result = dict(entry["result"])
+            if isinstance(result.get("extraction_attempts"), list):
+                result["extraction_attempts"] = list(
+                    result["extraction_attempts"])
+            return result
         error = entry["error"]
-        if isinstance(error, WindowsVideoError) and error.code == "CANCELLED" \
-                and not (cancelled and cancelled()):
-            continue  # become the new leader
+        # Retry as the new leader instead of inheriting a failure
+        # that was specific to the leader: its cancellation, its
+        # ffmpeg path (this caller may have a working one), or a
+        # different format identity under a colliding cache key.
+        # Bounded rounds keep a deterministic failure from looping.
+        leader_specific = (
+            (isinstance(error, WindowsVideoError)
+             and error.code == "CANCELLED"
+             and not (cancelled and cancelled()))
+            or (isinstance(error, WindowsVideoError)
+                and error.code == "FFMPEG_UNAVAILABLE"
+                and entry.get("ffmpeg_path") != ffmpeg_path)
+            or entry.get("format_id") != str(plan.get("format_id") or ""))
+        if leader_specific and leader_rounds < 2 \
+                and follower_retries < 3 \
+                and time.monotonic() <= deadline:
+            follower_retries += 1
+            continue
         if error is not None:
-            raise error
+            raise _clone_leader_error(error)
         raise WindowsVideoError(
             "Preparação do videoclipe falhou", "FFMPEG_REMUX_FAILED")

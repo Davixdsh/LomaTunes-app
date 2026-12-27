@@ -55,13 +55,18 @@ def _error_code(message: str) -> str:
     # Bot/captcha before sign-in: "Sign in to confirm you're not a
     # bot" is an antibot block, not a missing account (same order as
     # innertube._playability_error and stream._error).
-    if "captcha" in text or "bot" in text or "confirm you're not" in text:
+    if "cancel" in text:
+        return "CANCELLED"
+    if "captcha" in text or "bot" in text or "confirm you're not" in text \
+            or "http 429" in text:
         return "INNERTUBE_PROVIDER_BLOCKED"
     if "sign in" in text or "login" in text or "authentication" in text:
         return "INNERTUBE_AUTH_REQUIRED"
     if "unavailable" in text or "private video" in text or "not available" in text:
         return "INNERTUBE_VIDEO_UNAVAILABLE"
-    if "timed out" in text or "timeout" in text:
+    if "ffmpeg" in text and ("tempo limite" in text or "timeout" in text):
+        return "FFMPEG_TIMEOUT"
+    if "timed out" in text or "timeout" in text or "tempo limite" in text:
         return "INNERTUBE_TIMEOUT"
     if "ffmpeg" in text and ("não encontrado" in text or "not found" in text
                              or "unavailable" in text):
@@ -224,6 +229,22 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         # else is a track actually playing/downloading.
         purpose = ("prefetch" if payload.get("purpose") == "prefetch"
                    else "playback")
+        # Optional caller deadline (seconds, clamped): extraction
+        # and preparation honour it instead of running unbounded.
+        # Forwarded only when present so existing call shapes and
+        # the JS contract are unchanged by default.
+        deadline_kwargs = {}
+        raw_deadline = payload.get("deadlineSeconds",
+                                   payload.get("deadlineMs"))
+        if raw_deadline is not None:
+            try:
+                seconds = float(raw_deadline)
+                if payload.get("deadlineMs") is not None and \
+                        payload.get("deadlineSeconds") is None:
+                    seconds /= 1000.0
+                deadline_kwargs["deadline"] = max(5.0, min(600.0, seconds))
+            except (TypeError, ValueError):
+                pass
         if not url:
             return {"success": False, "code": "INVALID_URL", "error": "URL do vídeo não informada."}
 
@@ -244,9 +265,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 platform=str(payload.get("platform", "") or "") or None,
                 quality=str(payload.get("quality", "1080p")),
                 alternate_client=payload.get("alternateClient") is True,
-                purpose=purpose)
+                purpose=purpose, **deadline_kwargs)
         if action == "audio_stream":
-            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True, purpose=purpose)
+            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True, purpose=purpose, **deadline_kwargs)
         if action == "video_stream":
             # alternateClient rotates the extraction client/format on a
             # flip retry (ANDROID_VR muxed MP4 before VISIONOS HLS),
@@ -260,23 +281,25 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                     url, str(payload.get("quality", "1080p")),
                     alternate_client=payload.get("alternateClient") is True,
                     allow_remux=payload.get("allowRemux") is not False,
-                    purpose=purpose)
+                    purpose=purpose, **deadline_kwargs)
             return stream_api.get_video_stream_url(
                 url, str(payload.get("quality", "1080p")),
                 alternate_client=payload.get("alternateClient") is True,
-                purpose=purpose)
+                purpose=purpose, **deadline_kwargs)
         if action == "video_file":
             return stream_api.get_video_file(
                 url,
                 str(payload.get("quality", "720p")),
                 payload.get("downloadDir"),
                 platform=str(payload.get("platform", "") or "") or None,
+                **deadline_kwargs,
             )
         if action == "audio_file":
             return stream_api.get_audio_file(
                 url,
                 str(payload.get("quality", "high")),
                 payload.get("downloadDir"),
+                **deadline_kwargs,
             )
         if action == "stream_info":
             return stream_api.get_stream_info(url)
@@ -292,11 +315,15 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         # category label, and only classify unclassified exceptions
         # from their message.
         code = str(getattr(exc, "code", "") or "") or _error_code(safe_message)
+        # Recovery errors keep their HTTP status even when it only
+        # survives in the message text or the post metadata.
+        http_status = stream_api._http_status_of(exc, safe_message)
         return {
             "success": False,
             "code": code,
+            "cancelled": code == "CANCELLED",
             "category": innertube_api.error_category(code, exc),
-            "httpStatus": int(getattr(exc, "http_status", 0) or 0),
+            "httpStatus": http_status,
             "stage": "PYTHON",
             "source": "PYTHON",
             "exceptionClass": type(exc).__name__,
@@ -334,9 +361,15 @@ def native_request(action: str, payload_json: str = "{}"):
         return {"success": False, "code": "UNKNOWN_NATIVE_ACTION",
                 "error": "Ação nativa desconhecida."}
     except Exception as exc:
-        return {"success": False, "code": "WEB_SESSION_ERROR",
+        code = str(getattr(exc, "code", "") or "") or "WEB_SESSION_ERROR"
+        return {"success": False, "code": code,
+                "cancelled": code == "CANCELLED",
+                "category": innertube_api.error_category(code, exc),
+                "httpStatus": stream_api._http_status_of(exc, str(exc)),
                 "error": "Não foi possível concluir o login web.",
-                "exceptionClass": type(exc).__name__}
+                "exceptionClass": type(exc).__name__,
+                "extraction_attempts": list(
+                    getattr(exc, "attempts", []) or [])}
 
 
 def native_request_json(action: str, payload_json: str = "{}") -> str:

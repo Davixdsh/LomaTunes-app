@@ -73,7 +73,7 @@ class InnerTubeTest(unittest.TestCase):
                                       "hlsManifestUrl": "https://cdn.example/hls.m3u8"}}
         with patch.object(innertube, "_player",
                           side_effect=[hls_only, PLAYER]), \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream("abcdefghijk", "video", "1080p")
@@ -124,7 +124,7 @@ class InnerTubeTest(unittest.TestCase):
             return PLAYER
 
         with patch.object(innertube, "_player", side_effect=fake_player), \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""):
             result = innertube.get_stream(
                 "abcdefghijk", "video", "720p", alternate_first=True)
@@ -186,8 +186,8 @@ class InnerTubeTest(unittest.TestCase):
             return PLAYER
 
         with patch.object(innertube, "_player", side_effect=fake_player), \
-                patch.object(innertube, "_url_ok",
-                             side_effect=[False, True]), \
+                patch.object(innertube, "_url_status",
+                             side_effect=[(False, 403), (True, 200)]), \
                 patch.object(innertube._auth, "oauth_signed_in", return_value=False):
             result = innertube.get_stream("abcdefghijk", "audio", "high")
         self.assertEqual(result["format_id"], "140")
@@ -199,7 +199,7 @@ class InnerTubeTest(unittest.TestCase):
         with patch.object(innertube, "_player", return_value=blocked), \
                 patch.object(innertube, "_account_player",
                              return_value=PLAYER) as account, \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream("abcdefghijk", "audio", "high")
@@ -844,13 +844,13 @@ class AnonymousExtractionTest(unittest.TestCase):
                                          "reason": "Sign in to confirm you're not a bot"}}
         calls = []
 
-        def fake_player(_id, client, fresh_identity=False):
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
             calls.append((client, fresh_identity))
             return PLAYER if fresh_identity else blocked
 
         with patch.object(innertube, "_player", side_effect=fake_player), \
                 patch.object(innertube, "_account_player") as account, \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token",
                              return_value="tok"), \
                 patch.object(innertube._auth, "web_session_snapshot",
@@ -865,7 +865,7 @@ class AnonymousExtractionTest(unittest.TestCase):
     def test_network_refusal_also_gets_second_pass(self):
         calls = []
 
-        def fake_player(_id, client, fresh_identity=False):
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
             calls.append(fresh_identity)
             if not fresh_identity:
                 raise innertube.InnerTubeError(
@@ -873,7 +873,7 @@ class AnonymousExtractionTest(unittest.TestCase):
             return PLAYER
 
         with patch.object(innertube, "_player", side_effect=fake_player), \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token",
                              return_value=""), \
                 patch.object(innertube._auth, "web_session_snapshot",
@@ -890,7 +890,7 @@ class AnonymousExtractionTest(unittest.TestCase):
                                          "reason": "Sign in to confirm you're not a bot"}}
         calls = []
 
-        def fake_player(_id, client, fresh_identity=False):
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
             calls.append((client, fresh_identity))
             return blocked
 
@@ -916,7 +916,7 @@ class AnonymousExtractionTest(unittest.TestCase):
                               return_value=blocked), \
                     patch.object(innertube, "_account_player",
                                  return_value=PLAYER) as account, \
-                    patch.object(innertube, "_url_ok", return_value=True), \
+                    patch.object(innertube, "_url_status", return_value=(True, 200)), \
                     patch.object(innertube._auth, "access_token",
                                  return_value=""), \
                     patch.object(innertube._auth, "web_session_snapshot",
@@ -926,7 +926,7 @@ class AnonymousExtractionTest(unittest.TestCase):
                         "abcdefghijk", "audio", "high")
                     self.assertEqual(result["format_id"], "140")
                     account.assert_called_once_with(
-                        "abcdefghijk", "WEB")
+                        "abcdefghijk", "WEB", timeout=12.0)
                 else:
                     with self.assertRaises(innertube.InnerTubeError):
                         innertube.get_stream("abcdefghijk", "audio",
@@ -945,13 +945,13 @@ class AnonymousExtractionTest(unittest.TestCase):
                                          "reason": "Sign in to confirm you're not a bot"}}
         calls = []
 
-        def fake_player(_id, client, fresh_identity=False):
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
             calls.append(client)
             return hls_only if client == "VISIONOS" else blocked
 
         with patch.object(innertube, "_player", side_effect=fake_player), \
                 patch.object(innertube, "_account_player") as account, \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token",
                              return_value="tok"), \
                 patch.object(innertube._auth, "web_session_snapshot",
@@ -1709,7 +1709,7 @@ class VisionosPlayerHostTest(unittest.TestCase):
                                          "reason": "Sign in"}}
         with patch.object(innertube, "_player",
                           side_effect=[hls_only, blocked, blocked, blocked]), \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream("abcdefghijk", "video", "1080p")
@@ -1810,6 +1810,55 @@ class YouTubeRecommendationSourceTests(unittest.TestCase):
         self.assertEqual(result["albums"][0]["thumbnail"],
                          "https://img/album.jpg")
 
+
+
+class AlternateAndDeadlineTest(unittest.TestCase):
+    def test_alternate_is_truly_different_from_previous(self):
+        # First alternate extraction lands on ANDROID_VR; the next
+        # alternate (recovery) must not re-mint that exact
+        # client+format when another client can serve it.
+        calls = []
+
+        def fake_player(_id, client, **_kwargs):
+            calls.append(client)
+            return PLAYER
+
+        with patch.object(innertube, "_player", side_effect=fake_player), \
+                patch.object(innertube, "_url_status",
+                             return_value=(True, 200)), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            first = innertube.get_stream(
+                "alt12345678", "audio", "high", alternate_first=True)
+            second = innertube.get_stream(
+                "alt12345678", "audio", "high", alternate_first=True)
+        self.assertEqual(first["player_client"], "android_vr")
+        self.assertEqual(second["player_client"], "visionos")
+        self.assertEqual(second["format_id"], first["format_id"])
+
+    def test_cancelled_extraction_is_specific(self):
+        with patch.object(innertube, "_player", return_value=PLAYER):
+            with self.assertRaises(innertube.InnerTubeError) as ctx:
+                innertube.get_stream(
+                    "abcdefghijk", "audio", cancelled=lambda: True)
+        self.assertEqual(ctx.exception.code, "CANCELLED")
+        result = stream._error(str(ctx.exception), ctx.exception)
+        self.assertTrue(result["cancelled"])
+
+    def test_recovery_error_keeps_http_status(self):
+        # Status only in the message text still surfaces.
+        wrapped = stream._error(
+            "CDN recusou o download do áudio (HTTP 429)")
+        self.assertEqual(wrapped["httpStatus"], 429)
+        self.assertEqual(wrapped["code"], "INNERTUBE_PROVIDER_BLOCKED")
+        failure = innertube.InnerTubeError(
+            "InnerTube network error: URLError", "NETWORK_ERROR",
+            http_status=403)
+        with patch.object(stream, "get_audio_stream_url",
+                          side_effect=failure):
+            result = main.request("audio_stream", json.dumps(
+                {"url": "https://youtu.be/abcdefghijk"}))
+        self.assertEqual(result["httpStatus"], 403)
 
 if __name__ == "__main__":
     unittest.main()
