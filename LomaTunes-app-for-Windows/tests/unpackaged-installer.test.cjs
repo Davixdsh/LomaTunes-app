@@ -371,7 +371,7 @@ test('FFmpeg payload verified before overwrite; orphan ffmpeg killed; notice acc
   // PowerShell $ is NSIS-escaped ($$) and paths travel via the
   // environment, never interpolated into the PS string (an
   // apostrophe in the profile path must not break it).
-  assert.match(nsi, /Get-FileHash -LiteralPath \(Join-Path \$\$dir/);
+  assert.match(nsi, /SHA256\]::Create\(\)/);
   assert.match(nsi, /ffmpeg version \$\{FFMPEG_VERSION\}/);
   assert.match(nsi, /LomaAudioEngine/);
   assert.match(nsi, /SetEnvironmentVariable\(t "LOMATUNES_FFMPEG_VERIFY"/);
