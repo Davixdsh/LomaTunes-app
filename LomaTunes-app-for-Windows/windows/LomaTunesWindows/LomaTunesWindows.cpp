@@ -145,6 +145,11 @@ std::atomic<bool> g_restoreQueued{false};
 std::atomic<bool> g_bounceRestoreQueued{false};
 std::atomic<bool> g_dpiQueued{false};
 std::atomic<int> g_pendingToggles{0};
+// Latest WM_DPICHANGED suggested rect: PostToUi coalesces, so a
+// second DPI change while one is queued must replace the rect
+// the queued work applies, never leave the stale first rect.
+std::mutex g_dpiRectMutex;
+RECT g_dpiSuggestedRect{};
 
 void CaptureUiQueue() {
   if (g_uiQueue) return;
@@ -630,7 +635,16 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
     // Deferred + coalesced like all geometry work here.
     RECT suggested{};
     if (lParam) suggested = *reinterpret_cast<RECT const*>(lParam);
-    PostToUi(g_dpiQueued, [suggested] {
+    {
+      std::lock_guard lock(g_dpiRectMutex);
+      g_dpiSuggestedRect = suggested;
+    }
+    PostToUi(g_dpiQueued, [] {
+      RECT suggested{};
+      {
+        std::lock_guard lock(g_dpiRectMutex);
+        suggested = g_dpiSuggestedRect;
+      }
       try {
         using namespace winrt::Microsoft::UI::Windowing;
         if (!g_appWindow) return;

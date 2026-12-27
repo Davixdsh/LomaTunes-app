@@ -326,7 +326,10 @@ FunctionEnd
 ; only a verified-empty process list lets the install proceed.
 !macro KillOrphanFFmpegFunction un
 Function ${un}KillOrphanFFmpeg
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $\'$INSTDIR\ffmpeg\ffmpeg.exe$\' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $\'$INSTDIR\ffmpeg\ffmpeg.exe$\' }) { exit 1 }"'
+  ; Path via environment, never interpolated: an apostrophe in
+  ; the user profile path would break the PowerShell string.
+  System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_INSTDIR", t "$INSTDIR")'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$target = Join-Path $$env:LOMATUNES_INSTDIR $\'ffmpeg\ffmpeg.exe$\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target }) { exit 1 }"'
   Pop $R4
   Pop $R5
   StrCmp $R4 "0" orphanFFmpegGone
@@ -352,7 +355,8 @@ Function VerifyFFmpegPayload
   File "${DISTDIR}\ffmpeg\ffmpeg.exe.sha256"
   IfErrors ffmpegPayloadBad ffmpegPayloadExtracted
   ffmpegPayloadExtracted:
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$dir = $\'$TEMP\lomatunes-ffmpeg-verify$\'; $hash = (Get-FileHash -LiteralPath (Join-Path $dir $\'ffmpeg.exe$\') -Algorithm SHA256).Hash.ToLowerInvariant(); $recorded = (Get-Content -LiteralPath (Join-Path $dir $\'ffmpeg.exe.sha256$\') -Raw).Trim().ToLowerInvariant(); if ($hash -ne $recorded) { exit 1 }; $version = & (Join-Path $dir $\'ffmpeg.exe$\') -version 2>&1 | Out-String; if ($version -notmatch $\'ffmpeg version ${FFMPEG_VERSION}$\') { exit 1 }; if ($version -match $\'--enable-gpl|--enable-nonfree$\') { exit 1 }; $notice = Get-Content -LiteralPath (Join-Path $dir $\'FFMPEG-NOTICE.txt$\') -Raw; if (-not $notice.Contains($\'FFmpeg ${FFMPEG_VERSION}$\') -or -not $notice.Contains($\'LomaAudioEngine$\')) { exit 1 }; $license = Get-Content -LiteralPath (Join-Path $dir $\'LICENSE.txt$\') -Raw; if ($license -notmatch $\'GNU LESSER GENERAL PUBLIC LICENSE$\') { exit 1 }"'
+  System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_FFMPEG_VERIFY", t "$TEMP\lomatunes-ffmpeg-verify")'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:LOMATUNES_FFMPEG_VERIFY; $$hash = (Get-FileHash -LiteralPath (Join-Path $$dir $\'ffmpeg.exe$\') -Algorithm SHA256).Hash.ToLowerInvariant(); $$recorded = (Get-Content -LiteralPath (Join-Path $$dir $\'ffmpeg.exe.sha256$\') -Raw).Trim().ToLowerInvariant(); if ($$hash -ne $$recorded) { exit 1 }; $$version = & (Join-Path $$dir $\'ffmpeg.exe$\') -version 2>&1 | Out-String; if (-not $$version.Contains($\'ffmpeg version ${FFMPEG_VERSION}$\')) { exit 1 }; if ($$version -match $\'--enable-gpl|--enable-nonfree$\') { exit 1 }; $$notice = Get-Content -LiteralPath (Join-Path $$dir $\'FFMPEG-NOTICE.txt$\') -Raw; if (-not $$notice.Contains($\'FFmpeg ${FFMPEG_VERSION}$\') -or -not $$notice.Contains($\'LomaAudioEngine$\')) { exit 1 }; $$license = Get-Content -LiteralPath (Join-Path $$dir $\'LICENSE.txt$\') -Raw; if ($$license -notmatch $\'GNU LESSER GENERAL PUBLIC LICENSE$\') { exit 1 }"'
   Pop $R4
   Pop $R5
   RMDir /r "$TEMP\lomatunes-ffmpeg-verify"

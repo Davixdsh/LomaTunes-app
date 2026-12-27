@@ -98,6 +98,8 @@ test('page URLs and plain http never reach the native player', () => {
     'https://www.youtube.com/live/abcdefghijk',
     'https://www.youtube.com/embed/abcdefghijk',
     'https://youtu.be/abcdefghijk',
+    'https://a.b.youtube.com/watch?v=abcdefghijk',
+    'https://www.youtube.com:443/watch?v=abcdefghijk',
     'http://cdn.example/v.mp4',
     'http://www.youtube.com/watch?v=abcdefghijk',
     '', 'not a url',

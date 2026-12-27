@@ -368,13 +368,20 @@ test('FFmpeg payload verified before overwrite; orphan ffmpeg killed; notice acc
   assert.ok(nsi.indexOf('Call VerifyFFmpegPayload') <
             nsi.indexOf('taskkill /IM "${EXENAME}"'),
     'payload verification must precede killing/overwriting');
-  assert.match(nsi, /Get-FileHash -LiteralPath \(Join-Path \$dir/);
+  // PowerShell $ is NSIS-escaped ($$) and paths travel via the
+  // environment, never interpolated into the PS string (an
+  // apostrophe in the profile path must not break it).
+  assert.match(nsi, /Get-FileHash -LiteralPath \(Join-Path \$\$dir/);
   assert.match(nsi, /ffmpeg version \$\{FFMPEG_VERSION\}/);
   assert.match(nsi, /LomaAudioEngine/);
+  assert.match(nsi, /SetEnvironmentVariable\(t "LOMATUNES_FFMPEG_VERIFY"/);
+  assert.match(nsi, /SetEnvironmentVariable\(t "LOMATUNES_INSTDIR", t "\$INSTDIR"\)/);
+  assert.doesNotMatch(nsi, /\$\\'\$INSTDIR\\ffmpeg\\ffmpeg\.exe\$\\'/);
+  assert.doesNotMatch(nsi, /\$\\'\$TEMP\\lomatunes-ffmpeg-verify\$\\'/);
   // Orphan ffmpeg killed, scoped to this install's exact path,
   // in both installer and uninstaller (un. copy).
   assert.match(nsi, /Get-Process ffmpeg/);
-  assert.match(nsi, /\$INSTDIR\\ffmpeg\\ffmpeg\.exe/);
+  assert.match(nsi, /Join-Path \$\$env:LOMATUNES_INSTDIR \$\\'ffmpeg\\ffmpeg\.exe\$\\'/);
   assert.match(nsi, /Call KillOrphanFFmpeg/);
   assert.match(nsi, /Call un\.KillOrphanFFmpeg/);
   assert.doesNotMatch(nsi, /taskkill \/IM "ffmpeg\.exe"/);

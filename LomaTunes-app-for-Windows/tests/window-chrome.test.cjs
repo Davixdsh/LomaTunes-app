@@ -115,10 +115,19 @@ test('fullscreen geometry: DPI first, settle observer + bounce, logged rects', (
   assert.match(src, /\+\+g_fullscreenSettleTicks >= 5/);
   assert.match(src, /timer\.Stop\(\)/);
   assert.match(src, /FullscreenLateResize\(g_fullscreenSettleSeq\)/);
-  // Three bounded sites only (Davi 0.6.5 grey bands): correction
-  // when the settled rect is short of the monitor, else the
-  // height-1 surface bounce and its restore on a separate turn.
-  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 3);
+  // Four bounded sites only: the three settled late-resize
+  // sites (Davi 0.6.5 grey bands: correction when the settled
+  // rect is short of the monitor, else the height-1 surface
+  // bounce and its restore on a separate turn) plus the
+  // windowed WM_DPICHANGED suggested rect (deferred, coalesced,
+  // latest rect wins over a stale queued one).
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 4);
+  const lateResize = src.slice(src.indexOf('void FullscreenLateResize'),
+    src.indexOf('// Settle observer:'));
+  assert.equal(lateResize.match(/g_appWindow\.MoveAndResize/g).length, 3);
+  assert.match(src, /message == WM_DPICHANGED && hwnd == g_mainHwnd/);
+  assert.match(src, /g_dpiSuggestedRect = suggested/);
+  assert.match(src, /suggested = g_dpiSuggestedRect/);
   assert.match(src, /bounce\.Height -= 1/);
   assert.match(src, /fullscreen surface bounce restored/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);

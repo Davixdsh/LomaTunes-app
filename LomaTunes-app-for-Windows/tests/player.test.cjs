@@ -308,7 +308,8 @@ test('flip/history/token audit guards', () => {
   // plus controller bounds from layout metrics (was XAML stretch
   // alignment in the unsupported XamlIsland hosting).
   assert.match(surface, /HorizontalAlignment::Stretch/);
-  assert.match(surface, /m_element\.Width\(m_frameWidth\)/);
+  assert.match(surface, /double const width = m_frameWidth > 0 \? m_frameWidth/);
+  assert.match(surface, /m_element\.Width\(width\)/);
   // Token: web clients only, fresh-token retry, account recs wired.
   const innertube = read('../shared/python/ytdlp/innertube.py');
   assert.match(innertube, /auth_mode == "web"/);

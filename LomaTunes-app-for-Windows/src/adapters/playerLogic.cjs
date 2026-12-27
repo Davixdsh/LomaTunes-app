@@ -73,7 +73,7 @@ function codecOf(source, format, key) {
 }
 
 const YOUTUBE_PAGE_URL =
-  /^https?:\/\/(?:[a-z0-9-]+\.)?(?:youtube(?:-nocookie)?\.com\/(?:watch|shorts|live|embed|v|clip|playlist)(?:[/?#]|$)|youtu\.be\/)/i;
+  /^https?:\/\/(?:[a-z0-9-]+\.)*(?:youtube(?:-nocookie)?\.com(?::\d+)?\/(?:watch|shorts|live|embed|v|clip|playlist)(?:[/?#]|$)|youtu\.be(?::\d+)?\/)/i;
 
 /**
  * Only a direct media URL may reach the native player: a YouTube

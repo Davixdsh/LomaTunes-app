@@ -281,9 +281,15 @@ inline RemoteSourceKind ClassifyRemoteSource(std::string const& uri) {
   auto slash = authority.find_first_of("/?#");
   if (slash != std::string::npos) authority = authority.substr(0, slash);
   // No userinfo, no explicit port: the signed CDN URL has neither,
-  // and both are classic host-spoofing shapes.
+  // and both are classic host-spoofing shapes. No backslash or
+  // percent either: Chromium's URL parser treats '\' as '/' in
+  // special schemes, so https://evil\.googlevideo.com/ would
+  // classify here as googlevideo but load host "evil" in the
+  // page, and a percent-encoded host is never the signed shape.
   if (authority.empty() || authority.find('@') != std::string::npos ||
-      authority.find(':') != std::string::npos)
+      authority.find(':') != std::string::npos ||
+      authority.find('\\') != std::string::npos ||
+      authority.find('%') != std::string::npos)
     return RemoteSourceKind::kRejected;
   if (authority == "googlevideo.com") return RemoteSourceKind::kGoogleVideoHttps;
   const std::string suffix = ".googlevideo.com";

@@ -78,8 +78,13 @@ def _http_status_of(exception, message: str = "") -> int:
     if isinstance(code, int) and 100 <= code <= 599:
         return code
     meta = getattr(exception, "meta", None)
-    if isinstance(meta, dict) and int(meta.get("httpStatus") or 0) >= 400:
-        return int(meta["httpStatus"])
+    if isinstance(meta, dict):
+        try:
+            meta_status = int(meta.get("httpStatus") or 0)
+        except (TypeError, ValueError):
+            meta_status = 0
+        if meta_status >= 400:
+            return meta_status
     match = re.search(r"\bHTTP\s+(\d{3})\b", str(message or ""))
     return int(match.group(1)) if match else 0
 
@@ -288,6 +293,9 @@ def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = 
                     # decodable AVC+AAC-LC pair Windows is promised.
                     or str(result.get("acodec", "")) in (
                         "mp4a.40.5", "mp4a.40.29")
+                    or any(codec in ("mp4a.40.5", "mp4a.40.29")
+                           for codec in str(
+                               result.get("codecs", "")).split(","))
                     or str(result.get("vcodec", ""))[:7] in (
                         "avc1.6e", "avc1.7a", "avc1.f4")):
                 raise innertube.InnerTubeError(
@@ -741,6 +749,10 @@ def _download_direct(result: Dict[str, Any], path: str,
                                     "NETWORK_ERROR")
                             data, _ = fetch_chunk(
                                 offset, offset + _RANGE_CHUNK - 1)
+                            if offset + len(data) > max_bytes:
+                                raise innertube.InnerTubeError(
+                                    "Download excede o tamanho máximo",
+                                    "NETWORK_ERROR")
                             write_at(handle, offset, data)
                             report(len(data))
                             offset += len(data)

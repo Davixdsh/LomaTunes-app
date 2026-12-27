@@ -42,8 +42,15 @@ test('root/element pinned to the Fabric frame', () => {
   assert.match(src, /m_root\.Children\(\)\.Append\(m_element\)/);
   assert.match(src, /newLayoutMetrics\.Frame\.Width/);
   assert.match(src, /newLayoutMetrics\.Frame\.Height/);
-  assert.match(src, /m_root\.Width\(m_frameWidth\)/);
-  assert.match(src, /m_element\.Height\(m_frameHeight\)/);
+  // Pin via locals: a 0 frame clears the pin (NaN = stretch)
+  // instead of keeping a stale size across F11/DPI changes.
+  assert.match(src, /double const width = m_frameWidth > 0 \? m_frameWidth/);
+  assert.match(src, /double const height = m_frameHeight > 0 \? m_frameHeight/);
+  assert.match(src, /quiet_NaN\(\)/);
+  assert.match(src, /m_root\.Width\(width\)/);
+  assert.match(src, /m_root\.Height\(height\)/);
+  assert.match(src, /m_element\.Width\(width\)/);
+  assert.match(src, /m_element\.Height\(height\)/);
   assert.match(src, /video-surface frame dip=/);
   assert.match(src, /island=/);
   assert.match(header, /LayoutMetricsChanged_revoker m_layoutMetricsChanged/);
@@ -106,9 +113,18 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   const src = win();
   const hook = src.slice(src.indexOf('WindowSubclassProc'));
   assert.match(hook, /PostToUi\(g_toggleQueued/);
-  // No presenter/window/file work inline in the low-level hook.
+  // No presenter/window/file work inline in the subclass proc:
+  // the one ApplyWindowChrome in it lives inside the deferred,
+  // coalesced WM_DPICHANGED PostToUi lambda (latest rect wins).
   const hookBody = hook.slice(0, hook.indexOf('DefSubclassProc'));
-  assert.doesNotMatch(hookBody, /SetPresenter|SetWindowPos|ApplyWindowChrome|StartupLog/);
+  assert.doesNotMatch(hookBody, /SetPresenter|SetWindowPos|StartupLog/);
+  assert.equal(hookBody.match(/ApplyWindowChrome/g).length, 1);
+  assert.ok(hookBody.indexOf('PostToUi(g_dpiQueued') <
+    hookBody.indexOf('ApplyWindowChrome'),
+    'chrome only inside the deferred DPI work');
+  assert.match(hookBody, /g_dpiSuggestedRect = suggested/);
+  assert.match(hookBody, /g_pendingToggles\.fetch_add\(1\)/);
+  assert.match(hookBody, /DrainPendingToggles\(\)/);
   // Leaving stops settle first and maximizes deferred.
   const toggle = src.slice(src.indexOf('void ToggleFullscreen()'),
     src.indexOf('WindowSubclassProc'));
@@ -124,10 +140,15 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   assert.doesNotMatch(src, /SetWindowPos\(/);
   assert.doesNotMatch(src, /g_fullscreenCorrections/);
   assert.match(src, /FullscreenLateResize/);
-  // Three bounded sites only (Davi 0.6.5 grey bands): correction
-  // when the settled rect is short of the monitor, else the
-  // height-1 surface bounce and its restore on a separate turn.
-  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 3);
+  // Four bounded sites only: the three settled late-resize
+  // sites (Davi 0.6.5 grey bands: correction when the settled
+  // rect is short of the monitor, else the height-1 surface
+  // bounce and its restore on a separate turn) plus the
+  // windowed WM_DPICHANGED suggested rect, deferred/coalesced.
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 4);
+  const lateResize = src.slice(src.indexOf('void FullscreenLateResize'),
+    src.indexOf('// Settle observer:'));
+  assert.equal(lateResize.match(/g_appWindow\.MoveAndResize/g).length, 3);
   assert.match(src, /bounce\.Height -= 1/);
   assert.match(src, /fullscreen surface bounce restored/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);

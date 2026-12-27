@@ -42,8 +42,12 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
   // Esc only leaves full screen; windowed Esc keeps its JS meaning.
   assert.match(proc, /wParam == VK_ESCAPE && isFullscreen/);
   assert.match(proc, /!\(lParam & \(1LL << 30\)\)/);
-  // One coalesced transition per key press, deferred off the proc.
-  assert.match(proc, /PostToUi\(g_toggleQueued, \[\] \{ ToggleFullscreen\(\); \}\)/);
+  // Presses are counted, not coalesced (two rapid F11s are
+  // enter+leave), deferred off the proc; a failed post uncounts.
+  assert.match(proc, /g_pendingToggles\.fetch_add\(1\)/);
+  assert.match(proc, /PostToUi\(g_toggleQueued, \[\] \{ DrainPendingToggles\(\); \}\)/);
+  assert.match(proc, /g_pendingToggles\.fetch_sub\(1\)/);
+  assert.match(src, /while \(\(pending = g_pendingToggles\.exchange\(0\)\) > 0\)/);
   assert.doesNotMatch(src, /SetWindowsHookExW/);
   assert.doesNotMatch(src, /SetWindowsHookExW\(WH_KEYBOARD/);
   const toggle = src.slice(src.indexOf('void ToggleFullscreen()'),
@@ -64,12 +68,19 @@ test('no white/grey borders: dark erase + bounded correction + surface bounce', 
   assert.match(proc, /CreateSolidBrush\(RGB\(0x12, 0x12, 0x12\)\)/);
   assert.match(proc, /FillRect\(reinterpret_cast<HDC>\(wParam\), &client, darkBrush\)/);
   assert.doesNotMatch(src, /SetClassLongPtrW\(/);
-  // Three MoveAndResize, all in the settled late-resize: correct
-  // to the monitor rect when short, or one height-1 bounce +
-  // restore when the window covers the monitor but the RN surface
-  // did not follow (dark grey bands, Davi 0.6.5). No SetWindowPos,
-  // no correction loop.
-  assert.equal(src.match(/MoveAndResize\(/g).length, 3);
+  // Four MoveAndResize: three in the settled late-resize
+  // (correct to the monitor rect when short, or one height-1
+  // bounce + restore when the window covers the monitor but the
+  // RN surface did not follow, Davi 0.6.5) plus the windowed
+  // WM_DPICHANGED suggested-rect apply, deferred and coalesced
+  // with the LATEST rect winning. No SetWindowPos, no loop.
+  assert.equal(src.match(/MoveAndResize\(/g).length, 4);
+  const dpi = proc.slice(proc.indexOf('WM_DPICHANGED'),
+    proc.indexOf('WM_KEYDOWN'));
+  assert.match(dpi, /PostToUi\(g_dpiQueued/);
+  assert.match(dpi, /g_dpiSuggestedRect = suggested/);
+  assert.match(dpi, /suggested = g_dpiSuggestedRect/);
+  assert.equal(dpi.match(/MoveAndResize\(/g).length, 1);
   assert.match(src, /bounce\.Height -= 1/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);
   assert.doesNotMatch(src, /SetWindowPos\(/);

@@ -366,6 +366,12 @@ int main() {
          RemoteSourceKind::kRejected);
   assert(ClassifyRemoteSource("https://rr1.googlevideo.com:443/v") ==
          RemoteSourceKind::kRejected);
+  // Chromium treats backslash as slash: this must not classify
+  // as googlevideo while loading host "evil" in the page.
+  assert(ClassifyRemoteSource("https://evil\\\\.googlevideo.com/v") ==
+         RemoteSourceKind::kRejected);
+  assert(ClassifyRemoteSource("https://rr1%2egooglevideo.com/v") ==
+         RemoteSourceKind::kRejected);
   // Header sanitize: allowlist, dedupe last-wins, CRLF stripped.
   auto headers = SanitizeWebHeaders({
       {L"user-agent", L"UA1"}, {L"User-Agent", L"UA2\\r\\nX-Evil: 1"},
@@ -788,6 +794,12 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.match(src, /HeadContentLength\(/);
   assert.match(src, /ClassifyRemoteSource\(/);
   assert.match(src, /SanitizeWebHeaders\(headers\)/);
+  // Bound-URI compare is canonical (Chromium normalizes), and a
+  // superseded engine/clip load unloads its ghost instead of
+  // playing behind the newer operation.
+  assert.match(src, /AbsoluteUri\(\)/);
+  assert.match(eng, /supersededEngine[\s\S]{0,600}AudioEngineFacade::Instance\(\)\.Unload\(\)/);
+  assert.match(eng, /supersededWeb[\s\S]{0,600}WebVideoEngine::Instance\(\)\.Unload\(\)/);
   // Terminal paths clear headers/local/proxy binding.
   assert.ok((src.match(/m_headers\.clear\(\)/g) || []).length >= 6);
   // Attach requeues, Detach notifies, stale core identity,

@@ -1719,8 +1719,31 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
           // this load generation is fetched, with this load's
           // headers. A stale clip's request (or any other
           // googlevideo URL) is answered empty, never proxied.
-          if (proxyUri.empty() ||
-              winrt::to_string(winrt::hstring(uri)) != proxyUri) {
+          // Compare canonical forms: Chromium normalizes the
+          // request URI (host case, percent-encoding), so an
+          // exact string match could reject the very URL this
+          // load resolved. Both sides go through Windows Uri;
+          // any parse failure falls back to the exact match.
+          bool boundUri = false;
+          if (!proxyUri.empty()) {
+            std::string const requestUri =
+                winrt::to_string(winrt::hstring(uri));
+            boundUri = requestUri == proxyUri;
+            if (!boundUri) {
+              try {
+                boundUri =
+                    winrt::to_string(winrt::Windows::Foundation::Uri(
+                                         winrt::hstring(uri))
+                                         .AbsoluteUri()) ==
+                    winrt::to_string(
+                        winrt::Windows::Foundation::Uri(
+                            winrt::to_hstring(proxyUri))
+                            .AbsoluteUri());
+              } catch (...) {
+              }
+            }
+          }
+          if (!boundUri) {
             player_log::Write("webvideo proxy unbound request rejected");
             auto deferral = args.GetDeferral();
             streams::InMemoryRandomAccessStream empty;

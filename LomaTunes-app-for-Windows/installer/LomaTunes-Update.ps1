@@ -264,7 +264,13 @@ try {
         if (Test-Path $legacy) { Remove-Item $legacy -Recurse -Force }
       }
       foreach ($dll in $rootDlls) {
-        Copy-Item (Join-Path $pythonDir $dll) (Join-Path $AppDir $dll) -Force
+        # Guarded like the installer's Copy-PythonDlls: a payload
+        # without one of these beside python312.dll must not fail
+        # the whole delta (and roll back) on the copy.
+        $dllSource = Join-Path $pythonDir $dll
+        if (Test-Path $dllSource) {
+          Copy-Item $dllSource (Join-Path $AppDir $dll) -Force
+        }
       }
     }
     # Verify the whole distribution against the new manifest.

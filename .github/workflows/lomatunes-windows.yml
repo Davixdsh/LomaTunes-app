@@ -515,7 +515,7 @@ jobs:
           # Installed exe must match its hash sidecar and the pin:
           # a partial overwrite (old exe, new notice) fails here.
           $ffmpegPin = Get-Content installer\ffmpeg-payload.json -Raw | ConvertFrom-Json
-          if ($ffmpegVersion -notmatch "ffmpeg version $($ffmpegPin.version)") { throw "Installed ffmpeg.exe is not the pinned $($ffmpegPin.version): $ffmpegVersion" }
+          if (-not $ffmpegVersion.Contains("ffmpeg version $($ffmpegPin.version)")) { throw "Installed ffmpeg.exe is not the pinned $($ffmpegPin.version): $ffmpegVersion" }
           $installedHash = (Get-FileHash (Join-Path $appDir 'ffmpeg\ffmpeg.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
           $recordedHash = (Get-Content (Join-Path $appDir 'ffmpeg\ffmpeg.exe.sha256') -Raw).Trim().ToLowerInvariant()
           if ($installedHash -ne $recordedHash) { throw 'Installed ffmpeg.exe hash does not match ffmpeg.exe.sha256' }

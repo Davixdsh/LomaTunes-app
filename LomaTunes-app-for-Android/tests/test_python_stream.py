@@ -986,6 +986,28 @@ class SelectionHardeningTest(unittest.TestCase):
         self.assertEqual(result.code, "WINDOWS_MP4_NOT_FOUND")
         self.assertIn("ao vivo", str(result))
 
+    def test_live_replay_is_vod_and_yields_candidates(self):
+        # isLiveContent without isLive is a finished live replay:
+        # a normal VOD counterpart, not an unpreparable stream.
+        replay = player(adaptive=[video_only(137, 1080), audio_only()])
+        replay["videoDetails"]["isLiveContent"] = True
+        result, _ = run_windows({"ANDROID_VR": replay})
+        self.assertEqual(result["preparation"], "ffmpeg-remux")
+
+    def test_exact_format_he_aac_rejected_via_codecs_field(self):
+        # acodec collapses HE-AAC to "aac"; the detailed codecs
+        # field is what the Windows exact-format guard keys on.
+        exact = {"success": True, "protocol": "https", "ext": "mp4",
+                 "url": "https://cdn.example/videoplayback",
+                 "vcodec": "avc1.640028", "acodec": "aac",
+                 "codecs": "avc1.640028,mp4a.40.5"}
+        with patch.object(innertube, "get_stream_by_format",
+                          return_value=dict(exact)):
+            result = stream.get_stream_url(
+                VIDEO_URL, "22", "video", platform="windows")
+        self.assertFalse(result["success"])
+        self.assertEqual(result["code"], "WINDOWS_MP4_NOT_FOUND")
+
     def test_default_audio_track_and_aac_lc_preferred(self):
         dubbed = audio_only(140, bitrate=256_000)
         dubbed["audioTrack"] = {"audioIsDefault": False}

@@ -143,7 +143,7 @@ function assertWindowsVideoMp4(stream, format, uri) {
 }
 
 const YOUTUBE_PAGE_URL =
-  /^https?:\/\/(?:[a-z0-9-]+\.)?(?:youtube(?:-nocookie)?\.com\/(?:watch|shorts|live|embed|v|clip|playlist)(?:[/?#]|$)|youtu\.be\/)/i;
+  /^https?:\/\/(?:[a-z0-9-]+\.)*(?:youtube(?:-nocookie)?\.com(?::\d+)?\/(?:watch|shorts|live|embed|v|clip|playlist)(?:[/?#]|$)|youtu\.be(?::\d+)?\/)/i;
 
 export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = null) {
   const uri = String(stream?.url || stream?.uri || '').trim();

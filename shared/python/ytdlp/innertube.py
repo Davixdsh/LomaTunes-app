@@ -1619,8 +1619,11 @@ def _effective_height(fmt: Dict[str, Any]) -> int:
 
 
 def _is_live(data: Dict[str, Any]) -> bool:
+    # isLiveContent alone is a finished live replay (VOD): only a
+    # stream live NOW is unpreparable. Rejecting replays broke
+    # every counterpart that was originally a live performance.
     details = data.get("videoDetails") or {}
-    if details.get("isLive") or details.get("isLiveContent"):
+    if details.get("isLive"):
         return True
     micro = ((data.get("microformat") or {})
              .get("microformatDataRenderer") or {})
@@ -1703,6 +1706,9 @@ def _result(fmt: Dict[str, Any], data: Dict[str, Any], media_type: str,
         "abr": round(int(fmt.get("bitrate") or 0) / 1000),
         "acodec": _codec(mime, "audio"),
         "vcodec": _codec(mime, "video"),
+        # Raw codec list: acodec collapses mp4a.40.5 (HE-AAC) to
+        # "aac", so profile checks need the detailed form.
+        "codecs": ",".join(_codec_list(mime)),
         "height": int(fmt.get("height") or 0),
         "width": int(fmt.get("width") or 0),
         "fps": int(fmt.get("fps") or 0),
@@ -2454,7 +2460,11 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             # plays this instead of losing the clip entirely when
             # a lower muxed MP4 was in hand all along.
             fallback_tries = 0
-            for fallback in candidates:
+            ordered_fallbacks = sorted(
+                candidates,
+                key=lambda c: previous is not None
+                and _candidate_identity(c) == previous)
+            for fallback in ordered_fallbacks:
                 if fallback["audio"] is not None or fallback_tries >= 3:
                     continue
                 fallback_tries += 1

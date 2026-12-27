@@ -1106,7 +1106,15 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
         std::lock_guard lock(m_mutex);
         supersededEngine = entryGeneration != m_generation;
       }
-      if (supersededEngine) co_return winrt::to_hstring(StatusJson());
+      if (supersededEngine) {
+        // The engine really loaded this track while a newer
+        // load/unload superseded it (unload does not wait for
+        // the busy guard): stop it, or it plays as a ghost
+        // behind the newer operation. A queued newer load
+        // loads its own source after this returns.
+        AudioEngineFacade::Instance().Unload();
+        co_return winrt::to_hstring(StatusJson());
+      }
     }
     if (!engineStatus.error.empty()) {
       {
@@ -1260,6 +1268,10 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
       if (supersededWeb) {
         // Superseded/unloaded during the clip load: the newer
         // operation owns state and status; emit nothing ghost.
+        // Unload the clip too -- it may have completed after the
+        // superseding unload already ran, and a queued newer
+        // load loads its own source after this returns.
+        WebVideoEngine::Instance().Unload();
         co_return winrt::to_hstring(StatusJson());
       }
       std::lock_guard lock(m_mutex);
