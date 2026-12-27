@@ -139,6 +139,18 @@ export function nativeFingerprint() {
     'LomaTunes-app-for-Windows/babel.config.js',
     'LomaTunes-app-for-Windows/react-native.config.js',
     'LomaTunes-app-for-Windows/NuGet.config',
+    // Build payload scripts: they decide what native payload the
+    // installer carries (the FFmpeg binary and its notice, the
+    // Python runtime, the distribution layout), none of which a
+    // hot update can replace. The installer tree above already
+    // covers ffmpeg-payload.json, but a build-ffmpeg.ps1 change
+    // (flags, staging, notice) produced a different ffmpeg.exe
+    // under the same fingerprint, so a stale hot bundle passed
+    // the gate over it.
+    'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1',
+    'LomaTunes-app-for-Windows/scripts/prepare-distribution.ps1',
+    'LomaTunes-app-for-Windows/scripts/prepare-python-runtime.ps1',
+    'LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs',
   ]) {
     const file = path.join(repoRoot, rel);
     if (fs.existsSync(file)) add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));

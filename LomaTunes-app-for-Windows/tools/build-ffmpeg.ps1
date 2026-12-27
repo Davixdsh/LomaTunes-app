@@ -24,8 +24,12 @@
 # anything is extracted. CI additionally caches the staged
 # dist/LomaTunes/ffmpeg folder keyed by the pin + this script, so
 # most builds skip compiling entirely: when a staged ffmpeg.exe is
-# already present and passes the version/license gate, this script
-# only re-runs the remux smoke (use -Force to rebuild anyway).
+# already present and passes the hash/version/license/notice gate,
+# this script only re-runs the smokes (use -Force to rebuild
+# anyway). A fresh build is gated and smoked in the build tree
+# BEFORE the staged folder is touched, then swapped in with the
+# previous folder kept as a rollback until the swapped copy
+# verifies, so a bad build never overwrites a good staged one.
 #
 # Toolchain: MSYS2 mingw64 gcc (C:\msys64 on the GitHub Windows
 # runner). If gcc/make/xz are missing they are installed with
@@ -223,11 +227,130 @@ function Test-FFmpegGate([string]$Exe, $Pin) {
   if ($formats.ExitCode -ne 0 -or $formats.Output -notmatch '(?m)^\s*[D ]E\s+f32le\s') {
     throw "ffmpeg.exe lacks the f32le output format (pcm_f32le muxer); formats:`n$($formats.Output)"
   }
+  # Component gate on the binary's own lists, not the
+  # configuration line: configure can silently drop a component
+  # whose dependency it failed to detect. The videoclip remux
+  # needs the mov demuxer (its list line is the comma group
+  # 'mov,mp4,m4a,...'), the mp4 muxer, the aac decoder and the
+  # aac_adtstoasc bitstream filter; the audio engine additionally
+  # needs the pcm_f32le encoder. There is no parser list surface
+  # ('-parsers' is not an ffmpeg option), so the h264/aac parsers
+  # are proven by the pinned-flag component check above plus the
+  # remux smoke, which cannot pass without them.
+  $componentLists = @(
+    @{ Args = @('-hide_banner', '-demuxers'); Name = 'mov demuxer'
+       Pattern = '(?m)^\s*D\s+mov(,|\s)' },
+    @{ Args = @('-hide_banner', '-muxers'); Name = 'mp4 muxer'
+       Pattern = '(?m)^\s*E\s+mp4\s' },
+    @{ Args = @('-hide_banner', '-muxers'); Name = 'pcm_f32le muxer'
+       Pattern = '(?m)^\s*E\s+pcm_f32le\s' },
+    @{ Args = @('-hide_banner', '-decoders'); Name = 'aac decoder'
+       Pattern = '(?m)^\s*A\S*\s+aac\s' },
+    @{ Args = @('-hide_banner', '-encoders'); Name = 'pcm_f32le encoder'
+       Pattern = '(?m)^\s*A\S*\s+pcm_f32le\s' },
+    @{ Args = @('-hide_banner', '-bsfs'); Name = 'aac_adtstoasc bitstream filter'
+       Pattern = '(?m)^\s*aac_adtstoasc\s*$' }
+  )
+  foreach ($component in $componentLists) {
+    $list = Invoke-FFmpeg $Exe $component.Args
+    if ($list.ExitCode -ne 0 -or $list.Output -notmatch $component.Pattern) {
+      throw "ffmpeg.exe lacks the $($component.Name) component (stale/incomplete build); $($component.Args[-1]):`n$($list.Output)"
+    }
+  }
   @{
     VersionLine = ($lines | Select-Object -First 1).Trim()
     ConfigLine  = if ($config) { $config.Trim() } else { '' }
     Protocols   = (($proto.Output -split "`r?`n") | ForEach-Object { $_.Trim() } |
       Where-Object { $_ -match '^[a-z0-9_]+$' }) -join ','
+  }
+}
+
+# The notice that ships next to the binary. It must describe
+# BOTH jobs FFmpeg does in the app -- the videoclip remux and the
+# LomaAudioEngine decoding -- and the full component set a
+# replacement build needs; the old text claimed remux-only, so a
+# user replacing ffmpeg.exe per the notice broke audio playback.
+function Get-FFmpegNotice($Pin, [string[]]$AllFlags, $Gate) {
+  @"
+FFmpeg -- third-party component bundled with LomaTunes for Windows
+==================================================================
+
+LomaTunes uses FFmpeg as a separate program in this "ffmpeg"
+folder; LomaTunes itself is not linked against it. It does two
+jobs:
+
+1. Videoclip remux: stream-copy (no re-encoding) a downloaded
+   video-only MP4 and audio-only M4A into a single local MP4 for
+   playback.
+2. Audio decoding: the LomaAudioEngine spawns ffmpeg.exe to
+   decode audio streams (HTTPS via Windows schannel TLS, AAC in
+   MP4, Opus/Vorbis in WebM/Ogg, MP3/FLAC/WAV) into raw f32le PCM
+   on stdout, which the engine plays.
+
+Version:        FFmpeg $($Pin.version), minimal static build
+License:        $($Pin.license) -- see LICENSE.txt in this folder.
+Source code:    $($Pin.sourceUrl)
+                SHA-256 $($Pin.sha256)
+                (the official release tarball is the corresponding
+                source for this binary; it was built unmodified
+                with the configuration below by
+                tools/build-ffmpeg.ps1 in the LomaTunes repository.)
+
+Configure:      $($AllFlags -join ' ')
+
+$($Gate.VersionLine)
+$($Gate.ConfigLine)
+
+Replacing FFmpeg: you may replace ffmpeg.exe in this folder with
+your own build, or point LomaTunes at another ffmpeg.exe by
+setting the environment variable LOMATUNES_FFMPEG_PATH to its
+full path. A replacement needs everything both jobs use: the mov
+demuxer, the mp4 and pcm_f32le muxers, the h264/aac parsers, the
+aac_adtstoasc bitstream filter, network protocols
+(file/http/https/tcp/tls/crypto/pipe) with a TLS backend, the
+aac/mp3float/opus/vorbis/flac/alac/pcm decoders, the pcm_f32le
+encoder and the aresample/aformat filters. LomaTunes will use it
+as-is; an unsuitable build fails the videoclip remux and audio
+decoding, and playback reports an error.
+
+FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg
+project. This notice and LICENSE.txt must stay with the binary.
+"@
+}
+
+# A staged folder is only reusable when every shipped file still
+# matches the pin: the exe's SHA-256 sidecar (written when the
+# folder was staged; catches a corrupted cache restore and a
+# partial overwrite that left an older exe next to newer files),
+# the LGPL license text, and a notice that names this exact
+# version/license/source and both FFmpeg jobs. Anything stale
+# throws and the caller rebuilds instead of shipping it.
+function Test-StagedFFmpegFiles([string]$Dir, $Pin) {
+  $exe = Join-Path $Dir 'ffmpeg.exe'
+  $sidecar = Join-Path $Dir 'ffmpeg.exe.sha256'
+  if (-not (Test-Path -LiteralPath $sidecar)) {
+    throw 'staged ffmpeg.exe.sha256 sidecar missing'
+  }
+  $recorded = (Get-Content -LiteralPath $sidecar -Raw).Trim().ToLowerInvariant()
+  if ($recorded -notmatch '^[0-9a-f]{64}$') {
+    throw 'staged ffmpeg.exe.sha256 sidecar is not a SHA-256'
+  }
+  $actual = Get-Sha256 $exe
+  if ($actual -ne $recorded) {
+    throw "staged ffmpeg.exe hash mismatch (sidecar $recorded, actual $actual)"
+  }
+  $license = Get-Content -LiteralPath (Join-Path $Dir 'LICENSE.txt') -Raw
+  if ($license -notmatch 'GNU LESSER GENERAL PUBLIC LICENSE' -or
+      $license -notmatch 'Version 2\.1') {
+    throw 'staged LICENSE.txt is not the LGPL-2.1 text'
+  }
+  $notice = Get-Content -LiteralPath (Join-Path $Dir 'FFMPEG-NOTICE.txt') -Raw
+  foreach ($marker in @("FFmpeg $($Pin.version)", $Pin.license,
+      $Pin.sourceUrl, $Pin.sha256, 'LomaAudioEngine',
+      'LOMATUNES_FFMPEG_PATH')) {
+    if (-not $notice.Contains($marker)) {
+      throw "staged FFMPEG-NOTICE.txt does not mention '$marker' (stale notice)"
+    }
   }
 }
 
@@ -353,9 +476,13 @@ $stagedExe = Join-Path $destFull 'ffmpeg.exe'
 
 # --- Fast path: staged build restored from CI cache -----------------
 if (-not $Force -and (Test-Path -LiteralPath $stagedExe) -and
+    (Test-Path -LiteralPath (Join-Path $destFull 'ffmpeg.exe.sha256')) -and
     (Test-Path -LiteralPath (Join-Path $destFull 'LICENSE.txt')) -and
     (Test-Path -LiteralPath (Join-Path $destFull 'FFMPEG-NOTICE.txt'))) {
   try {
+    # Hash/license/notice first: a cache restore that mixed files
+    # from two builds must rebuild, never ship as-is.
+    Test-StagedFFmpegFiles $destFull $pin
     $gate = Test-FFmpegGate $stagedExe $pin
     Write-Host "[ffmpeg] Staged build already present, skipping compile: $($gate.VersionLine)"
     if (-not $SkipSmoke) { Test-FFmpegSmoke $stagedExe }
@@ -439,20 +566,18 @@ if (-not (Test-Path -LiteralPath $builtExe)) {
   throw 'Build finished without producing ffmpeg.exe.'
 }
 
-# --- Stage ------------------------------------------------------------
-if (Test-Path -LiteralPath $destFull) {
-  Remove-Item -LiteralPath $destFull -Recurse -Force
-}
-New-Item -ItemType Directory -Force $destFull | Out-Null
-Copy-Item -LiteralPath $builtExe -Destination $stagedExe
-Copy-Item -LiteralPath $licenseSrc -Destination (Join-Path $destFull 'LICENSE.txt')
-
-$gate = Test-FFmpegGate $stagedExe $pin
+# --- Verify BEFORE overwriting the staged folder ---------------------
+# Gate, static-import proof and smokes run against the built exe
+# in the build tree. Only a build that passes all of them may
+# replace the staged folder; the old order deleted the staged
+# folder first, so a failing gate/smoke destroyed the previous
+# good build and left a broken one in its place.
+$gate = Test-FFmpegGate $builtExe $pin
 Write-Host "[ffmpeg] $($gate.VersionLine)"
 Write-Host '[ffmpeg] License gate passed: no --enable-gpl / --enable-nonfree.'
 
 # Static-link proof: only Windows system DLLs may be imported.
-$objdump = Invoke-MsysBash ("objdump -p '{0}' | grep 'DLL Name:' || true" -f (ConvertTo-MsysPath $stagedExe))
+$objdump = Invoke-MsysBash ("objdump -p '{0}' | grep 'DLL Name:' || true" -f (ConvertTo-MsysPath $builtExe))
 $imports = @($objdump.Output -split "`r?`n" |
   ForEach-Object { if ($_ -match 'DLL Name:\s*(\S+)') { $Matches[1] } } |
   Where-Object { $_ })
@@ -467,44 +592,56 @@ if ($imports.Count -gt 0) {
   Write-Host '[ffmpeg] WARNING: objdump unavailable, static-import check skipped.'
 }
 
-$notice = @"
-FFmpeg -- third-party component bundled with LomaTunes for Windows
-==================================================================
+if (-not $SkipSmoke) { Test-FFmpegSmoke $builtExe }
+else { Write-Host '[ffmpeg] Smokes skipped (-SkipSmoke).' }
 
-LomaTunes uses FFmpeg only to remux (stream-copy, no re-encoding) a
-downloaded video-only MP4 and audio-only M4A into a single local MP4
-for playback. FFmpeg is a separate program in this "ffmpeg" folder;
-LomaTunes itself is not linked against it.
-
-Version:        FFmpeg $($pin.version), minimal static build
-License:        $($pin.license) -- see LICENSE.txt in this folder.
-Source code:    $($pin.sourceUrl)
-                SHA-256 $($pin.sha256)
-                (the official release tarball is the corresponding
-                source for this binary; it was built unmodified
-                with the configuration below by
-                tools/build-ffmpeg.ps1 in the LomaTunes repository.)
-
-Configure:      $($allFlags -join ' ')
-
-$($gate.VersionLine)
-$($gate.ConfigLine)
-
-Replacing FFmpeg: you may replace ffmpeg.exe in this folder with
-your own build (it needs the mov demuxer, mp4 muxer, h264/aac
-parsers and the aac_adtstoasc bitstream filter), or point LomaTunes
-at another ffmpeg.exe by setting the environment variable
-LOMATUNES_FFMPEG_PATH to its full path. LomaTunes will use it as-is;
-an unsuitable build simply fails the remux and the videoclip
-reports an error.
-
-FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg
-project. This notice and LICENSE.txt must stay with the binary.
-"@
-Set-Content -LiteralPath (Join-Path $destFull 'FFMPEG-NOTICE.txt') -Value $notice -Encoding utf8
-
-if (-not $SkipSmoke) { Test-FFmpegSmoke $stagedExe }
-else { Write-Host '[ffmpeg] Remux smoke skipped (-SkipSmoke).' }
+# --- Stage into a sibling folder, verify, then swap ------------------
+$builtHash = Get-Sha256 $builtExe
+$stageDir = "$destFull.staging-$PID"
+$backupDir = "$destFull.previous-$PID"
+foreach ($dir in @($stageDir, $backupDir)) {
+  if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+}
+New-Item -ItemType Directory -Force $stageDir | Out-Null
+try {
+  Copy-Item -LiteralPath $builtExe -Destination (Join-Path $stageDir 'ffmpeg.exe')
+  Copy-Item -LiteralPath $licenseSrc -Destination (Join-Path $stageDir 'LICENSE.txt')
+  Set-Content -LiteralPath (Join-Path $stageDir 'FFMPEG-NOTICE.txt') `
+    -Value (Get-FFmpegNotice $pin $allFlags $gate) -Encoding utf8
+  Set-Content -LiteralPath (Join-Path $stageDir 'ffmpeg.exe.sha256') `
+    -Value $builtHash -Encoding ascii -NoNewline
+  # The exact bytes about to ship: hash, license and notice must
+  # verify in the staging folder before anything is overwritten.
+  Test-StagedFFmpegFiles $stageDir $pin
+  if ((Get-Sha256 (Join-Path $stageDir 'ffmpeg.exe')) -ne $builtHash) {
+    throw 'Staged ffmpeg.exe hash differs from the verified build; not overwriting.'
+  }
+  # Swap with rollback: the previous staged folder survives until
+  # the swapped copy re-verifies in place.
+  if (Test-Path -LiteralPath $destFull) {
+    Move-Item -LiteralPath $destFull -Destination $backupDir
+  }
+  try {
+    Move-Item -LiteralPath $stageDir -Destination $destFull
+    Test-StagedFFmpegFiles $destFull $pin
+    $null = Test-FFmpegGate $stagedExe $pin
+  } catch {
+    if (Test-Path -LiteralPath $destFull) {
+      Remove-Item -LiteralPath $destFull -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (Test-Path -LiteralPath $backupDir) {
+      Move-Item -LiteralPath $backupDir -Destination $destFull
+    }
+    throw "Staged FFmpeg failed verification after swap and was rolled back: $($_.Exception.Message)"
+  }
+  if (Test-Path -LiteralPath $backupDir) {
+    Remove-Item -LiteralPath $backupDir -Recurse -Force
+  }
+} finally {
+  if (Test-Path -LiteralPath $stageDir) {
+    Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+}
 
 $staged = @(Get-ChildItem -LiteralPath $destFull -File | Sort-Object Name)
 $dlls = @($staged | Where-Object { $_.Extension -eq '.dll' })

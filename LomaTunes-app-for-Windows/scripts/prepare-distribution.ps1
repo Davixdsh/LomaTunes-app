@@ -152,13 +152,31 @@ $required = @(
   'vcruntime140_1.dll',
   'LomaTunes-Update.ps1',
   'THIRD-PARTY-NOTICES.txt',
-  'python-app\ytdlp\main.py'
+  # python-app\ ships inside the setup in BOTH variants (only the
+  # CPython tree is downloaded online), so every module the app
+  # imports is required in both -- windows_video.py included: it
+  # is imported lazily by stream.py on the videoclip path, so a
+  # distribution missing it only failed when a clip was opened.
+  'python-app\ytdlp\main.py',
+  'python-app\ytdlp\innertube.py',
+  'python-app\ytdlp\stream.py',
+  'python-app\ytdlp\windows_video.py'
 )
+# Payload completeness, not just the named modules: every .py in
+# the shared source tree must be in the distribution, so the next
+# lazily-imported module cannot silently go missing either.
+$sharedPython = Join-Path $root '..\shared\python\ytdlp'
+if (-not (Test-Path $sharedPython)) { throw "Shared Python source missing: $sharedPython" }
+foreach ($module in @(Get-ChildItem $sharedPython -Filter '*.py' -File)) {
+  $shipped = Join-Path $DistributionDir "python-app\ytdlp\$($module.Name)"
+  if (-not (Test-Path $shipped) -or (Get-Item $shipped).Length -eq 0) {
+    throw "Distribution missing Python module: python-app\ytdlp\$($module.Name)"
+  }
+}
 if (-not $ExcludePython) {
   $required += @(
     'python\python312.dll',
-    'python\vcruntime140.dll',
-    'python-app\ytdlp\innertube.py'
+    'python\vcruntime140.dll'
   )
 } else {
   # The online setup must not silently ship a stale Python tree.

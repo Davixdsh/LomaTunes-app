@@ -52,6 +52,30 @@ function Compare-Version([string]$A, [string]$B) {
   return 0
 }
 
+# Close the app AND any orphan ffmpeg.exe it spawned (audio
+# decoding / videoclip remux children survive a killed app and
+# keep ffmpeg\ffmpeg.exe locked, so the delta copy failed or --
+# worse -- left the old binary next to the new notice/license).
+# Only ffmpeg processes running from THIS install's ffmpeg folder
+# are touched; a user's own ffmpeg elsewhere is never killed.
+# Returns $false when something is still running afterwards.
+function Stop-AppAndOrphanFFmpeg([string]$AppDir) {
+  Get-Process LomaTunes -ErrorAction SilentlyContinue | ForEach-Object {
+    [void]$_.CloseMainWindow()
+    if (-not $_.WaitForExit(5000)) { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+  }
+  $ffmpegExe = Join-Path $AppDir 'ffmpeg\ffmpeg.exe'
+  Get-Process ffmpeg -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $ffmpegExe } | ForEach-Object {
+      Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue
+      [void]$_.WaitForExit(5000)
+    }
+  $stillApp = [bool](Get-Process LomaTunes -ErrorAction SilentlyContinue)
+  $stillFFmpeg = [bool](Get-Process ffmpeg -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $ffmpegExe })
+  return (-not $stillApp -and -not $stillFFmpeg)
+}
+
 function Invoke-FullSetupFallback([string]$Reason, $Release, [string]$Version) {
   Write-Host "Delta update not applicable: $Reason"
   if ($NoFallback) { throw $Reason }
@@ -168,13 +192,32 @@ try {
     Write-Host 'Python payload already current; not downloading it again.'
   }
 
-  # Close the app before replacing its files.
-  Get-Process LomaTunes -ErrorAction SilentlyContinue | ForEach-Object {
-    [void]$_.CloseMainWindow()
-    if (-not $_.WaitForExit(5000)) { Stop-Process -Id $_.Id -Force }
+  # Verify every delta file against the manifest BEFORE closing
+  # the app or overwriting anything: the zip hash proves the
+  # package, this proves each file inside it (ffmpeg.exe and its
+  # notice/license included) is the one the manifest promises.
+  $manifestHash = @{}
+  $manifest.files | ForEach-Object { $manifestHash[$_.path] = $_.sha256 }
+  foreach ($rel in $needed) {
+    $src = Join-Path $deltaDir ($rel -replace '/', '\')
+    if (-not (Test-Path $src) -or (Get-Sha256 $src) -ne $manifestHash[$rel]) {
+      Invoke-FullSetupFallback "delta file $rel does not match the manifest hash" $release $manifest.version
+      return
+    }
+  }
+
+  # Close the app and any orphan ffmpeg child before replacing
+  # files; a locked ffmpeg.exe must fall back, never half-apply.
+  if (-not (Stop-AppAndOrphanFFmpeg $AppDir)) {
+    Invoke-FullSetupFallback 'app or its ffmpeg child is still running' $release $manifest.version
+    return
   }
 
   # Backup everything we are about to replace/remove, then apply.
+  # The Python tree is backed up too (renamed aside, not copied):
+  # replacing it used to be outside the rollback, so a failure
+  # after the swap left the new/broken Python and payload marker
+  # behind with the old app files restored around it.
   $backupDir = Join-Path $TempDir 'backup'
   New-Item -ItemType Directory -Force $backupDir | Out-Null
   $touched = @($needed) + @($removed)
@@ -185,6 +228,15 @@ try {
       New-Item -ItemType Directory -Force (Split-Path $backup -Parent) | Out-Null
       Copy-Item $local $backup -Force
     }
+  }
+  $pythonDir = Join-Path $AppDir 'python'
+  $pythonBackup = Join-Path $backupDir 'python-tree'
+  $markerBackup = $null
+  if (Test-Path $payloadMarker) { $markerBackup = Get-Content $payloadMarker -Raw }
+  $rootDlls = @('python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')
+  foreach ($dll in $rootDlls) {
+    $localDll = Join-Path $AppDir $dll
+    if (Test-Path $localDll) { Copy-Item $localDll (Join-Path $backupDir $dll) -Force }
   }
   try {
     foreach ($rel in $needed) {
@@ -197,11 +249,21 @@ try {
       Remove-Item (Join-Path $AppDir ($rel -replace '/', '\')) -Force -ErrorAction SilentlyContinue
     }
     if ($payloadZip) {
-      $pythonDir = Join-Path $AppDir 'python'
-      if (Test-Path $pythonDir) { Remove-Item $pythonDir -Recurse -Force }
+      if (Test-Path $pythonDir) { Move-Item $pythonDir $pythonBackup }
       Expand-Archive -LiteralPath $payloadZip -DestinationPath $AppDir -Force
-      Set-Content -LiteralPath $payloadMarker -Value $manifest.pythonPayload.sha256 -NoNewline
-      foreach ($dll in @('python312.dll', 'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll')) {
+      if (-not (Test-Path (Join-Path $pythonDir 'python312.dll'))) {
+        throw 'Downloaded Python components are incomplete.'
+      }
+      # Standard library only, exactly like the installer: the
+      # immutable payload still carries the legacy third-party
+      # packages and they must not come back through a delta.
+      $site = Join-Path $pythonDir 'Lib\site-packages'
+      foreach ($name in @('yt_dlp', 'ytmusicapi', 'pykakasi', 'pypinyin',
+          'hangul_romanize', 'jaconv', 'unidecode')) {
+        $legacy = Join-Path $site $name
+        if (Test-Path $legacy) { Remove-Item $legacy -Recurse -Force }
+      }
+      foreach ($dll in $rootDlls) {
         Copy-Item (Join-Path $pythonDir $dll) (Join-Path $AppDir $dll) -Force
       }
     }
@@ -211,6 +273,12 @@ try {
       if (-not (Test-Path $local) -or (Get-Sha256 $local) -ne $file.sha256) {
         throw "Verification failed for $($file.path)"
       }
+    }
+    # Only now is the Python payload current: writing the marker
+    # before verification let a failed apply claim the new
+    # payload was installed.
+    if ($payloadZip) {
+      Set-Content -LiteralPath $payloadMarker -Value $manifest.pythonPayload.sha256 -NoNewline
     }
   } catch {
     Write-Host "Applying the delta failed ($($_.Exception.Message)); rolling back."
@@ -222,6 +290,24 @@ try {
         Copy-Item $backup $dest -Force
       } elseif (Test-Path $dest) {
         Remove-Item $dest -Force -ErrorAction SilentlyContinue
+      }
+    }
+    if ($payloadZip) {
+      # Roll the Python payload back with everything else: tree,
+      # marker and the DLLs beside the exe.
+      if (Test-Path $pythonDir) { Remove-Item $pythonDir -Recurse -Force -ErrorAction SilentlyContinue }
+      if (Test-Path $pythonBackup) { Move-Item $pythonBackup $pythonDir }
+      if ($null -ne $markerBackup) {
+        New-Item -ItemType Directory -Force (Split-Path $payloadMarker -Parent) | Out-Null
+        Set-Content -LiteralPath $payloadMarker -Value $markerBackup -NoNewline
+      } elseif (Test-Path $payloadMarker) {
+        Remove-Item $payloadMarker -Force -ErrorAction SilentlyContinue
+      }
+      foreach ($dll in $rootDlls) {
+        $backupDll = Join-Path $backupDir $dll
+        $localDll = Join-Path $AppDir $dll
+        if (Test-Path $backupDll) { Copy-Item $backupDll $localDll -Force }
+        elseif (Test-Path $localDll) { Remove-Item $localDll -Force -ErrorAction SilentlyContinue }
       }
     }
     Invoke-FullSetupFallback 'delta apply/verify failed and was rolled back' $release $manifest.version

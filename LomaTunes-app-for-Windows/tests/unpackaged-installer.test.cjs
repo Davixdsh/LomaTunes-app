@@ -279,7 +279,7 @@ test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => 
   const nsisAt = workflow.indexOf('Build NSIS installer');
   assert.ok(distAt < buildAt && buildAt < manifestAt && buildAt < nsisAt,
     'FFmpeg build must run after distribution assembly, before manifest/NSIS');
-  assert.match(workflow, /'ffmpeg\\ffmpeg\.exe','ffmpeg\\LICENSE\.txt','ffmpeg\\FFMPEG-NOTICE\.txt'/);
+  assert.match(workflow, /'ffmpeg\\ffmpeg\.exe','ffmpeg\\ffmpeg\.exe\.sha256','ffmpeg\\LICENSE\.txt','ffmpeg\\FFMPEG-NOTICE\.txt'/);
   assert.match(workflow, /must contain no DLLs/);
   assert.match(workflow, /Installed FFmpeg OK/);
   assert.match(workflow, /FFmpeg 8\.1 \(LGPL-2\.1-or-later/);
@@ -311,4 +311,96 @@ test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => 
   assert.match(clip, /Range proxy/);
   assert.match(read('README.md'), /ffmpeg-license\.md/);
   assert.doesNotMatch(read('README.md'), /fetch-ffmpeg/);
+});
+
+test('FFmpeg payload verified before overwrite; orphan ffmpeg killed; notice accurate', () => {
+  const build = read('tools/build-ffmpeg.ps1');
+  const pin = JSON.parse(read('installer/ffmpeg-payload.json'));
+  // Component gate on the binary's own lists (mov/mp4/aac/bsf),
+  // not only the configuration line.
+  for (const list of ['-demuxers', '-muxers', '-decoders', '-encoders', '-bsfs']) {
+    assert.ok(build.includes(list), `gate must query ${list}`);
+  }
+  for (const name of ['mov demuxer', 'mp4 muxer', 'aac decoder',
+      'aac_adtstoasc bitstream filter']) {
+    assert.ok(build.includes(name), `gate must require ${name}`);
+  }
+  // The list-line patterns match real ffmpeg output shapes
+  // (mov is a comma group, decoders carry a flags column).
+  const samples = [
+    [/^\s*D\s+mov(,|\s)/m, ' D   mov,mp4,m4a,3gp,3g2,mj2 QuickTime / MOV'],
+    [/^\s*E\s+mp4\s/m, '  E  mp4             MP4 (MPEG-4 Part 14)'],
+    [/^\s*A\S*\s+aac\s/m, ' A....D aac                  AAC'],
+    [/^\s*aac_adtstoasc\s*$/m, 'aac_adtstoasc'],
+  ];
+  for (const [pattern, line] of samples) assert.match(line, pattern);
+  // Notice describes BOTH jobs and the full replacement set.
+  assert.match(build, /LomaAudioEngine spawns ffmpeg\.exe/);
+  assert.match(build, /Videoclip remux/);
+  assert.doesNotMatch(build, /uses FFmpeg only to remux/);
+  assert.match(build, /fails the videoclip remux and audio/);
+  // Verify-before-overwrite: gate/smoke run on the built exe and
+  // the staged folder is swapped with rollback, never deleted
+  // first. Hash sidecar + license + notice verified in staging
+  // and again after the swap; fast path re-verifies them too.
+  assert.match(build, /Test-FFmpegGate \$builtExe \$pin/);
+  assert.match(build, /Test-FFmpegSmoke \$builtExe/);
+  assert.ok(build.indexOf('Test-FFmpegGate $builtExe') <
+            build.indexOf('Move-Item -LiteralPath $stageDir'),
+    'gate must run before the staged folder is overwritten');
+  assert.match(build, /ffmpeg\.exe\.sha256/);
+  assert.match(build, /Test-StagedFFmpegFiles \$stageDir \$pin/);
+  assert.match(build, /Test-StagedFFmpegFiles \$destFull \$pin/);
+  assert.match(build, /rolled back/);
+  assert.doesNotMatch(build, /Remove-Item -LiteralPath \$destFull -Recurse -Force\n\}\nNew-Item -ItemType Directory -Force \$destFull/);
+
+  const nsi = read('installer/LomaTunes.nsi');
+  // Compile-time: no installer from a distribution missing the
+  // FFmpeg payload or the lazily-imported windows_video module.
+  for (const rel of ['ffmpeg\\ffmpeg.exe', 'ffmpeg\\LICENSE.txt',
+      'ffmpeg\\FFMPEG-NOTICE.txt', 'ffmpeg\\ffmpeg.exe.sha256',
+      'python-app\\ytdlp\\windows_video.py']) {
+    assert.ok(nsi.includes(`!if /FileExists "\${DISTDIR}\\${rel}"`),
+      `NSIS must compile-check ${rel}`);
+  }
+  // Runtime: payload hash/version/notice verified from a temp
+  // extraction BEFORE the app is killed or files overwritten.
+  assert.ok(nsi.indexOf('Call VerifyFFmpegPayload') <
+            nsi.indexOf('taskkill /IM "${EXENAME}"'),
+    'payload verification must precede killing/overwriting');
+  assert.match(nsi, /Get-FileHash -LiteralPath \(Join-Path \$dir/);
+  assert.match(nsi, /ffmpeg version \$\{FFMPEG_VERSION\}/);
+  assert.match(nsi, /LomaAudioEngine/);
+  // Orphan ffmpeg killed, scoped to this install's exact path,
+  // in both installer and uninstaller (un. copy).
+  assert.match(nsi, /Get-Process ffmpeg/);
+  assert.match(nsi, /\$INSTDIR\\ffmpeg\\ffmpeg\.exe/);
+  assert.match(nsi, /Call KillOrphanFFmpeg/);
+  assert.match(nsi, /Call un\.KillOrphanFFmpeg/);
+  assert.doesNotMatch(nsi, /taskkill \/IM "ffmpeg\.exe"/);
+  // Post-overwrite notice/sidecar/windows_video must have landed.
+  assert.match(nsi, /IfFileExists "\$INSTDIR\\ffmpeg\\FFMPEG-NOTICE\.txt"/);
+  assert.match(nsi, /IfFileExists "\$INSTDIR\\ffmpeg\\ffmpeg\.exe\.sha256"/);
+  assert.match(nsi, /IfFileExists "\$INSTDIR\\python-app\\ytdlp\\windows_video\.py"/);
+  // NSIS default version cannot drift from the pin; the workflow
+  // passes the pinned version explicitly.
+  assert.ok(nsi.includes(`!define FFMPEG_VERSION "${pin.version}"`));
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /\/DFFMPEG_VERSION=\$\(\$ffmpegPin\.version\)/);
+  assert.match(workflow, /ffmpeg\\ffmpeg\.exe\.sha256/);
+  assert.match(workflow, /python-app\\ytdlp\\windows_video\.py/);
+  assert.match(workflow, /Installed ffmpeg\.exe hash does not match/);
+
+  // windows_video payload: required in both distribution
+  // variants, every shared module checked, and the prepared
+  // runtime imports every shipped module (not a named few).
+  const dist = read('scripts/prepare-distribution.ps1');
+  assert.match(dist, /'python-app\\ytdlp\\windows_video\.py'/);
+  assert.ok(dist.indexOf("windows_video.py") <
+            dist.indexOf('if (-not $ExcludePython)'),
+    'windows_video must be required in both variants');
+  assert.match(dist, /Distribution missing Python module/);
+  const prep = read('scripts/prepare-python-runtime.ps1');
+  assert.match(prep, /pkgutil\.iter_modules/);
+  assert.match(prep, /'windows_video' in mods/);
 });

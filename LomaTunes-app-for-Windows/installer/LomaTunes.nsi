@@ -68,9 +68,50 @@ SetCompressor /SOLID lzma
 !ifndef VERSIONDISPLAY
   !define VERSIONDISPLAY "${VERSION}"
 !endif
+; Pinned FFmpeg version (installer/ffmpeg-payload.json); the
+; workflow passes /DFFMPEG_VERSION from the pin so the two cannot
+; drift, this default only covers manual makensis runs.
+!ifndef FFMPEG_VERSION
+  !define FFMPEG_VERSION "8.1"
+!endif
 !define PUBLISHER "ThisIsLoma"
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define ICONFILE "..\windows\LomaTunesWindows\LomaTunesWindows.ico"
+
+; Compile-time payload verification: an installer must never be
+; built from a distribution missing the FFmpeg payload (exe,
+; license, notice, hash sidecar) or the lazily-imported Python
+; modules -- at install time the previous installation's copies
+; would mask the gap and the broken payload would only surface
+; when a videoclip or audio decode was attempted.
+!if /FileExists "${DISTDIR}\ffmpeg\ffmpeg.exe"
+!else
+  !error "Distribution is missing ffmpeg\ffmpeg.exe (run tools/build-ffmpeg.ps1)"
+!endif
+!if /FileExists "${DISTDIR}\ffmpeg\LICENSE.txt"
+!else
+  !error "Distribution is missing ffmpeg\LICENSE.txt"
+!endif
+!if /FileExists "${DISTDIR}\ffmpeg\FFMPEG-NOTICE.txt"
+!else
+  !error "Distribution is missing ffmpeg\FFMPEG-NOTICE.txt"
+!endif
+!if /FileExists "${DISTDIR}\ffmpeg\ffmpeg.exe.sha256"
+!else
+  !error "Distribution is missing ffmpeg\ffmpeg.exe.sha256 (rebuild FFmpeg)"
+!endif
+!if /FileExists "${DISTDIR}\python-app\ytdlp\windows_video.py"
+!else
+  !error "Distribution is missing python-app\ytdlp\windows_video.py"
+!endif
+!if /FileExists "${DISTDIR}\python-app\ytdlp\main.py"
+!else
+  !error "Distribution is missing python-app\ytdlp\main.py"
+!endif
+!if /FileExists "${DISTDIR}\python-app\ytdlp\innertube.py"
+!else
+  !error "Distribution is missing python-app\ytdlp\innertube.py"
+!endif
 
 !include MUI2.nsh
 !include FileFunc.nsh
@@ -277,7 +318,52 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
+; Kill orphan ffmpeg.exe children of THIS install (audio decode /
+; videoclip remux processes survive a killed app and lock
+; ffmpeg\ffmpeg.exe, so the overwrite failed or left the old
+; binary next to the new notice/license). Scoped by exact path:
+; a user's own ffmpeg elsewhere is never touched. Fails closed:
+; only a verified-empty process list lets the install proceed.
+!macro KillOrphanFFmpegFunction un
+Function ${un}KillOrphanFFmpeg
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $\'$INSTDIR\ffmpeg\ffmpeg.exe$\' } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $\'$INSTDIR\ffmpeg\ffmpeg.exe$\' }) { exit 1 }"'
+  Pop $R4
+  Pop $R5
+  StrCmp $R4 "0" orphanFFmpegGone
+    Abort "$(closeAppFailed)"
+  orphanFFmpegGone:
+FunctionEnd
+!macroend
+!insertmacro KillOrphanFFmpegFunction ""
+!insertmacro KillOrphanFFmpegFunction "un."
+
+; Verify the FFmpeg payload this installer carries -- hash,
+; version and notice -- BEFORE anything is overwritten: extract
+; it to a temp folder and check the exact bytes, so a corrupt or
+; mismatched payload aborts with the previous installation (and
+; the running app) still untouched.
+Function VerifyFFmpegPayload
+  ClearErrors
+  RMDir /r "$TEMP\lomatunes-ffmpeg-verify"
+  SetOutPath "$TEMP\lomatunes-ffmpeg-verify"
+  File "${DISTDIR}\ffmpeg\ffmpeg.exe"
+  File "${DISTDIR}\ffmpeg\LICENSE.txt"
+  File "${DISTDIR}\ffmpeg\FFMPEG-NOTICE.txt"
+  File "${DISTDIR}\ffmpeg\ffmpeg.exe.sha256"
+  IfErrors ffmpegPayloadBad ffmpegPayloadExtracted
+  ffmpegPayloadExtracted:
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$dir = $\'$TEMP\lomatunes-ffmpeg-verify$\'; $hash = (Get-FileHash -LiteralPath (Join-Path $dir $\'ffmpeg.exe$\') -Algorithm SHA256).Hash.ToLowerInvariant(); $recorded = (Get-Content -LiteralPath (Join-Path $dir $\'ffmpeg.exe.sha256$\') -Raw).Trim().ToLowerInvariant(); if ($hash -ne $recorded) { exit 1 }; $version = & (Join-Path $dir $\'ffmpeg.exe$\') -version 2>&1 | Out-String; if ($version -notmatch $\'ffmpeg version ${FFMPEG_VERSION}$\') { exit 1 }; if ($version -match $\'--enable-gpl|--enable-nonfree$\') { exit 1 }; $notice = Get-Content -LiteralPath (Join-Path $dir $\'FFMPEG-NOTICE.txt$\') -Raw; if (-not $notice.Contains($\'FFmpeg ${FFMPEG_VERSION}$\') -or -not $notice.Contains($\'LomaAudioEngine$\')) { exit 1 }; $license = Get-Content -LiteralPath (Join-Path $dir $\'LICENSE.txt$\') -Raw; if ($license -notmatch $\'GNU LESSER GENERAL PUBLIC LICENSE$\') { exit 1 }"'
+  Pop $R4
+  Pop $R5
+  RMDir /r "$TEMP\lomatunes-ffmpeg-verify"
+  StrCmp $R4 "0" ffmpegPayloadOk
+  ffmpegPayloadBad:
+    Abort "$(ffmpegIncomplete)"
+  ffmpegPayloadOk:
+FunctionEnd
+
 Section "Install"
+  Call VerifyFFmpegPayload
   ; Kill any running copy and CONFIRM it is gone before
   ; overwriting: an ignored taskkill left a partial overwrite
   ; (new bundle, old exe/fingerprint) and the old JS kept
@@ -299,6 +385,7 @@ Section "Install"
     killFailed:
       Abort "$(closeAppFailed)"
     notRunning:
+  Call KillOrphanFFmpeg
   ; Testing hot update: an installer is authoritative. Drop any
   ; applied hot bundle BEFORE overwriting, so no abort later in
   ; the install can leave it shadowing a partial overwrite;
@@ -395,6 +482,15 @@ Section "Install"
     Abort "$(ffmpegIncomplete)"
   IfFileExists "$INSTDIR\ffmpeg\LICENSE.txt" +2
     Abort "$(ffmpegIncomplete)"
+  IfFileExists "$INSTDIR\ffmpeg\FFMPEG-NOTICE.txt" +2
+    Abort "$(ffmpegIncomplete)"
+  IfFileExists "$INSTDIR\ffmpeg\ffmpeg.exe.sha256" +2
+    Abort "$(ffmpegIncomplete)"
+  ; The lazily-imported videoclip module must have landed too; a
+  ; partial overwrite that kept an older python-app would only
+  ; fail when a clip was opened.
+  IfFileExists "$INSTDIR\python-app\ytdlp\windows_video.py" +2
+    Abort "$(pythonIncomplete)"
 
   CreateDirectory "$SMPROGRAMS"
   ClearErrors
@@ -502,6 +598,7 @@ Section "Uninstall"
     unKillFailed:
       Abort "$(closeAppFailed)"
     unNotRunning:
+  Call un.KillOrphanFFmpeg
   Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
   Delete "$DESKTOP\${PRODUCTNAME}.lnk"
   RMDir /r "$INSTDIR"

@@ -123,8 +123,12 @@ if ($Mode -eq 'online') {
     ((Get-Content $marker -Raw).Trim().ToLowerInvariant() -eq $PythonSha256.ToLowerInvariant()) -and
     (Test-Path (Join-Path $Destination 'python\python312.dll'))
   if (-not $current) {
-    $pythonDir = Join-Path $Destination 'python'
-    if (Test-Path $pythonDir) { Remove-Item $pythonDir -Recurse -Force }
+    # Download, hash-verify and extract to staging BEFORE touching
+    # the installed Python tree: the old order deleted python\
+    # first, so a failed download/hash left the app with no
+    # Python at all. The previous tree is renamed aside and only
+    # deleted after the new one verifies in place (rollback on
+    # any failure in between).
     $zip = Join-Path $env:TEMP 'lomatunes-python-payload.zip'
     Download-File $PythonUrl $zip
     if ((Get-Sha256 $zip) -ne $PythonSha256.ToLowerInvariant()) {
@@ -137,12 +141,28 @@ if ($Mode -eq 'online') {
     $staging = Join-Path $env:TEMP 'lomatunes-python-payload-extract'
     if (Test-Path $staging) { Remove-Item $staging -Recurse -Force }
     [System.IO.Compression.ZipFile]::ExtractToDirectory($zip, $staging)
-    Copy-Item (Join-Path $staging '*') $Destination -Recurse -Force
-    Remove-Item $staging -Recurse -Force
-    if (-not (Test-Path (Join-Path $Destination 'python\python312.dll'))) {
+    if (-not (Test-Path (Join-Path $staging 'python\python312.dll'))) {
       throw 'Downloaded Python components are incomplete.'
     }
-    Set-Content -Path $marker -Value $PythonSha256.ToLowerInvariant() -NoNewline
+    $pythonDir = Join-Path $Destination 'python'
+    $pythonBackup = Join-Path $env:TEMP 'lomatunes-python-previous'
+    if (Test-Path $pythonBackup) { Remove-Item $pythonBackup -Recurse -Force }
+    try {
+      if (Test-Path $pythonDir) { Move-Item $pythonDir $pythonBackup }
+      Copy-Item (Join-Path $staging '*') $Destination -Recurse -Force
+      if (-not (Test-Path (Join-Path $Destination 'python\python312.dll'))) {
+        throw 'Downloaded Python components are incomplete.'
+      }
+      Set-Content -Path $marker -Value $PythonSha256.ToLowerInvariant() -NoNewline
+    } catch {
+      if (Test-Path $pythonDir) {
+        Remove-Item $pythonDir -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      if (Test-Path $pythonBackup) { Move-Item $pythonBackup $pythonDir }
+      throw
+    }
+    if (Test-Path $pythonBackup) { Remove-Item $pythonBackup -Recurse -Force }
+    Remove-Item $staging -Recurse -Force
   }
 }
 Remove-LegacyPythonPackages

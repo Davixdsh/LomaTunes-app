@@ -351,3 +351,17 @@ test('0.2.1: stale hot update discarded by installed fingerprint gate', () => {
   const tool = read('LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs');
   assert.match(tool, /shared\/native\/loma-audio-engine/);
 });
+
+test('hot update: fingerprint covers FFmpeg/distribution build scripts', () => {
+  const tool = read('LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs');
+  // A build-ffmpeg.ps1 change produces a different ffmpeg.exe /
+  // notice that no hot update can replace; same for the scripts
+  // deciding the Python runtime and distribution layout.
+  for (const rel of [
+    'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1',
+    'LomaTunes-app-for-Windows/scripts/prepare-distribution.ps1',
+    'LomaTunes-app-for-Windows/scripts/prepare-python-runtime.ps1',
+  ]) {
+    assert.ok(tool.includes(rel), `fingerprint must cover ${rel}`);
+  }
+});
