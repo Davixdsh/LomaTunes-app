@@ -266,7 +266,41 @@ function statusError(status) {
   });
 }
 
+/**
+ * Load finished without MediaOpened and without a native error
+ * string: synthesize the diagnostic from whatever evidence the
+ * status DID carry instead of throwing a bare PLAYER_LOAD_ERROR
+ * with empty native fields (which also bypassed recovery).
+ */
+function statusLoadError(status) {
+  const existing = statusError(status);
+  if (existing) return existing;
+  const diagnostic = status?.diagnostic
+    && typeof status.diagnostic === 'object'
+    && (status.diagnostic.code || status.diagnostic.stage)
+    ? status.diagnostic
+    : {
+      code: status?.errorCode || 'PLAYER_LOAD_ERROR',
+      stage: 'PLAYER_LOAD',
+      source: 'native',
+      category: 'player',
+      httpStatus: status?.httpStatus || 0,
+      nativeLog: status?.nativeLog || '',
+      ...nativeDiagnostics(status),
+    };
+  return Object.assign(
+    new Error('O player nativo não confirmou a abertura da mídia.'),
+    {
+      code: diagnostic.code || 'PLAYER_LOAD_ERROR',
+      httpStatus: status?.httpStatus || diagnostic.httpStatus || 0,
+      nativeLog: status?.nativeLog || diagnostic.nativeLog || '',
+      diagnostic,
+      ...nativeDiagnostics(status),
+    },
+  );
+}
+
 module.exports = {
-  buildLoadRequest, normalizeStatus, statusError, extensionOf, nativeDiagnostics,
+  buildLoadRequest, normalizeStatus, statusError, statusLoadError, extensionOf, nativeDiagnostics,
   sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl, formatAlbumLine, formatArtistLine,
 };

@@ -61,15 +61,41 @@ function normalizeError(error) {
   };
 }
 
+// Identical read-only calls in flight share one native/Python
+// execution (Windows bridge parity): duplicate identical
+// searches/radio/home/artist calls used to run twice on Android.
+const DEDUPE_METHODS = new Set([
+  'search', 'searchTyped', 'searchScoped', 'youtubeRadio',
+  'youtubeHome', 'youtubeArtist', 'youtubePlaylist', 'extractInfo',
+]);
+const inFlightCalls = new Map();
+
 async function call(method, ...args) {
   if (!isNativeAvailable) return unavailable();
-  try {
-    return await YtDlpModule[method](...args);
-  } catch (error) {
-    const normalized = normalizeError(error);
-    console.error(`[InnerTubeBridge/${method}]`, normalized.code, normalized.exceptionClass);
-    return { success: false, ...normalized };
+  const dedupeKey = DEDUPE_METHODS.has(method)
+    ? `${method}:${JSON.stringify(args.map((arg, index) => (
+      index === 0 && method.startsWith('search')
+        ? String(arg || '').trim().replace(/\s+/g, ' ').toLowerCase()
+        : arg)))}`
+    : null;
+  if (dedupeKey && inFlightCalls.has(dedupeKey)) {
+    return inFlightCalls.get(dedupeKey);
   }
+  const request = (async () => {
+    try {
+      return await YtDlpModule[method](...args);
+    } catch (error) {
+      const normalized = normalizeError(error);
+      console.error(`[InnerTubeBridge/${method}]`, normalized.code, normalized.exceptionClass);
+      return { success: false, ...normalized };
+    } finally {
+      if (dedupeKey && inFlightCalls.get(dedupeKey) === request) {
+        inFlightCalls.delete(dedupeKey);
+      }
+    }
+  })();
+  if (dedupeKey) inFlightCalls.set(dedupeKey, request);
+  return request;
 }
 
 export async function getPythonStatus() {

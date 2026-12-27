@@ -172,6 +172,7 @@ export function createAudioTransitionController(
   let epoch = 0; // invalidates in-flight prepares
   let preparingKey = null;
   let lastEventSeq = 0;
+  let lastEventName = '';
   let lastReason = '';
   let failedKey = null;
   let failedAtMs = 0;
@@ -215,6 +216,9 @@ export function createAudioTransitionController(
           nextTitle: detail.nextTitle || prepared?.nextTitle || null,
           nextIndex: detail.nextIndex ?? prepared?.nextIndex ?? null,
           reason: detail.reason || lastReason || null,
+          // Explicit level hint for the diagnostics sink: an
+          // expected dedupe drop is info, never a WARN.
+          level: detail.level || null,
           prepareReason: detail.prepareReason || null,
           eventSeq: detail.eventSeq || null,
           generation: detail.generation || null,
@@ -463,9 +467,18 @@ export function createAudioTransitionController(
           { eventSeq: ev.eventSeq });
         return false;
       }
-      if (auditOnce(`drop-dup:${ev.eventSeq}:${ev.event}`)) {
+      // The status snapshot complement of the event just
+      // processed (same seq, repeated every status tick) is the
+      // EXPECTED dedupe path, not a warning: it is dropped
+      // silently. Only an older seq arriving late is evidence
+      // worth one info line. State/timing/mixing are untouched
+      // either way -- the reconciliation above already ran.
+      if (ev.eventSeq === lastEventSeq
+        && (!ev.event || ev.event === lastEventName)) return false;
+      if (auditOnce(`drop-dup:${ev.eventSeq}`)) {
         log('transition_event_dropped', {
-          reason: 'duplicate-event-seq', eventSeq: ev.eventSeq,
+          reason: 'duplicate-event-seq', level: 'info',
+          eventSeq: ev.eventSeq,
           generation: ev.generation,
           extra: { nativeEvent: ev.event, nativeState: ev.state,
             lastEventSeq },
@@ -473,7 +486,10 @@ export function createAudioTransitionController(
       }
       return false;
     }
-    if (ev.eventSeq > 0) lastEventSeq = ev.eventSeq;
+    if (ev.eventSeq > 0) {
+      lastEventSeq = ev.eventSeq;
+      lastEventName = ev.event;
+    }
     if (!prepared) {
       // Identity reconciliation independent of the pair: a
       // completed event whose pair was lost (stale clear, seek
@@ -499,9 +515,18 @@ export function createAudioTransitionController(
           source: 'reconciled-no-pair' });
         return true;
       }
-      if (ev.event && auditOnce(`drop-nopair:${ev.eventSeq}:${ev.event}`)) {
+      if (ev.event && auditOnce(`drop-nopair:${ev.eventSeq}`)) {
+        // Informational copies with no pair (mode change,
+        // analysis, preserved idle/preparing snapshots) are
+        // expected noise; a lost started/completed/fallback
+        // with no pair stays a warning.
+        const informational = name0.includes('modechanged')
+          || name0.includes('analysiscompleted')
+          || ev.state === 'idle' || ev.state === 'preparing';
         log('transition_event_dropped', {
-          reason: 'no-pair', eventSeq: ev.eventSeq,
+          reason: 'no-pair',
+          level: informational ? 'info' : null,
+          eventSeq: ev.eventSeq,
           generation: ev.generation, nextKey: ev.toTrackId || null,
           extra: { nativeEvent: ev.event, nativeState: ev.state },
         });
@@ -513,9 +538,10 @@ export function createAudioTransitionController(
     if (ev.eventSeq > 0 && prepared.seqAtCreate
       && ev.eventSeq <= prepared.seqAtCreate
       && !ev.event.toLowerCase().includes('completed')) {
-      if (auditOnce(`drop-stale:${ev.eventSeq}:${ev.event}`)) {
+      if (auditOnce(`drop-stale:${ev.eventSeq}`)) {
         log('transition_event_dropped', {
-          reason: 'stale-before-pair', eventSeq: ev.eventSeq,
+          reason: 'stale-before-pair', level: 'info',
+          eventSeq: ev.eventSeq,
           generation: ev.generation,
           extra: { nativeEvent: ev.event, seqAtCreate: prepared.seqAtCreate },
         });
@@ -763,6 +789,13 @@ export function createAudioTransitionController(
       const nativeNextId = String(
         nextTrack.videoId || nextTrack.id || '',
       );
+      // Queue metadata sometimes carries no duration; the
+      // extraction that produced this stream does. After
+      // promotion this duration times the FOLLOWING transition,
+      // so sending 0 here made every later plan
+      // DurationUnknown even though the first fade worked.
+      const nextDurationMs = parseTrackDurationMs(nextTrack)
+        || parseTrackDurationMs(stream);
       const transitionId = `tx-${++transitionCounter}`;
       prepared = {
         key,
@@ -788,7 +821,7 @@ export function createAudioTransitionController(
           force: force === true,
           crossfadeDurationMs: settings.crossfadeDurationMs ?? null,
           currentDurationMs: parseTrackDurationMs(currentTrack),
-          nextDurationMs: parseTrackDurationMs(nextTrack),
+          nextDurationMs,
           // Extraction evidence for the selected stream (the
           // extraction itself is logged by prefetchService with
           // the same track id/title): format only, never the URL.
@@ -858,7 +891,7 @@ export function createAudioTransitionController(
           track: nextTrack,
           title: nextTrack.title || '',
           artist: nextTrack.artist || '',
-          durationMs: parseTrackDurationMs(nextTrack),
+          durationMs: nextDurationMs,
           mode,
           crossfadeDurationMs: settings.crossfadeDurationMs,
           transitionId,
@@ -969,6 +1002,7 @@ export function createAudioTransitionController(
         prepared: { ...prepared },
         state,
         lastEventSeq,
+        lastEventName,
         lastReason,
         playbackPlaying,
         startedAtMs,
@@ -984,6 +1018,9 @@ export function createAudioTransitionController(
         if (Number.isFinite(adopted)) {
           transitionCounter = Math.max(transitionCounter, adopted);
         }
+      }
+      if ((snap.lastEventSeq || 0) >= lastEventSeq) {
+        lastEventName = snap.lastEventName || '';
       }
       lastEventSeq = Math.max(lastEventSeq, snap.lastEventSeq || 0);
       lastReason = snap.lastReason || '';

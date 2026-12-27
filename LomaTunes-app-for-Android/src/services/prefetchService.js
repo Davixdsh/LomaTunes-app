@@ -95,9 +95,13 @@ function clearRetryTimer() {
   retryTimer = null;
 }
 
-function scheduleRetry(payload, delay = RETRY_DELAY_MS) {
-  if (!enabled || !payload || retryAttempts >= MAX_RETRY_ATTEMPTS) return;
-  retryAttempts += 1;
+function scheduleRetry(payload, delay = RETRY_DELAY_MS, countAttempt = true) {
+  // A wait aligned to a provider-blocked backoff/breaker is not
+  // a retry attempt: counting it stranded the Next #1 probe
+  // after three waits, with no timer left to ever retry.
+  if (!enabled || !payload) return;
+  if (countAttempt && retryAttempts >= MAX_RETRY_ATTEMPTS) return;
+  if (countAttempt) retryAttempts += 1;
   retryPayload = payload;
   clearRetryTimer();
   retryTimer = setTimeout(() => {
@@ -149,7 +153,10 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
     if (resolvedSource?.uri) effectiveUri = resolvedSource.uri;
   } catch (error) {
     logEvent('PREFETCH', 'Crossfade audit: extraction_failed', { level: 'error', detail: { ...auditDetail, stage: 'identify-source', error: error.message, code: error?.code || null, latencyMs: elapsedSince(startedMono) } });
-    tripCircuitBreaker(error?.code);
+    // Only an AUDIO refusal trips the global breaker: a blocked
+    // clip (optional, last task) must not starve the audio
+    // prefetch every following Crossfade depends on.
+    if (mediaType === 'audio') tripCircuitBreaker(error?.code);
     setState(originalKey, {
       key: originalKey, type: mediaType, status: 'error',
       title: track?.title || '', error: error?.message || 'Falha ao identificar fonte',
@@ -245,7 +252,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
         return { status: 'cancelled' };
       }
       consecutiveErrors += 1;
-      tripCircuitBreaker(result?.code);
+      if (mediaType === 'audio') tripCircuitBreaker(result?.code);
       const latencyMs = elapsedSince(startedMono);
       const category = result?.category || result?.diagnostic?.category || null;
       const patch = errorPatch(existing, result?.code, category);
@@ -271,6 +278,16 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
     }
 
     consecutiveErrors = 0;
+    // The provider is answering audio again: close the breaker
+    // so the rest of the window (Next #2/#3) proceeds instead
+    // of waiting out the full 5 minutes.
+    if (mediaType === 'audio' && circuitBreakerRemainingMs() > 0) {
+      const breakerCode = getCircuitBreakerCode();
+      resetCircuitBreaker();
+      logEvent('PREFETCH', 'Circuito de pré-carga fechado por extração de áudio', {
+        detail: { code: breakerCode },
+      });
+    }
     const latencyMs = elapsedSince(startedMono);
     const format = result.format || {};
     setState(originalKey, {
@@ -288,6 +305,12 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
       playback_ext: format.playback_ext || result.playback_ext || '',
       mimeType: format.mime_type || result.mimeType || '',
       quality: result.quality || quality,
+      // Extraction duration rides along: after promotion this
+      // track is the CURRENT one, and its duration is what the
+      // next transition plan is timed against. Dropping it made
+      // every later plan DurationUnknown when the queue
+      // metadata carried no duration.
+      duration: Number(result.duration || format.duration || 0) || 0,
       width: Number(format.width || result.width || 0) || 0,
       height: Number(format.height || result.height || 0) || 0,
       fromCache: result.fromCache === true,
@@ -315,7 +338,7 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
   } catch (error) {
     if (inFlightTasks.get(originalKey)) inFlightTasks.delete(originalKey);
     consecutiveErrors += 1;
-    tripCircuitBreaker(error?.code);
+    if (mediaType === 'audio') tripCircuitBreaker(error?.code);
     const patch = errorPatch(existing, error?.code, error?.category);
     setState(originalKey, {
       status: 'error',
@@ -335,10 +358,29 @@ async function prepareTask(track, mediaType, role, displayRole, session, quality
   }
 }
 
+// The immediate next track is Crossfade-critical: its audio
+// extraction is the one prepareNext waits on. The 5-minute
+// breaker outlives a whole song, so gating Next #1 on it made
+// one provider-blocked Next #2/#3/clip break every following
+// transition. Next #1 instead retries on its own per-task
+// backoff (60s doubling) as a single probe; success closes the
+// breaker for the rest of the window, failure re-trips it.
+function nextOneAudioState(payload) {
+  const track = payload?.queue?.[payload.currentIndex + 1];
+  return track ? states.get(taskKey(track, 'audio')) || null : null;
+}
+
 function scheduleBreakerRetry(payload) {
   if (!enabled || !payload) return;
   const remaining = circuitBreakerRemainingMs();
   if (remaining <= 0) return;
+  // Wake for the Next #1 probe at its backoff expiry, not only
+  // when the full breaker closes.
+  const nextOne = nextOneAudioState(payload);
+  const probeInMs = nextOne?.status === 'error' && nextOne.retryAfterAt
+    ? Math.max(0, nextOne.retryAfterAt - Date.now()) : null;
+  const wakeMs = probeInMs !== null && probeInMs < remaining
+    ? Math.max(1000, probeInMs) : remaining;
   retryPayload = payload;
   clearRetryTimer();
   retryTimer = setTimeout(() => {
@@ -346,11 +388,15 @@ function scheduleBreakerRetry(payload) {
     const next = retryPayload;
     retryPayload = null;
     if (!enabled || !next) return;
-    logEvent('PREFETCH', 'Circuito de pré-carga fechado; retomando', {
-      detail: { code: getCircuitBreakerCode() },
+    logEvent('PREFETCH', 'Circuito de pré-carga: retomando (sonda Next #1)', {
+      detail: {
+        code: getCircuitBreakerCode(),
+        breakerRemainingMs: circuitBreakerRemainingMs(),
+        probe: wakeMs < remaining,
+      },
     });
     schedulePrefetch(next, { isRetry: true });
-  }, remaining);
+  }, wakeMs);
 }
 
 // Every heavy unit of this window goes through the gradual
@@ -397,10 +443,14 @@ async function runWindow(session, tasks, payload) {
     // An error in one song must not prevent trying the other two.
     if (totalCachedBytes() >= MAX_CACHE_BYTES) break;
 
-    if (circuitBreakerRemainingMs() > 0) {
+    if (circuitBreakerRemainingMs() > 0
+      && !(task.mediaType === 'audio' && task.offset === 1)) {
       // Breaker tripped (by this window or an earlier one): stop
-      // extracting and wake when it closes, without consuming a
-      // retry attempt for the wait itself.
+      // extracting and wake for the Next #1 probe / breaker
+      // close, without consuming a retry attempt for the wait.
+      // The Next #1 audio task itself is the probe and runs:
+      // buildWindowTasks only queued it when it was never tried
+      // or its own backoff already expired.
       scheduleBreakerRetry(payload);
       return;
     }
@@ -454,7 +504,8 @@ async function runWindow(session, tasks, payload) {
     const backoffDelay = earliestRetryAt
       ? Math.max(0, earliestRetryAt - Date.now()) : 0;
     scheduleRetry(payload, Math.min(
-      MAX_BACKOFF_MS, Math.max(RETRY_DELAY_MS * 3, backoffDelay)));
+      MAX_BACKOFF_MS, Math.max(RETRY_DELAY_MS * 3, backoffDelay)),
+    circuitBreakerRemainingMs() <= 0);
   }
 
 }
@@ -546,10 +597,22 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
   }
   if (retryTimer && retryPayload?.key === key && !options.isRetry) return;
 
-  if (!options.isRetry && circuitBreakerRemainingMs() > 0) {
-    // Global breaker open: no extraction at all until it closes.
-    scheduleBreakerRetry(payload);
-    return;
+  if (circuitBreakerRemainingMs() > 0) {
+    // Breaker open: everything waits EXCEPT a Next #1 audio
+    // probe that is due (never tried, or its own backoff
+    // expired). A ready/backing-off/unavailable Next #1 needs
+    // no probe, so the window waits for the probe wake /
+    // breaker close instead of extracting into the block.
+    const nextOne = nextOneAudioState(payload);
+    const probeDue = ahead.length > 0 && (!nextOne
+      || nextOne.status === 'cancelled'
+      || (nextOne.status === 'error'
+        && !(nextOne.retryAfterAt > Date.now()))
+      || (nextOne.status === 'ready' && isStreamExpired(nextOne)));
+    if (!probeDue) {
+      scheduleBreakerRetry(payload);
+      return;
+    }
   }
 
   if (!options.isRetry) {
@@ -586,7 +649,8 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
     }
     if (earliestRetryAt) {
       scheduleRetry(payload, Math.min(
-        MAX_BACKOFF_MS, Math.max(1000, earliestRetryAt - Date.now())));
+        MAX_BACKOFF_MS, Math.max(1000, earliestRetryAt - Date.now())),
+      circuitBreakerRemainingMs() <= 0);
     }
     return;
   }

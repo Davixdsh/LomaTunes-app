@@ -217,12 +217,16 @@ export default function usePlayerPlayback({
         logEvent('PLAYER', `Crossfade audit: ${diag.event}`, {
           // Native audit lines arrive as event=native_audit
           // with the real name in reason/audit.ev; a refused
-          // cancel or a failure result is warn, not info.
-          level: /failed|fallback|dropped|stale|refused|rejected|invalid|waiting/.test(
-            `${diag.event} ${diag.reason || ''} ${diag.audit?.ev || ''}`,
-          ) || diag.result === 'failure'
-            || diag.result === 'invalid-state'
-            ? 'warn' : 'info',
+          // cancel or a failure result is warn, not info. An
+          // explicit controller level wins, and the expected
+          // status/event dedupe drop is never a WARN.
+          level: diag.level
+            || (diag.reason === 'duplicate-event-seq' ? 'info'
+              : /failed|fallback|dropped|stale|refused|rejected|invalid|waiting/.test(
+                `${diag.event} ${diag.reason || ''} ${diag.audit?.ev || ''}`,
+              ) || diag.result === 'failure'
+                || diag.result === 'invalid-state'
+                ? 'warn' : 'info'),
           detail: {
             auditEvent: diag.event,
             transitionId: diag.transitionId || null,
@@ -464,9 +468,27 @@ export default function usePlayerPlayback({
             extraction: extraction || null },
         });
       }
+      // A pair the engine already holds for THIS current+next
+      // must not die because the prefetch state behind it
+      // transiently reads not-ready (provider-blocked retry/
+      // backoff overwrote or expired the ready entry): the
+      // deck already has its URL, and cancelling here broke a
+      // planned Crossfade for a bookkeeping state. Mode off,
+      // video and a changed next track still cancel below.
+      const heldPair = audioTransitionRef.current.getPrepared();
+      if (skipReason === 'extraction-not-ready' && heldPair
+        && ['preparing', 'planned', 'crossfading'].includes(heldPair.state)
+        && heldPair.currentKey === selection?.currentKey
+        && heldPair.nextKey === selection?.nextKey
+        && heldPair.nextIndex === selection?.nextIndex
+        && heldPair.mode === settings.audioTransitionMode
+        && heldPair.crossfadeDurationMs === settings.crossfadeDurationMs) {
+        return true;
+      }
       // Mode off, video, queue end/shrunk, or next URL not
-      // resolved (provider blocked): any stale pair dies here
-      // so it can never suppress the normal advance.
+      // resolved for a pair the engine does not hold: any
+      // stale pair dies here so it can never suppress the
+      // normal advance.
       await audioTransitionRef.current.cancel(
         settings.audioTransitionMode === 'off' ? 'mode-off' : 'next-unavailable',
       );
@@ -1051,20 +1073,24 @@ export default function usePlayerPlayback({
               superseded: true,
               // Array of the last 12 lines: diagnostics sanitize cuts a
               // string at 400 chars but keeps up to 12 array items.
-              nativeLog: String(err.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
+              nativeLog: String(err.nativeLog || err.diagnostic?.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
             },
           });
         }
         return supersededResult(chainId);
       }
-      const diagnostic = err.diagnostic || createStreamDiagnostic(err, {
-        stage: requestedMediaType === 'video' ? 'PLAYER_LOAD' : 'PLAYER_LOAD',
-        source: requestedMediaType === 'video' ? 'EXOPLAYER_OKHTTP' : 'MEDIA_SERVICE',
-        mediaType: requestedMediaType,
-        retryAttempt,
-        retryPerformed: isRetry,
-        cacheInvalidated: opts.cacheInvalidated,
-      });
+      // An empty-shell err.diagnostic must not shadow the real
+      // code/native evidence riding on err itself.
+      const diagnostic = hasDiagnosticEvidence(err.diagnostic)
+        ? err.diagnostic
+        : createStreamDiagnostic(err, {
+          stage: 'PLAYER_LOAD',
+          source: requestedMediaType === 'video' ? 'EXOPLAYER_OKHTTP' : 'MEDIA_SERVICE',
+          mediaType: requestedMediaType,
+          retryAttempt,
+          retryPerformed: isRetry,
+          cacheInvalidated: opts.cacheInvalidated,
+        });
       const attempts = [...(opts.attempts || []), diagnostic];
       if (requestedMediaType === 'video') {
         logEvent('PLAYER', diagnostic.code === 'STREAM_VIDEO_NOT_FOUND'
@@ -1083,7 +1109,7 @@ export default function usePlayerPlayback({
             // sanitized natively: no URLs/headers/cookies/tokens.
             // Array of the last 12 lines: diagnostics sanitize cuts a
             // string at 400 chars but keeps up to 12 array items.
-            nativeLog: String(err.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
+            nativeLog: String(err.nativeLog || err.diagnostic?.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
           },
         });
       }
@@ -1268,13 +1294,20 @@ export default function usePlayerPlayback({
           // Native engine evidence, never an empty shell: code,
           // stage and exit/HRESULT from the diagnostic itself.
           code: finalDiagnostic.code || err.code || 'UNKNOWN',
+          category: finalDiagnostic.category || null,
+          stage: finalDiagnostic.stage || err.stage || null,
+          source: finalDiagnostic.source || null,
+          exceptionClass: finalDiagnostic.exceptionClass || null,
+          extractionAttempts: finalDiagnostic.extractionAttempts || [],
           engine: finalDiagnostic.engine || err.diagnostic?.engine || null,
           engineStage: finalDiagnostic.engineStage || err.diagnostic?.stage || null,
           nativeCode: finalDiagnostic.nativeCode ?? err.diagnostic?.nativeCode ?? null,
           nativeHr: finalDiagnostic.nativeHr ?? err.diagnostic?.nativeHr ?? null,
           // Same last-12-lines array as the videoclip failure log, so
           // the native evidence survives the 400-char sanitize.
-          nativeLog: String(err.nativeLog || '').split(' | ').filter(Boolean).slice(-12),
+          nativeLog: String(err.nativeLog || finalDiagnostic.nativeLog
+            || err.diagnostic?.nativeLog || '')
+            .split(' | ').filter(Boolean).slice(-12),
         },
       });
       showPlaybackDiagnostic(finalDiagnostic);
@@ -1655,13 +1688,29 @@ export default function usePlayerPlayback({
         });
         return;
       }
-      const diagnostic = status.diagnostic || createStreamDiagnostic(status.error, {
-        stage: 'PLAYER_LOAD',
-        source: 'EXOPLAYER_OKHTTP',
-        mediaType: mediaTypeRef.current,
-        streamDiagnostics: getCurrentStreamDiagnostics(),
-        range: null,
-      });
+      // An empty-shell diagnostic ({}) is truthy but carries no
+      // code, so it used to bypass the recovery ladder entirely
+      // and surface as a generic PLAYER_LOAD_ERROR with empty
+      // native evidence. Rebuild it from the status fields the
+      // native layer DID send (errorCode/httpStatus/nativeLog)
+      // so a refused URL still renews/alternates as designed.
+      const diagnostic = hasDiagnosticEvidence(status.diagnostic)
+        ? status.diagnostic
+        : createStreamDiagnostic({
+          code: status.errorCode || status.diagnostic?.code
+            || 'PLAYER_LOAD_ERROR',
+          message: status.error || status.diagnostic?.message || '',
+          error: status.error || '',
+          httpStatus: status.httpStatus || 0,
+          nativeLog: status.nativeLog || '',
+          diagnostic: status.diagnostic || null,
+        }, {
+          stage: 'PLAYER_LOAD',
+          source: 'EXOPLAYER_OKHTTP',
+          mediaType: mediaTypeRef.current,
+          streamDiagnostics: getCurrentStreamDiagnostics(),
+          range: null,
+        });
       if (mediaTypeRef.current === 'audio' && isRetryablePlayerLoadError(diagnostic) && !(hasRetriedRef.current >= MAX_LOAD_ATTEMPTS - 1)) {
         hasRetriedRef.current = (Number(hasRetriedRef.current) || 0) + 1;
         const track = currentTrackRef.current;

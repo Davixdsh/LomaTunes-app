@@ -184,15 +184,15 @@ function extractionPurpose(options = {}) {
 }
 
 export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
-  if (type !== 'audio') return resolveStreamUrl(mediaUrl, type, options);
   // Alternate-client extractions are a different request: joining a
   // normal in-flight extraction would silently drop the rotation the
-  // recovery ladder asked for (and vice versa).
-  const key = `${options.quality || 'high'}:${options.alternateClient === true ? 'alt:' : ''}${extractionPurpose(options)}:${mediaUrl}`;
-  if (options.bypassCache) {
-    pendingAudioStreams.delete(key);
-    return resolveStreamUrl(mediaUrl, type, options);
-  }
+  // recovery ladder asked for (and vice versa). Purpose and quality
+  // are part of the identity for the same reason.
+  const key = `${type}:${options.quality || (type === 'audio' ? 'high' : '1080p')}:${options.alternateClient === true ? 'alt:' : ''}${extractionPurpose(options)}:${options.preferRemote === true ? 'remote:' : ''}${mediaUrl}`;
+  // A bypassCache renewal joins an identical in-flight extraction
+  // instead of orphaning it and starting a second identical one:
+  // the in-flight call is already a fresh extraction, never a
+  // cached URL, so joining IS the renewal.
   const pending = pendingAudioStreams.get(key);
   if (pending) return pending;
   const request = resolveStreamUrl(mediaUrl, type, options);
@@ -294,7 +294,15 @@ async function resolveStreamUrl(mediaUrl, type, options) {
         durationMs: elapsedSince(extractionStartedAt),
         detail: {
           operationId: options.operationId, quality,
+          code: result?.code || 'INNERTUBE_EXTRACTION_ERROR',
           category: result?.category || null,
+          stage: result?.stage || null,
+          source: result?.source || null,
+          exceptionClass: result?.exceptionClass || null,
+          httpStatus: result?.httpStatus || null,
+          purpose,
+          alternateClient: options.alternateClient === true,
+          bypassCache: refresh,
           // Explicit list, never attempts=null: which clients refused
           // is the evidence that separates antibot from a dead format.
           attempts: Array.isArray(result?.extraction_attempts)
@@ -323,7 +331,16 @@ async function resolveStreamUrl(mediaUrl, type, options) {
     // only for builds without local extraction, or an explicit
     // preferRemote/allowRemoteFallback request.
     if (localFailure && options.allowRemoteFallback !== true) {
-      refreshOp?.fail('Renovação falhou', { code: localFailure.code });
+      refreshOp?.fail('Renovação falhou', {
+        code: localFailure.code,
+        category: localFailure.category
+          || localFailure.diagnostic?.category || null,
+        stage: localFailure.diagnostic?.stage || null,
+        source: localFailure.diagnostic?.source || null,
+        exceptionClass: localFailure.diagnostic?.exceptionClass || null,
+        httpStatus: localFailure.diagnostic?.httpStatus || null,
+        attempts: localFailure.extraction_attempts || [],
+      });
       return { ...localFailure, remoteFallback: 'SKIPPED' };
     }
   }
@@ -524,9 +541,33 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
       streamResult = offlineStream;
     }
     if (!streamResult?.success && streamResult?.code !== 'CANCELLED' && !PERMANENT_AUDIO_ERRORS.has(streamResult?.code)) {
-      // SINGLE renewal: the cached URL may have expired (403).
-      console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
-      streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true, alternateClient: diagnosticOptions.alternateClient === true });
+      // SINGLE renewal, only when it is not an identical repeat:
+      // a cacheInvalidated attempt already extracted fresh, and a
+      // PYTHON_ERROR/CHAQUOPY_ERROR is a bridge failure the same
+      // call would only reproduce. Both go straight to the
+      // recovery ladder, whose next rung changes something
+      // (fresh extraction, then alternate client) instead of
+      // logging the same renewal failure twice.
+      const identicalRenewal = diagnosticOptions.cacheInvalidated === true
+        || streamResult?.code === 'PYTHON_ERROR'
+        || streamResult?.code === 'CHAQUOPY_ERROR';
+      if (identicalRenewal) {
+        logEvent('REFRESH', 'Renovação idêntica ignorada; escada de recuperação assume', {
+          level: 'warn',
+          detail: {
+            code: streamResult?.code || 'UNKNOWN',
+            category: streamResult?.category
+              || streamResult?.diagnostic?.category || null,
+            stage: streamResult?.diagnostic?.stage || null,
+            exceptionClass: streamResult?.diagnostic?.exceptionClass || null,
+            cacheInvalidated: diagnosticOptions.cacheInvalidated === true,
+            alternateClient: diagnosticOptions.alternateClient === true,
+          },
+        });
+      } else {
+        console.log(`[PLAYER] URL de áudio falhou (${streamResult?.code || 'UNKNOWN'}) — renovando uma vez`);
+        streamResult = await getStreamUrl(effectiveUri, 'audio', { quality, trackMeta: track, bypassCache: true, alternateClient: diagnosticOptions.alternateClient === true });
+      }
     }
     if (!streamResult?.success && offlineStream && streamResult?.code !== 'CANCELLED') {
       streamResult = offlineStream;
@@ -677,7 +718,7 @@ export async function playAudio(track, onStatusChange = null, requestType = 'ini
     return { success: true, sound, source: streamResult.source || 'youtube-innertube' };
   } catch (error) {
     const diagnostic = createStreamDiagnostic(error, { stage: 'PLAYER_LOAD', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio', streamDiagnostics: currentStreamDiagnostics, retryAttempt, retryPerformed: retryAttempt > 1 });
-    return { success: false, code: diagnostic.code || 'PLAYER_ERROR', error: diagnostic.message || error.message, diagnostic, nativeLog: error.nativeLog || '' };
+    return { success: false, code: diagnostic.code || 'PLAYER_ERROR', error: diagnostic.message || error.message, diagnostic, nativeLog: error.nativeLog || diagnostic.nativeLog || '' };
   }
 }
 

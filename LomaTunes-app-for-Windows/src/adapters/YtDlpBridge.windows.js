@@ -63,6 +63,27 @@ function unavailable() {
 // lanes already separate playback/catalog/lyrics; this also prevents the
 // user search and recommendation builder from duplicating the same query.
 const inFlightRequests = new Map();
+// Canonical in-flight identity: object key order (queueContext
+// built by different callers) and search-query case/whitespace
+// must not split one identical call into two Python executions.
+function stableStringify(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(stableStringify).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort()
+      .map(key => `${JSON.stringify(key)}:${stableStringify(value[key])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(value) ?? 'null';
+}
+function requestKey(action, payload) {
+  const canonical = action === 'search' && payload && typeof payload === 'object'
+    ? {...payload,
+      query: String(payload.query || '').trim().replace(/\s+/g, ' ').toLowerCase()}
+    : payload;
+  return `${action}:${stableStringify(canonical ?? {})}`;
+}
 function logTiming(result) {
   const t = result?._timing;
   if (t) console.info(`[python] lane=${t.lane} action=${t.action} queueMs=${t.queueMs} execMs=${t.execMs} totalMs=${t.totalMs} outcome=${t.outcome}`);
@@ -71,7 +92,7 @@ function logTiming(result) {
 async function request(action, payload = {}) {
   if (!isAvailable()) return unavailable();
   const payloadJson = JSON.stringify(payload ?? {});
-  const key = `${action}:${payloadJson}`;
+  const key = requestKey(action, payload ?? {});
   const existing = inFlightRequests.get(key);
   if (existing) return existing;
   const pending = (async () => {

@@ -241,7 +241,7 @@ test('0.2.1: engine diagnostic survives to the final failure log', () => {
   assert.match(errors, /engineStage: error\.diagnostic\?\.stage/);
   const media = read(A + 'src/services/mediaService.js');
   assert.match(media, /diagnostic: status\.diagnostic \|\| null/);
-  assert.match(media, /nativeLog: error\.nativeLog \|\| ''/);
+  assert.match(media, /nativeLog: error\.nativeLog \|\| diagnostic\.nativeLog \|\| ''/);
   const hook = read(A + 'src/screens/player/usePlayerPlayback.js');
   assert.match(hook, /playbackError\.nativeLog = result\.nativeLog/);
   assert.match(hook, /engineStage: finalDiagnostic\.engineStage/);

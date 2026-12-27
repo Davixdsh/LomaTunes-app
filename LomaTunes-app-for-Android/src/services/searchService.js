@@ -316,7 +316,15 @@ export async function searchTracks(query, options = {}) {
     }
   }
   const profileId = getActiveProfileId();
-  const keyFor = (scope) => `search:${SEARCH_CACHE_VERSION}:${profileId}:${scope}:${engine}:${type}:${trimmedQuery.toLowerCase()}:${safeMaxResults}`;
+  // Canonical identity: query text only (case/whitespace folded),
+  // never maxResults/timeout/refresh. Those used to split one
+  // identical search into several concurrent Python calls (user
+  // search 20 vs recommendation 12/25 vs box 10); a larger
+  // in-flight/cached page now serves every smaller caller by
+  // slicing, and a smaller page only re-searches when it was
+  // not exhaustive.
+  const canonicalQuery = trimmedQuery.replace(/\s+/g, ' ').toLowerCase();
+  const keyFor = (scope) => `search:${SEARCH_CACHE_VERSION}:${profileId}:${scope}:${engine}:${type}:${canonicalQuery}`;
   const cacheKey = keyFor(expectedScope);
   const operation = startOperation(options.refresh ? 'REFRESH' : 'SEARCH', 'Busca iniciada', {
     operationId: options.operationId,
@@ -324,29 +332,47 @@ export async function searchTracks(query, options = {}) {
   });
   const present = (result, fromCache) => {
     const tracks = result.tracks.slice(0, safeMaxResults);
-    return { ...result, count: tracks.length, tracks: tracks.map(track => ({ ...track })),
+    return { ...result, query: trimmedQuery, count: tracks.length, tracks: tracks.map(track => ({ ...track })),
       fromCache, operationId: operation.id };
   };
   const cached = cache.get(cacheKey);
-  logEvent('CACHE', useCache && cached && Date.now() - cached.timestamp < CACHE_TTL ? 'Consulta encontrada' : useCache ? 'Consulta ausente ou expirada' : 'Cache ignorado', {
-    detail: { operationId: operation.id, reason: useCache ? 'search' : options.refresh ? 'refresh' : 'explicit-bypass' },
+  const cachedFresh = cached && Date.now() - cached.timestamp < CACHE_TTL;
+  const cachedServes = cachedFresh
+    && ((cached.maxResults || 0) >= safeMaxResults
+      || (cached.data?.count || 0) < (cached.maxResults || 0));
+  logEvent('CACHE', useCache && cachedServes ? 'Consulta encontrada' : useCache ? 'Consulta ausente ou expirada' : 'Cache ignorado', {
+    detail: { operationId: operation.id, reason: useCache ? 'search' : options.refresh ? 'refresh' : 'explicit-bypass', cachedMaxResults: cached?.maxResults || null },
   });
-  if (useCache && cached && Date.now() - cached.timestamp < CACHE_TTL) {
+  if (useCache && cachedServes) {
     const result = present(cached.data, true);
     operation.success('Resultados do cache enviados à interface', { count: result.count });
     return result;
   }
-  if (cached) cache.delete(cacheKey);
-  operation.info(type === 'music' ? 'Buscando no catálogo de músicas' : 'Buscando no YouTube normal');
-  const pendingKey = `${cacheKey}:${personalized ? 'personalized' : 'plain'}:${useCache ? 'normal' : 'refresh'}:${options.timeoutMs || REQUEST_TIMEOUT_MS}`;
-  let pending = useCache ? pendingSearches.get(pendingKey) : null;
+  if (cached && !cachedFresh) cache.delete(cacheKey);
+  const pendingKey = `${cacheKey}:${personalized ? 'personalized' : 'plain'}`;
+  let pending = pendingSearches.get(pendingKey) || null;
+  if (pending && pending.maxResults < safeMaxResults) {
+    // A smaller identical search is already running: wait for it
+    // instead of firing a concurrent duplicate, then re-enter --
+    // its page serves this caller if exhaustive, otherwise the
+    // larger search starts once, sequentially.
+    operation.info('Busca idêntica menor em andamento; aguardando para ampliar', {
+      maxResults: safeMaxResults, pendingMaxResults: pending.maxResults,
+    });
+    await pending.request.catch(() => null);
+    return searchTracks(query, {...options, operationId: operation.id});
+  }
+  const joinedInFlight = Boolean(pending);
+  operation.info(joinedInFlight
+    ? 'Busca idêntica em andamento; reutilizando a mesma chamada'
+    : type === 'music' ? 'Buscando no catálogo de músicas' : 'Buscando no YouTube normal');
   if (!pending) {
     const version = (searchVersions.get(cacheKey) || 0) + 1;
     searchVersions.set(cacheKey, version);
     const request = engine === 'local'
       ? useLocalInnerTube ? searchLocal(trimmedQuery, safeMaxResults, type, personalized) : Promise.resolve({ success: false, code: 'LOCAL_UNAVAILABLE', error: 'Busca local indisponível.' })
       : searchRemote(trimmedQuery, type, operation, options.timeoutMs);
-    pending = { request, version, generation: cacheGeneration };
+    pending = { request, version, generation: cacheGeneration, maxResults: safeMaxResults };
     pendingSearches.set(pendingKey, pending);
   }
   const { version, generation } = pending;
@@ -375,8 +401,16 @@ export async function searchTracks(query, options = {}) {
     && searchVersions.get(cacheKey) === version && attempt.count > 0;
   // Bypass affects reads only: refresh must replace the cached value too.
   if (mayCache) {
-    cache.set(writeKey, { data: attempt, timestamp: Date.now() });
-    if (cache.size > 200) cache.delete(cache.keys().next().value);
+    const existing = cache.get(writeKey);
+    const existingFresh = existing
+      && Date.now() - existing.timestamp < CACHE_TTL;
+    // A smaller page never evicts a larger fresh one.
+    if (!existingFresh || safeMaxResults >= (existing.maxResults || 0)) {
+      cache.set(writeKey, {
+        data: attempt, timestamp: Date.now(), maxResults: safeMaxResults,
+      });
+      if (cache.size > 200) cache.delete(cache.keys().next().value);
+    }
   }
   const result = present(attempt, false);
   logEvent('CACHE', attempt.count === 0 ? 'Resposta vazia não armazenada' : mayCache ? 'Cache atualizado' : 'Gravação de cache antiga ignorada', { detail: { operationId: operation.id, count: attempt.count, expectedScope, actualScope, source: attempt.source } });

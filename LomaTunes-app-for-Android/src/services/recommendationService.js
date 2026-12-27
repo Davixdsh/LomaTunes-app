@@ -30,6 +30,7 @@ import { logEvent } from './diagnosticsService';
 import { searchTracks } from './searchService';
 import { youtubeRadio } from '../native/YtDlpBridge';
 import { getRecommendationSource } from './recommendationSourceService';
+import { getActiveProfileId } from './profileService';
 import {
   cleanTitleText,
   sameTrack,
@@ -236,15 +237,63 @@ export async function localRecommendationSeed(userId = null) {
   return null;
 }
 
-async function radioQueueTracks(seedTrack, {
-  maxResults, seen, blockedKeys = [], reset = false,
-  localQueueEnabled = LOCAL_QUEUE_ENABLED,
-  recommendationSource = null,
-}) {
+// Identical radio builds in flight share ONE Python next-panel
+// execution. The queue rebuild, the counterpart metadata fetch
+// (current + next three) and queue extension could all ask for
+// the same seed page concurrently; each duplicate reset the
+// Python radio buffer and logged the same radio call again.
+// Identity is seed + page size + reset + resolved source +
+// click context; callers keep their own seen/blocked filtering
+// on the shared page (see wrapper below).
+const pendingRadioQueues = new Map();
+
+async function radioQueueTracks(seedTrack, options = {}) {
+  const {
+    maxResults, seen, reset = false,
+    recommendationSource = null,
+  } = options;
   const sourceChoice = recommendationSource
     || await getRecommendationSource().catch(() => 'youtube-music');
   const seedVideoId = validVideoId(seedTrack);
   if (!seedVideoId) return {tracks: [], exhausted: true, source: 'none'};
+  const context = seedTrack?.queueContext || {};
+  const key = JSON.stringify([
+    getActiveProfileId(), seedVideoId, maxResults, reset === true, sourceChoice,
+    context.originKind || 'unknown',
+    context.musicVideoType || seedTrack?.musicVideoType
+      || seedTrack?.videoType || '',
+    context.playlistId || '', context.params || '',
+    Number.isInteger(context.index) ? context.index : -1,
+    context.counterpartVideoId || '',
+  ]);
+  const pending = pendingRadioQueues.get(key);
+  if (pending) {
+    logEvent('PREFETCH', 'Rádio idêntico em andamento; reutilizando a mesma chamada', {
+      detail: { seedIdHash: queueIdsHash([seedTrack]), maxResults, reset: reset === true, sourceChoice },
+    });
+    const shared = await pending;
+    return {
+      ...shared,
+      // This caller's seen/blocked registry still decides what
+      // it keeps, and is marked exactly as a fresh build would.
+      tracks: dedupeAndSlice(shared.tracks || [], seen, maxResults),
+    };
+  }
+  const request = radioQueueTracksOnce(seedTrack, options, sourceChoice, seedVideoId);
+  pendingRadioQueues.set(key, request);
+  try {
+    return await request;
+  } finally {
+    if (pendingRadioQueues.get(key) === request) {
+      pendingRadioQueues.delete(key);
+    }
+  }
+}
+
+async function radioQueueTracksOnce(seedTrack, {
+  maxResults, seen, blockedKeys = [], reset = false,
+  localQueueEnabled = LOCAL_QUEUE_ENABLED,
+}, sourceChoice, seedVideoId) {
   try {
     // Ask Python only for the page this call will keep. The old code
     // always requested 50 and sliced to the caller's page (10), so

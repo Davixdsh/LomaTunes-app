@@ -14,7 +14,7 @@ import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} fro
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import appIdentity from '../appIdentity.json';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
-import {buildLoadRequest, normalizeStatus, statusError, loadingStatus, nativeDiagnostics} from './playerLogic.cjs';
+import {buildLoadRequest, normalizeStatus, statusError, statusLoadError, loadingStatus, nativeDiagnostics} from './playerLogic.cjs';
 import {createSession, beginLoad, invalidateSession, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
 
 export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch'};
@@ -234,10 +234,7 @@ class PlaybackHandle {
     if (error && !status.isLoaded) { stopPolling(); throw error; }
     if (!status.isLoaded) {
       stopPolling();
-      throw Object.assign(
-        new Error('O player nativo não confirmou a abertura da mídia.'),
-        {code: 'PLAYER_LOAD_ERROR'},
-      );
+      throw statusLoadError(status);
     }
     return status;
   }

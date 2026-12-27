@@ -89,7 +89,8 @@ export function safeErrorText(value, maxLength = 2000) {
 }
 
 export function getHttpStatus(error) {
-  const direct = Number(error?.httpStatus ?? error?.status ?? error?.response?.status);
+  const direct = Number(error?.httpStatus ?? error?.status
+    ?? error?.response?.status ?? error?.diagnostic?.httpStatus);
   if (HTTP_STATUS_CODES.has(direct)) return direct;
   const text = safeErrorText(error?.exceptionMessage || error?.message || error?.error || error);
   const match = text.match(/\b(400|401|403|404|408|410|416|429|500|502|503)\b/);
@@ -124,6 +125,12 @@ const RETRYABLE_PLAYER_CODES = new Set([
   'STREAM_CONNECTION_ERROR', 'STREAM_DNS_ERROR', 'STREAM_SSL_ERROR',
   'INNERTUBE_PROVIDER_BLOCKED', 'INNERTUBE_TIMEOUT', 'INNERTUBE_AUTH_REQUIRED',
   'INNERTUBE_EXTRACTION_ERROR', 'STREAM_HTTP_400',
+  // A bridge/Python failure during URL renewal is not permanent:
+  // the ladder's next rung is a fresh extraction and its last is
+  // the alternate client, either of which can succeed where the
+  // failed call did not. Without these codes the renewal's
+  // PYTHON_ERROR ended the track on the spot, with no recovery.
+  'PYTHON_ERROR', 'CHAQUOPY_ERROR',
 ]);
 
 /**
@@ -215,6 +222,15 @@ function inferCode(input, context, stage, source, httpStatus) {
   // dropping them turned every engine failure into a generic
   // PLAYER_LOAD_ERROR with an empty nativeLog (Davi 0.2.0Testing).
   if (supplied && supplied.startsWith('AUDIO_ENGINE_')) return supplied;
+  // Same for the bridge/Python and player codes: a PYTHON_ERROR
+  // whose message mentions an HTTP status (or a PLAYER_LOAD_ERROR
+  // carrying one) must keep its own code -- rewriting it to
+  // STREAM_HTTP_* lost both the recovery classification above and
+  // the evidence of which layer actually failed.
+  if (supplied && (supplied.startsWith('PYTHON') || supplied.startsWith('CHAQUOPY')
+      || supplied.startsWith('PLAYER_') || supplied === 'NATIVE_MODULE_ERROR')) {
+    return supplied;
+  }
   if (httpStatus) {
     if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
     return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;
@@ -393,6 +409,16 @@ export function createStreamDiagnostic(input = {}, context = {}) {
     engineStage: error.diagnostic?.stage || error.engineStage,
     nativeCode: error.diagnostic?.nativeCode ?? error.nativeCode,
     nativeHr: error.diagnostic?.nativeHr ?? error.nativeHr,
+    nativeError: error.diagnostic?.nativeError ?? error.nativeError,
+    adaptiveStatus: error.diagnostic?.adaptiveStatus
+      ?? error.adaptiveStatus,
+    // The native log tail is often the ONLY evidence behind a
+    // PLAYER_LOAD_ERROR; dropping it here left the final failure
+    // log with nativeLog=[] and every engine field null. It is
+    // sanitized natively (no URLs/headers/tokens) and re-redacted
+    // here, bounded, before it can reach a log or the error box.
+    nativeLog: safeErrorText(
+      error.nativeLog || error.diagnostic?.nativeLog || '', 4000),
   };
 
   Object.entries(optional).forEach(([key, value]) => {
@@ -418,6 +444,7 @@ export function hasDiagnosticEvidence(diagnostic) {
     || diagnostic.originalError || diagnostic.exceptionMessage
     || diagnostic.httpStatus || diagnostic.engineStage
     || diagnostic.nativeCode != null || diagnostic.nativeHr != null
+    || diagnostic.nativeLog || diagnostic.extractionAttempts?.length
     || diagnostic.attempts?.length,
   );
 }

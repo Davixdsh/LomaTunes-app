@@ -171,6 +171,7 @@ export function getPrefetchedStream(track, mediaType = 'audio') {
     playback_ext: state.playback_ext || '',
     mimeType: state.mimeType || '',
     quality: state.quality || null,
+    duration: Number(state.duration || 0) || 0,
     width: Number(state.width || 0) || 0,
     height: Number(state.height || 0) || 0,
     resolvedKind: state.resolvedSource?.kind || null,
