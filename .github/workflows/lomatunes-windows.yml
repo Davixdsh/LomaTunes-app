@@ -502,7 +502,7 @@ jobs:
           }
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
           $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
-          if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; throw "Setup failed: $($proc.ExitCode)" }
+          if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; $dlog = Join-Path $env:TEMP 'lomatunes-installer-diag.log'; if (Test-Path $dlog) { Get-Content $dlog }; throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\$appName"
           foreach ($must in @($exeName,'Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','python-app\ytdlp\windows_video.py','ffmpeg\ffmpeg.exe','ffmpeg\ffmpeg.exe.sha256','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt','THIRD-PARTY-NOTICES.txt')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }

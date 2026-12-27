@@ -338,6 +338,9 @@ Function ${un}KillOrphanFFmpeg
     nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$target = Join-Path $$env:LOMATUNES_INSTDIR $\'ffmpeg\ffmpeg.exe$\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target }) { exit 1 }"'
     Pop $R4
     Pop $R5
+    FileOpen $R8 "$TEMP\lomatunes-installer-diag.log" a
+    FileWrite $R8 "orphan-ffmpeg exit=$R4 out=$R5$\r$\n"
+    FileClose $R8
     StrCmp $R4 "0" orphanFFmpegGone
     IntOp $R6 $R6 + 1
     IntCmp $R6 20 orphanFFmpegKillFailed orphanFFmpegKillLoop orphanFFmpegKillLoop
@@ -376,6 +379,9 @@ Function VerifyFFmpegPayload
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:LOMATUNES_FFMPEG_VERIFY; $$hash = (Get-FileHash -LiteralPath (Join-Path $$dir $\'ffmpeg.exe$\') -Algorithm SHA256).Hash.ToLowerInvariant(); $$recorded = (Get-Content -LiteralPath (Join-Path $$dir $\'ffmpeg.exe.sha256$\') -Raw).Trim().ToLowerInvariant(); if ($$hash -ne $$recorded) { exit 1 }; $$version = & (Join-Path $$dir $\'ffmpeg.exe$\') -version 2>&1 | Out-String; if (-not $$version.Contains($\'ffmpeg version ${FFMPEG_VERSION}$\')) { exit 1 }; if ($$version -match $\'--enable-gpl|--enable-nonfree$\') { exit 1 }; $$notice = Get-Content -LiteralPath (Join-Path $$dir $\'FFMPEG-NOTICE.txt$\') -Raw; if (-not $$notice.Contains($\'FFmpeg ${FFMPEG_VERSION}$\') -or -not $$notice.Contains($\'LomaAudioEngine$\')) { exit 1 }; $$license = Get-Content -LiteralPath (Join-Path $$dir $\'LICENSE.txt$\') -Raw; if ($$license -notmatch $\'GNU LESSER GENERAL PUBLIC LICENSE$\') { exit 1 }"'
   Pop $R4
   Pop $R5
+  FileOpen $R8 "$TEMP\lomatunes-installer-diag.log" a
+  FileWrite $R8 "ffmpeg-verify exit=$R4 dir=$R6 out=$R5$\r$\n"
+  FileClose $R8
   RMDir /r "$R6"
   StrCmp $R4 "0" ffmpegPayloadOk
   ffmpegPayloadBad:
