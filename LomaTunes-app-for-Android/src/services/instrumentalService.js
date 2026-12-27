@@ -81,9 +81,12 @@ export function instrumentalKey(track) {
 }
 
 function normalizeText(value) {
+  // Keep Unicode letters/numbers, not only a-z0-9: a Korean,
+  // Chinese, Japanese or Russian title normalized to '' and
+  // could never match its own instrumental version.
   return String(value || '')
     .normalize('NFD').replace(/[̀-ͯ]/g, '')
-    .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    .toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 export function durationSecondsOf(track) {
@@ -171,30 +174,27 @@ export function getPreparedInstrumental(track) {
   return preparedUsable(entry) ? entry.prepared : null;
 }
 
-/**
- * Search + extract the instrumental version of a track.
- * Resolves { track, stream } or null (none found / failed);
- * never rejects, so background preparation cannot break
- * playback. Joins an identical in-flight preparation.
- */
-export function prepareInstrumental(track, options = {}) {
-  const key = instrumentalKey(track);
-  if (!key || !track?.title) return Promise.resolve(null);
-  const cached = cache.get(key);
-  if (preparedUsable(cached)) return Promise.resolve(cached.prepared);
-  if (cached?.status === 'none' && options.force !== true
-    && Date.now() - cached.at < NONE_TTL_MS) {
-    return Promise.resolve(null);
-  }
-  // Found version whose stream preparation just failed: the
-  // window must not re-extract on every effect; the click
-  // (force) still can.
-  if (cached?.status === 'ready' && !cached.prepared?.stream?.url
-    && options.force !== true && Date.now() - cached.at < 60 * 1000) {
-    return Promise.resolve(cached.prepared);
-  }
-  if (pending.has(key)) return pending.get(key);
-  const request = (async () => {
+// Every cache write goes through here so the cap holds on
+// ALL branches (none / found-but-unextracted / ready /
+// stale-aborted with a candidate), not only the ones that
+// remembered the eviction loop. Delete-then-set also makes
+// the entry most-recent, so eviction never drops the entry
+// just written for an older slot it already occupied.
+function setCacheEntry(key, entry) {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > 50) cache.delete(cache.keys().next().value);
+}
+
+// One search+extraction run. Resolves an outcome object so a
+// stale-aborted background run is distinguishable from a
+// genuine "none found": the two used to both resolve null,
+// and a click/advance that had JOINED the background run
+// inherited its abort (its isStale sees the load's isLoading)
+// as a spurious "instrumental não encontrado".
+function startPrepareInstrumental(track, key, cached, options) {
+  const entry = { promise: null };
+  entry.promise = (async () => {
     try {
       const artist = cleanArtistName(track.artist);
       const queries = [
@@ -207,7 +207,9 @@ export function prepareInstrumental(track, options = {}) {
         ? cached.prepared?.track || null : null;
       let searchAnswered = Boolean(candidate);
       for (const query of candidate ? [] : queries) {
-        if (options.isStale?.()) return null;
+        if (options.isStale?.()) {
+          return { prepared: null, staleAborted: true };
+        }
         // Regular YouTube, always anonymous: forceLocal keeps
         // it on the local InnerTube video search, which never
         // carries the account session.
@@ -223,15 +225,23 @@ export function prepareInstrumental(track, options = {}) {
         // only a search that actually answered earns the
         // negative cache.
         if (searchAnswered) {
-          cache.set(key, { status: 'none', prepared: null, at: Date.now() });
-          while (cache.size > 50) cache.delete(cache.keys().next().value);
+          setCacheEntry(key, { status: 'none', prepared: null, at: Date.now() });
         }
         logEvent('PLAYER', 'Instrumental não encontrado', {
           level: 'warn', detail: { title: track.title || '' },
         });
-        return null;
+        return { prepared: null, staleAborted: false };
       }
-      if (options.isStale?.()) return null;
+      if (options.isStale?.()) {
+        // Keep the found version: the fresh retry (or the
+        // click) re-extracts it instead of re-searching.
+        setCacheEntry(key, {
+          status: 'ready',
+          prepared: { track: candidate, stream: null },
+          at: Date.now(),
+        });
+        return { prepared: null, staleAborted: true };
+      }
       const stream = await getStreamUrl(candidate.uri, 'audio', {
         purpose: 'prefetch',
         trackMeta: candidate,
@@ -240,33 +250,86 @@ export function prepareInstrumental(track, options = {}) {
         // Keep the found version: the click can still extract
         // it as an explicit playback request.
         const prepared = { track: candidate, stream: null };
-        cache.set(key, { status: 'ready', prepared, at: Date.now() });
+        setCacheEntry(key, { status: 'ready', prepared, at: Date.now() });
         logEvent('PLAYER', 'Instrumental achado; extração preparada falhou', {
           level: 'warn',
           detail: { title: track.title || '', code: stream?.code || null },
         });
-        return prepared;
+        return { prepared, staleAborted: false };
       }
       const prepared = {
         track: candidate,
         stream: { ...stream, mediaUrl: candidate.uri },
       };
-      cache.set(key, { status: 'ready', prepared, at: Date.now() });
-      while (cache.size > 50) cache.delete(cache.keys().next().value);
+      setCacheEntry(key, { status: 'ready', prepared, at: Date.now() });
       logEvent('PLAYER', 'Instrumental preparado', {
         detail: { title: track.title || '' },
       });
-      return prepared;
+      return { prepared, staleAborted: false };
     } catch (error) {
       logEvent('PLAYER', 'Preparação do instrumental falhou', {
         level: 'warn',
         detail: { title: track.title || '', code: error?.code || null },
       });
-      return null;
+      return { prepared: null, staleAborted: false };
     } finally {
-      pending.delete(key);
+      // Identity-guarded: a fresh retry may already have
+      // replaced this entry in pending; deleting by key alone
+      // would drop the live run and let a third caller start
+      // a duplicate search beside it.
+      if (pending.get(key) === entry) pending.delete(key);
     }
   })();
-  pending.set(key, request);
-  return request;
+  pending.set(key, entry);
+  return entry;
+}
+
+/**
+ * Search + extract the instrumental version of a track.
+ * Resolves { track, stream } or null (none found / failed);
+ * never rejects, so background preparation cannot break
+ * playback. Joins an identical in-flight preparation --
+ * except that a foreground caller (the menu click, forced;
+ * or a load/advance, which carries no stale guard) never
+ * inherits a background run's stale abort: it drops that
+ * entry and retries fresh, without the stale guard, so the
+ * load that made the background run stale gets a real
+ * search instead of a spurious not-found.
+ */
+export async function prepareInstrumental(track, options = {}) {
+  const key = instrumentalKey(track);
+  if (!key || !track?.title) return null;
+  let effectiveOptions = options;
+  for (;;) {
+    const cached = cache.get(key);
+    if (preparedUsable(cached)) return cached.prepared;
+    if (cached?.status === 'none' && effectiveOptions.force !== true
+      && Date.now() - cached.at < NONE_TTL_MS) {
+      return null;
+    }
+    // Found version whose stream preparation just failed: the
+    // window must not re-extract on every effect; the click
+    // (force) still can.
+    if (cached?.status === 'ready' && !cached.prepared?.stream?.url
+      && effectiveOptions.force !== true && Date.now() - cached.at < 60 * 1000) {
+      return cached.prepared;
+    }
+    const inFlight = pending.get(key);
+    if (!inFlight) {
+      const entry = startPrepareInstrumental(
+        track, key, cached, effectiveOptions);
+      const outcome = await entry.promise;
+      return outcome.prepared;
+    }
+    const outcome = await inFlight.promise;
+    const foreground = effectiveOptions.force === true
+      || typeof effectiveOptions.isStale !== 'function';
+    if (!outcome.staleAborted || !foreground) return outcome.prepared;
+    // Drop only the stale entry we joined (a fellow foreground
+    // caller may already have replaced it with the fresh run,
+    // which the next loop iteration then joins), and retry
+    // fresh: forced, and with no stale guard to abort again.
+    if (pending.get(key) === inFlight) pending.delete(key);
+    effectiveOptions = { ...effectiveOptions, force: true, isStale: undefined };
+  }
 }

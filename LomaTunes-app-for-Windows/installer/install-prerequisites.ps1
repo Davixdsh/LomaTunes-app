@@ -141,10 +141,18 @@ if ($Mode -eq 'online') {
   # (which copies from python\ and throws if it cannot), so
   # requiring them here forced a payload re-download -- and
   # failed the whole install offline -- for damage that
-  # needed no network at all.
+  # needed no network at all. The four python\ SOURCES are
+  # part of "current", though: a source deleted from python\
+  # while its root copy survived read as current, and the
+  # day the root copy also went, local repair had nothing to
+  # copy from and the install threw instead of re-downloading
+  # the payload while it still could.
   $current = (Test-Path $marker) -and
     ((Get-Content $marker -Raw).Trim().ToLowerInvariant() -eq $PythonSha256.ToLowerInvariant()) -and
     (Test-Path (Join-Path $Destination 'python\python312.dll')) -and
+    (Test-Path (Join-Path $Destination 'python\vcruntime140.dll')) -and
+    (Test-Path (Join-Path $Destination 'python\vcruntime140_1.dll')) -and
+    (Test-Path (Join-Path $Destination 'python\msvcp140.dll')) -and
     (Test-Path (Join-Path $Destination 'python\Lib\encodings\__init__.py')) -and
     (Test-Path (Join-Path $Destination 'python\Lib\site-packages'))
   if (-not $current) {

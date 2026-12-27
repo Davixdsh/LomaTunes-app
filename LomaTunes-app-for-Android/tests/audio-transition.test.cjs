@@ -1076,7 +1076,7 @@ async function plannedController(calls = [], overrides) {
     assert.match(playback, /status\.isLoaded && status\.isPlaying && errorDiagnostic/);
     assert.match(playback, /errorDiagnostic\.mediaType === mediaTypeRef\.current/);
     const media = read('src/services/mediaService.js');
-    assert.match(media, /isPlaying: true, didJustFinish: false, error: null, errorCode: null, diagnostic: null/);
+    assert.match(media, /isPlaying: diagnosticOptions\.shouldPlay !== false, didJustFinish: false, error: null, errorCode: null, diagnostic: null/);
   });
 
   await test('completed with lost pair reconciles identity once', () => {

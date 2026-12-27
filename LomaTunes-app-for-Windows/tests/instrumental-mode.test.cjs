@@ -56,6 +56,76 @@ test('picker rejects remix/live/loop and the original itself', () => {
   ]), null);
 });
 
+test('picker keeps non-Latin titles (Unicode letters/numbers)', () => {
+  const { pickInstrumentalCandidate } = loadPicker();
+  assert.match(service, /replace\(\/\[\^\\p\{L\}\\p\{N\}\]\+\/gu, ' '\)/);
+  // Chinese title: normalized to '' by the old [^a-z0-9]
+  // rule, so its own instrumental could never title-match.
+  const chinese = {
+    ...original, title: '晴天', artist: '周杰伦',
+  };
+  assert.equal(pickInstrumentalCandidate(chinese, [
+    candidate('HHHHHHHHHHH', '稻香 instrumental'),
+    candidate('IIIIIIIIIII', '晴天 instrumental'),
+  ]).videoId, 'IIIIIIIIIII');
+  // Korean and Russian titles match the same way, and a
+  // different non-Latin song is still rejected.
+  const korean = { ...original, title: '봄날', artist: '방탄소년단' };
+  assert.equal(pickInstrumentalCandidate(korean, [
+    candidate('JJJJJJJJJJJ', '봄날 instrumental'),
+  ]).videoId, 'JJJJJJJJJJJ');
+  const russian = { ...original, title: 'Кукушка', artist: 'Виктор Цой' };
+  assert.equal(pickInstrumentalCandidate(russian, [
+    candidate('KKKKKKKKKKK', 'Группа крови instrumental'),
+  ]), null);
+  assert.equal(pickInstrumentalCandidate(russian, [
+    candidate('LLLLLLLLLLL', 'Кукушка instrumental'),
+  ]).videoId, 'LLLLLLLLLLL');
+});
+
+test('foreground caller retries fresh after a stale background abort', () => {
+  // Background preparation aborts stale once a load starts
+  // (isStale sees isLoading); a click/advance that joined it
+  // must not inherit that as "não encontrado".
+  assert.match(service, /staleAborted: true/);
+  assert.match(service, /const foreground = effectiveOptions\.force === true\s*\n\s*\|\| typeof effectiveOptions\.isStale !== 'function';/);
+  assert.match(service, /if \(!outcome\.staleAborted \|\| !foreground\) return outcome\.prepared;/);
+  // The stale entry is dropped identity-guarded (never the
+  // fresh run a fellow foreground caller already started),
+  // and the retry is forced with no stale guard.
+  assert.match(service, /if \(pending\.get\(key\) === inFlight\) pending\.delete\(key\);/);
+  assert.match(service, /effectiveOptions = \{ \.\.\.effectiveOptions, force: true, isStale: undefined \};/);
+  assert.match(service, /if \(pending\.get\(key\) === entry\) pending\.delete\(key\);/);
+});
+
+test('instrumental cache cap holds on every write branch', () => {
+  // One capped writer; no branch writes the cache directly
+  // (the found-but-unextracted branch used to skip eviction).
+  assert.match(service, /function setCacheEntry\(key, entry\) \{\s*\n\s*cache\.delete\(key\);\s*\n\s*cache\.set\(key, entry\);\s*\n\s*while \(cache\.size > 50\) cache\.delete\(cache\.keys\(\)\.next\(\)\.value\);/);
+  assert.equal((service.match(/cache\.set\(/g) || []).length, 1,
+    'only setCacheEntry writes the cache');
+  assert.ok((service.match(/setCacheEntry\(key,/g) || []).length >= 4,
+    'none / unextracted / ready / stale-candidate all capped');
+});
+
+test('failure recovery only when instrumental attempted, own position', () => {
+  assert.match(playback, /let instrumentalAttempted = false;/);
+  assert.match(playback, /instrumentalAttempted = true;/);
+  assert.match(playback, /let audioLoadSounded = false;/);
+  assert.match(playback, /audioLoadSounded = true;/);
+  // Not-found already played the original: no second ladder.
+  assert.match(playback, /if \(requestedMediaType === 'audio' && instrumentalAttempted/);
+  assert.doesNotMatch(playback,
+    /requestedMediaType === 'audio' && isInstrumentalMode\(\)\s*\n\s*&& opts\.instrumentalBypass/);
+  // Advance recovers at 0 (opts start), never the previous
+  // track's positionRef; only a load that sounded uses its
+  // own current position.
+  assert.match(playback, /const recoveryPositionMs = audioLoadSounded/);
+  assert.match(playback, /: opts\.startPositionMs \?\? 0;/);
+  assert.doesNotMatch(playback,
+    /startPositionMs: opts\.startPositionMs \?\? positionRef\.current/);
+});
+
 test('search is anonymous regular YouTube, extraction prefetch-purpose', () => {
   assert.match(service, /type: 'video', forceLocal: true/);
   assert.match(service, /purpose: 'prefetch'/);
@@ -100,4 +170,8 @@ test('all three three-dot menus rounded, background scroll locked', () => {
   assert.match(profile, /menuPanel: \{[^}]*borderRadius: 12/);
   assert.match(audioView, /scrollEnabled=\{!menuOpen\}/);
   assert.match(audioViewWin, /scrollEnabled=\{!menuOpen\}/);
+  // The music-preferences modal locks the page scroll too,
+  // like every other menu/modal Player passes down.
+  assert.match(player,
+    /menuOpen=\{playerSettingsMenuVisible \|\| playerLyricsPickerOpen \|\| showAddToPlaylist \|\| showMusicPreferences\}/);
 });

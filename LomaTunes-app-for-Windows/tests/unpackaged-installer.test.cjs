@@ -458,8 +458,16 @@ test('re-review: root DLL verification and FFmpeg temp cleanup on error', () => 
     assert.ok(!current.includes(`Join-Path $Destination '${dll}'`),
       `$current must not require root ${dll} (local repair)`);
   }
-  assert.ok(current.includes("Join-Path $Destination 'python\\python312.dll'"),
-    '$current still requires the python\\ tree DLL');
+  // But all four python\ SOURCES are part of "current": a
+  // source deleted from python\ while its root copy survived
+  // read as current, and once the root copy also went, local
+  // repair had nothing to copy from and threw instead of
+  // re-downloading the payload.
+  for (const dll of ['python312.dll', 'vcruntime140.dll',
+      'vcruntime140_1.dll', 'msvcp140.dll']) {
+    assert.ok(current.includes(`Join-Path $Destination 'python\\${dll}'`),
+      `$current must require python\\${dll} source`);
+  }
   // VerifyFFmpegPayload removes its temp extraction on every
   // error path before aborting, and never RMDirs an unset $R6.
   const nsi = read('installer/LomaTunes.nsi');

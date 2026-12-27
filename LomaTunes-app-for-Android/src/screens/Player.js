@@ -1620,7 +1620,7 @@ export default function PlayerScreen({ route, navigation }) {
       playbackErrorPanel={playbackErrorPanel}
       preferencesModal={preferencesModal}
       playerSettingsMenu={playerSettingsMenu}
-      menuOpen={playerSettingsMenuVisible || playerLyricsPickerOpen || showAddToPlaylist}
+      menuOpen={playerSettingsMenuVisible || playerLyricsPickerOpen || showAddToPlaylist || showMusicPreferences}
       showAddToPlaylist={showAddToPlaylist}
       closeAddToPlaylist={closeAddToPlaylist}
       autoLyrics={autoLyrics}

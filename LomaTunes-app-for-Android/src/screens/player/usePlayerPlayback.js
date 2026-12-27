@@ -927,6 +927,15 @@ export default function usePlayerPlayback({
     // untouched, so a failed flip preserves it instead of reloading
     // the same track over itself.
     let videoSourceApplied = false;
+    // Instrumental recovery bookkeeping: recovery to the
+    // original is only owed when THIS load actually attempted
+    // the instrumental source (not-found already played the
+    // original -- recovering then ran a second ladder over
+    // it), and its position is this load's start unless this
+    // load itself sounded (positionRef still holds the
+    // PREVIOUS track's position on an advance).
+    let instrumentalAttempted = false;
+    let audioLoadSounded = false;
 
     try {
       setIsLoading(true);
@@ -1169,6 +1178,7 @@ export default function usePlayerPlayback({
             || await prepareInstrumental(track, { force: opts.instrumentalSwitch === true });
           if (generation !== loadGenerationRef.current) return supersededResult(chainId);
           if (prepared?.track?.uri) {
+            instrumentalAttempted = true;
             audioTrack = {
               ...track,
               id: prepared.track.videoId || prepared.track.id,
@@ -1226,6 +1236,10 @@ export default function usePlayerPlayback({
           playbackError.nativeLog = result.nativeLog || '';
           throw playbackError;
         }
+        // This load's source is loaded/sounding: from here a
+        // failure's recovery position is THIS track's, not the
+        // start position (and never the previous track's).
+        audioLoadSounded = true;
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         setVideoSource(null);
 
@@ -1467,13 +1481,26 @@ export default function usePlayerPlayback({
       }
 
       // Instrumental source failed every attempt: the original
-      // version returns at the same position instead of the
-      // music ending on a fan upload's refusal.
-      if (requestedMediaType === 'audio' && isInstrumentalMode()
+      // version returns instead of the music ending on a fan
+      // upload's refusal. Only when this load actually
+      // attempted the instrumental source: not-found already
+      // played the original through its own ladder above, and
+      // recovering here ran that ladder a second time. The
+      // position is this load's start (the click position on a
+      // switch, 0 on an advance) -- positionRef still holds
+      // the PREVIOUS track's position on an advance, which
+      // used to drop the original mid-song. Only a load that
+      // itself sounded recovers at its own current position.
+      if (requestedMediaType === 'audio' && instrumentalAttempted
           && opts.instrumentalBypass !== true && isCurrentChain()) {
+        const recoveryPositionMs = audioLoadSounded
+          ? (getPlaybackStatus().isLoaded
+            ? getPlaybackStatus().position || 0
+            : positionRef.current ?? opts.startPositionMs ?? 0)
+          : opts.startPositionMs ?? 0;
         const recovered = await loadAndPlay(track, 'audio', {
           retry: true, instrumentalBypass: true, _chainId: chainId,
-          startPositionMs: opts.startPositionMs ?? positionRef.current ?? 0,
+          startPositionMs: recoveryPositionMs,
           shouldPlay: desiredPlayingRef.current,
         });
         if (!isCurrentChain()) return supersededResult(chainId);
