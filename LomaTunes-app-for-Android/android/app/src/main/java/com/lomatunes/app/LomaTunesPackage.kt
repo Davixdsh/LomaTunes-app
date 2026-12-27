@@ -17,6 +17,7 @@ class LomaTunesPackage : ReactPackage {
             add(YtDlpModule(reactContext))
             add(LomaTunesBoxModule(reactContext))
             add(LomaAudioEngineModule(reactContext))
+            add(LomaFloatingMiniPlayerModule(reactContext))
             if (LomaKiosk.enabled) add(LomaKioskWifiModule(reactContext))
         }
     }

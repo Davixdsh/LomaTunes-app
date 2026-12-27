@@ -1,10 +1,16 @@
 /**
- * Bridge to the native Windows floating miniplayer (always-on-top Win32
- * window, LomaTunesMiniPlayer TurboModule). Windows-only by design: on
- * Android the module does not exist, availability is false and the Player
- * never renders the button, so Android behavior is untouched.
+ * Bridge to the native floating miniplayer: always-on-top Win32 window
+ * on Windows (LomaTunesMiniPlayer TurboModule) and a draggable
+ * draw-over-other-apps overlay on Android (LomaFloatingMiniPlayer,
+ * Davi 2026-12-26), so it keeps floating after leaving the app while
+ * the foreground service keeps playback alive. Same show/update/
+ * updatePosition/hide contract and action JSON on both platforms.
+ * Android needs the special overlay access: the first show() opens
+ * the system settings screen and resolves not-visible until granted.
  */
-import { DeviceEventEmitter, Platform, TurboModuleRegistry } from 'react-native';
+import {
+  DeviceEventEmitter, NativeModules, Platform, TurboModuleRegistry,
+} from 'react-native';
 import { parseMiniPlayerAction } from '../utils/miniPlayerState';
 
 let cachedModule;
@@ -62,11 +68,14 @@ export async function requestPlaybackAction(action, positionMs) {
 }
 
 function nativeModule() {
-  if (Platform.OS !== 'windows') return null;
   if (!moduleResolved) {
     moduleResolved = true;
     try {
-      cachedModule = TurboModuleRegistry.get('LomaTunesMiniPlayer');
+      cachedModule = Platform.OS === 'windows'
+        ? TurboModuleRegistry.get('LomaTunesMiniPlayer')
+        : Platform.OS === 'android'
+          ? NativeModules.LomaFloatingMiniPlayer
+          : null;
     } catch (_) {
       cachedModule = null;
     }
@@ -92,10 +101,25 @@ function ensureAndroidNotificationBridge() {
   });
 }
 
+let androidOverlayBridgeSubscribed = false;
+function ensureAndroidOverlayBridge() {
+  if (Platform.OS !== 'android' || androidOverlayBridgeSubscribed) return;
+  androidOverlayBridgeSubscribed = true;
+  DeviceEventEmitter.addListener('lomaFloatingMiniPlayerAction', (raw) => {
+    dispatchAction(parseMiniPlayerAction(raw));
+  });
+  // Overlay shown after returning from the permission settings:
+  // sync visibility so state/position ticks start flowing.
+  DeviceEventEmitter.addListener('lomaFloatingMiniPlayerVisibility', (value) => {
+    setMiniVisible(value === 'visible');
+  });
+}
+
 function ensureActionBridge() {
   ensureAndroidNotificationBridge();
+  ensureAndroidOverlayBridge();
   const mod = nativeModule();
-  if (!mod || bridgeSubscribed) return;
+  if (!mod || bridgeSubscribed || Platform.OS !== 'windows') return;
   const handler = (raw) => dispatchAction(parseMiniPlayerAction(raw));
   // Codegen EventEmitters are exposed directly on the TurboModule (same
   // pattern as the Windows expo-av adapter).
