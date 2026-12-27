@@ -40,7 +40,7 @@ const icons = {
  * pointerEvents="box-none" keeps the content below normally interactive.
  */
 
-export default function TopTabBar({ state, navigation, bottomOffset = 0, bottomNavOverride }) {
+export default function TopTabBar({ state, navigation, bottomNavOverride }) {
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   // Measured root, not useWindowDimensions alone: on RNW the latter
@@ -147,7 +147,17 @@ export default function TopTabBar({ state, navigation, bottomOffset = 0, bottomN
     if (keyboardOpen) return null;
     return (
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill} onLayout={measured.onLayout}>
-        <View style={[styles.bottomShell, { paddingBottom: insets.bottom, bottom: -bottomOffset }]}>
+        {/* The shell stays at bottom: 0, inside this absolute-fill
+            parent. Davi item 11 (0.4.27/28Testing): Windows
+            phone-like pushed it below with a negative bottom so it
+            painted in the now-playing slot below the navigation
+            area -- visible, but outside every ancestor's frame, and
+            Fabric hit-testing never reaches a child outside its
+            parent's bounds, so Search/Library/Profile were dead
+            whenever a track was loaded. Windows now overlaps only
+            the now-playing bar above the tabs (App.js slot margins)
+            and this shell never leaves its parent. */}
+        <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
           <View style={styles.bottomTabs}>{renderTabs(true)}</View>
         </View>
       </View>

@@ -149,3 +149,52 @@ test('artist Mix only artist songs, logged personal, logged-out famous', async (
       { artist: 'Kids' }], loggedIn: true });
   assert.deepEqual(leak, []);
 });
+
+test('artist banner is full-width, complete image, smooth gradient', async () => {
+  const { artistHeroHeight } = await import(
+    '../../LomaTunes-app-for-Android/src/services/artistBanner.js');
+  // Complete 2.4:1 banner inside the clamps: height follows width.
+  assert.equal(artistHeroHeight(1200, 2.4), 500);
+  assert.equal(artistHeroHeight(960, 2.4), 400);
+  // Very wide window: capped, never an 800px hero.
+  assert.equal(artistHeroHeight(1920, 2.4), 520);
+  // Phone: floor keeps name/back usable.
+  assert.equal(artistHeroHeight(390, 2.4), 260);
+  // Square avatar / unknown aspect never makes a square hero.
+  assert.equal(artistHeroHeight(1200, 1), 500);
+  assert.equal(artistHeroHeight(1200, 0), 500);
+  assert.equal(artistHeroHeight(0, undefined), 500);
+
+  const artist = read('LomaTunes-app-for-Android/src/screens/Artist.js');
+  // Banner bleeds edge to edge: the page column no longer caps
+  // the hero at 1500px; only the text sections keep the cap.
+  assert.ok(artist.includes("content: { paddingBottom: 46, width: '100%' }"));
+  assert.ok(!artist.includes(
+    "content: { paddingBottom: 46, width: '100%', maxWidth: 1500"));
+  assert.ok(artist.includes('heroWidth || windowWidth, page?.thumbnailAspect'));
+  // Hero photo fills the banner (cover, high-resolution rendition
+  // with the other candidates as fallback), like the playlist
+  // backdrop that Davi approved.
+  // Back button layering lives on the Focusable wrapper (the
+  // hero's child), not only on the inner TouchableOpacity.
+  assert.match(artist,
+    /<Focusable id="artist-back"[^>]*style=\{styles\.backWrap\}/s);
+  assert.match(artist, /backWrap: \{ zIndex: 2 \}/);
+  assert.ok(artist.includes('extraUris={heroCandidates.slice(1)}'));
+  assert.ok(artist.includes('highResolution transparentPlaceholder'));
+  // Gradient spans the whole hero into the page background.
+  assert.ok(artist.includes("heroFade: { height: '100%' }"));
+  assert.ok(!artist.includes('bottom: undefined'));
+
+  const fade = read('LomaTunes-app-for-Android/src/components/BackdropFade.js');
+  // Explicit full width + paint order over the photo, top anchor
+  // for the reversed fade; still the single stretched PNG.
+  assert.ok(fade.includes("width: '100%'"));
+  assert.ok(fade.includes('zIndex: 1'));
+  assert.ok(fade.includes('styles.fadeTop'));
+  assert.ok(fade.includes('resizeMode="stretch"'));
+
+  const py = read('shared/python/ytdlp/innertube.py');
+  assert.ok(py.includes('"thumbnailAspect"'));
+  assert.ok(py.includes('wide_thumbs'));
+});

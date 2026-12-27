@@ -63,11 +63,15 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
   // F11 toggles full screen and back to maximized, re-pinning chrome,
   // with the native caption buttons untouched in windowed mode.
   assert.match(src, /wParam == VK_F11/);
-  // Global hook must ignore F11 when LomaTunes is minimized/background:
-  // only our foreground, visible, non-minimized window reacts.
+  // Own-window paths must ignore F11 when LomaTunes is
+  // minimized/background: only our foreground, visible,
+  // non-minimized window reacts. The one hook installed is
+  // WH_GETMESSAGE on the app's own UI thread, never global.
   assert.match(src, /GetForegroundWindow\(\) == root/);
   assert.match(src, /!IsIconic\(root\)/);
-  assert.match(src, /wParam == VK_F11/); assert.doesNotMatch(src, /SetWindowsHookExW/);
+  assert.match(src, /wParam == VK_F11/);
+  assert.match(src, /SetWindowsHookExW\(WH_GETMESSAGE, GetMessageHookProc,\s+nullptr, GetCurrentThreadId\(\)\)/);
+  assert.doesNotMatch(src, /SetWindowsHookExW\(WH_KEYBOARD/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::FullScreen\)/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::Overlapped\)/);
   assert.match(src, /overlapped\.Maximize\(\)/);

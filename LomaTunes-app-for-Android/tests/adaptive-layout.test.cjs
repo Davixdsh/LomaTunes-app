@@ -154,7 +154,7 @@ test('Android phone and small/portrait Windows get bottom navigation (Davi 2026-
   const phone = layout.getAdaptiveLayout(390, 844, { platformOS: 'android', isTV: false });
   assert.equal(phone.isMobilePhone, true);
   assert.equal(phone.navPosition, 'bottom');
-  assert.equal(phone.navHeight, 64);
+  assert.equal(phone.navHeight, 65); // 64 tabs + 1 border
   // Android TV and wide Android (tablet/landscape) keep the top bar.
   assert.equal(layout.getAdaptiveLayout(1920, 1080, { platformOS: 'android', isTV: true }).navPosition, 'top');
   assert.equal(layout.getAdaptiveLayout(800, 1280, { platformOS: 'android', isTV: false }).navPosition, 'top');
@@ -163,7 +163,7 @@ test('Android phone and small/portrait Windows get bottom navigation (Davi 2026-
   const winPhone = layout.getAdaptiveLayout(530, 900, { platformOS: 'windows', isTV: false });
   assert.equal(winPhone.navPosition, 'bottom');
   assert.equal(winPhone.isWindowsPhoneLike, true);
-  assert.equal(winPhone.navHeight, 64);
+  assert.equal(winPhone.navHeight, 65); // 64 tabs + 1 border
   assert.equal(layout.getAdaptiveLayout(390, 500, { platformOS: 'windows' }).navPosition, 'bottom');
   assert.equal(layout.getAdaptiveLayout(800, 1200, { platformOS: 'windows' }).navPosition, 'bottom');
   // Wide/landscape Windows keeps the approved top bar.

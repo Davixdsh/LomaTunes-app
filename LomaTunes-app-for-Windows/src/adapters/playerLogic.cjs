@@ -291,6 +291,15 @@ function normalizeStatus(raw) {
   const status = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw || {};
   const isLoaded = status.isLoaded === true;
   const durationMillis = Math.max(0, Number(status.durationMillis) || 0);
+  // Idle audio engine is not a load failure: flipping to the
+  // videoclip unloads it on purpose, so a not-loaded status
+  // carrying only AUDIO_ENGINE_NOT_LOADED (older native build
+  // under a hot-updated bundle) must not surface as an error
+  // that kills the clip. Real failures keep error/code/diagnostic.
+  const idleEngineNotLoaded = !isLoaded &&
+    (status.errorCode === 'AUDIO_ENGINE_NOT_LOADED' ||
+      status.diagnostic?.code === 'AUDIO_ENGINE_NOT_LOADED');
+  const error = idleEngineNotLoaded ? null : status.error || null;
   return {
     isLoaded,
     firstFrameReady: status.firstFrameReady === true,
@@ -298,7 +307,7 @@ function normalizeStatus(raw) {
     isPlaying: isLoaded && status.isPlaying === true,
     isBuffering: status.isBuffering === true || status.isLoading === true,
     isLoading: status.isLoading === true ||
-      (!isLoaded && !status.error && status.isBuffering === true),
+      (!isLoaded && !error && status.isBuffering === true),
     // The timeline never runs negative or past its own duration:
     // a native sample beyond the end flashed progress over 100%
     // and a position the seek bar could not represent.
@@ -316,10 +325,10 @@ function normalizeStatus(raw) {
     videoWidth: Math.max(0, Number(status.videoWidth) || 0),
     videoHeight: Math.max(0, Number(status.videoHeight) || 0),
     httpStatus: Math.max(0, Number(status.httpStatus) || 0),
-    error: status.error || null,
-    errorCode: status.errorCode || null,
+    error,
+    errorCode: idleEngineNotLoaded ? null : status.errorCode || null,
     audioEngine: status.audioEngine === true,
-    diagnostic: status.diagnostic || null,
+    diagnostic: idleEngineNotLoaded ? null : status.diagnostic || null,
     nativeLog: typeof status.nativeLog === 'string' ? status.nativeLog : '',
     transition: status.transition && typeof status.transition === 'object' ? status.transition : null,
     transitionState: status.transition?.state || status.transitionState || null,

@@ -153,7 +153,17 @@ std::atomic<bool> g_dpiQueued{false};
 // presenter when drained, never at press time alone.
 std::mutex g_pendingTogglesMutex;
 std::deque<bool> g_pendingToggles;  // true = Esc, false = F11
-void QueueFullscreenKey(bool escape);
+// The same physical press can be reported by more than one
+// own-window path (WH_GETMESSAGE thread hook, window subclass,
+// WebView2 page callback racing a focus change). QueueFullscreenKey
+// dedupes the same key inside this window so one press toggles
+// once; a different key, or the same key after the window, still
+// queues typed in press order. Guarded by g_pendingTogglesMutex.
+constexpr ULONGLONG kFullscreenKeyDedupeMs = 150;
+ULONGLONG g_lastFullscreenKeyTick = 0;
+bool g_lastFullscreenKeyEscape = false;
+bool g_lastFullscreenKeyValid = false;
+bool QueueFullscreenKey(bool escape);
 void DropLastFullscreenKey();
 // Latest WM_DPICHANGED suggested rect: PostToUi coalesces, so a
 // second DPI change while one is queued must replace the rect
@@ -568,9 +578,23 @@ void ToggleFullscreen() {
 }
 
 
-void QueueFullscreenKey(bool escape) {
+// Returns false only for a duplicate report of the press just
+// queued (same key inside the dedupe window): that press is
+// already queued or draining, so the caller still consumes the
+// key but must not queue or drop anything.
+bool QueueFullscreenKey(bool escape) {
   std::lock_guard lock(g_pendingTogglesMutex);
+  ULONGLONG const now = GetTickCount64();
+  if (g_lastFullscreenKeyValid &&
+      g_lastFullscreenKeyEscape == escape &&
+      now - g_lastFullscreenKeyTick < kFullscreenKeyDedupeMs) {
+    return false;
+  }
   g_pendingToggles.push_back(escape);
+  g_lastFullscreenKeyValid = true;
+  g_lastFullscreenKeyEscape = escape;
+  g_lastFullscreenKeyTick = now;
+  return true;
 }
 
 bool DequeueFullscreenKey(bool &escape) {
@@ -582,10 +606,19 @@ bool DequeueFullscreenKey(bool &escape) {
 }
 
 // Posting the drain failed: drop the press just queued (the
-// back), never an older press still waiting its turn.
+// back), never an older press still waiting its turn. Clearing
+// the dedupe mark lets a second report of that same press (the
+// subclass after the thread hook, or vice versa) queue it for
+// real instead of being deduped away.
 void DropLastFullscreenKey() {
   std::lock_guard lock(g_pendingTogglesMutex);
-  if (!g_pendingToggles.empty()) g_pendingToggles.pop_back();
+  if (g_pendingToggles.empty()) return;
+  bool const escape = g_pendingToggles.back();
+  g_pendingToggles.pop_back();
+  if (g_lastFullscreenKeyValid &&
+      g_lastFullscreenKeyEscape == escape) {
+    g_lastFullscreenKeyValid = false;
+  }
 }
 
 void DrainPendingToggles() {
@@ -606,9 +639,25 @@ void DrainPendingToggles() {
   }
 }
 
-// Own-window subclass only. A WH_KEYBOARD_LL global hook runs on
-// this UI thread for every key system-wide; if video/layout work
-// saturates it, keyboard input and the shell appear frozen.
+// One entry for every own-window path (thread hook, subclass,
+// WebView2 page): queue typed, post the deferred drain, consume
+// the key. A duplicate report is consumed too (its press is
+// already queued); only a failed post leaves the key unconsumed.
+bool HandleFullscreenKey(bool escape) {
+  if (!QueueFullscreenKey(escape)) return true;
+  if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
+    return true;
+  DropLastFullscreenKey();
+  return false;
+}
+
+// Own-window paths only: subclass tree + WH_GETMESSAGE hook on
+// this UI thread (below) + WebView2 page callback. A
+// WH_KEYBOARD_LL global hook runs on this UI thread for every
+// key system-wide; if video/layout work saturates it, keyboard
+// input and the shell appear frozen. The thread hook only sees
+// messages already queued for this thread, so it cannot stall
+// other apps' input.
 //
 // The subclass must cover the whole own window TREE, not just the
 // top-level HWND: keyboard focus lives in the React Native island
@@ -716,13 +765,10 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
     // F11 toggles; Esc only leaves full screen (in windowed mode it
     // keeps its JS meaning: close modal / go back).
     if (wParam == VK_F11 || (wParam == VK_ESCAPE && isFullscreen)) {
-      // Queue presses typed instead of coalescing: two rapid
-      // F11s are enter+leave, not one toggle, and a queued Esc
-      // stays exit-only when drained.
-      QueueFullscreenKey(wParam == VK_ESCAPE);
-      if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
-        return 0;
-      DropLastFullscreenKey();
+      // Presses queue typed in order (Esc stays exit-only when
+      // drained); only a duplicate report of the same press
+      // inside the dedupe window is dropped, in QueueFullscreenKey.
+      if (HandleFullscreenKey(wParam == VK_ESCAPE)) return 0;
     }
   }
   // Home wheel routing: RNW ships as precompiled NuGet packages,
@@ -767,6 +813,54 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
     RemoveWindowSubclass(hwnd, WindowSubclassProc, subclassId);
   }
   return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
+// WH_GETMESSAGE on this UI thread only (dwThreadId =
+// GetCurrentThreadId(), never a global hook): sees key messages
+// queued for any window on this thread before dispatch, so F11
+// still lands when keyboard focus sits in an island child the
+// subclass tree has not covered yet (created/recreated around a
+// presenter switch, or refusing the subclass). It complements,
+// never replaces, the other paths: the subclass still catches
+// SendMessage-delivered keys (the hook only sees queued ones)
+// and owns wheel/erase/DPI, and the WebView2 page callback
+// covers focus in the clip's other process. A handled press is
+// consumed (WM_NULL) so Esc cannot also reach JS and close a
+// modal while leaving full screen; windowed Esc is untouched
+// and keeps its JS meaning.
+HHOOK g_getMessageHook = nullptr;
+
+LRESULT CALLBACK GetMessageHookProc(int code, WPARAM wParam,
+                                    LPARAM lParam) {
+  if (code >= 0 && wParam == PM_REMOVE && lParam && g_appWindow) {
+    try {
+      MSG *msg = reinterpret_cast<MSG *>(lParam);
+      if (msg->message == WM_KEYDOWN &&
+          !(msg->lParam & (1LL << 30)) &&  // ignore auto-repeat
+          (msg->wParam == VK_F11 || msg->wParam == VK_ESCAPE)) {
+        HWND const root =
+            msg->hwnd ? GetAncestor(msg->hwnd, GA_ROOT) : nullptr;
+        bool const oursForeground =
+            root && root == g_mainHwnd &&
+            GetForegroundWindow() == root && IsWindowVisible(root) &&
+            !IsIconic(root);
+        if (oursForeground) {
+          using namespace winrt::Microsoft::UI::Windowing;
+          bool const escape = msg->wParam == VK_ESCAPE;
+          bool const isFullscreen =
+              g_appWindow.Presenter().Kind() ==
+              AppWindowPresenterKind::FullScreen;
+          if ((!escape || isFullscreen) && HandleFullscreenKey(escape)) {
+            msg->message = WM_NULL;
+            msg->wParam = 0;
+            msg->lParam = 0;
+          }
+        }
+      }
+    } catch (...) {
+    }
+  }
+  return CallNextHookEx(g_getMessageHook, code, wParam, lParam);
 }
 } // namespace
 
@@ -926,11 +1020,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
             g_appWindow.Presenter().Kind() ==
             AppWindowPresenterKind::FullScreen;
         if (escape && !isFullscreen) return false;
-        QueueFullscreenKey(escape);
-        if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
-          return true;
-        DropLastFullscreenKey();
-        return false;
+        return HandleFullscreenKey(escape);
       });
   // Re-apply the chrome after Start() actually shows the window and on
   // every presenter change (F11 full screen <-> maximized), so neither
@@ -985,6 +1075,14 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
     g_mainHwnd = hwnd;
     SubclassWindowTree(hwnd);
   }
+  // Own UI thread only: GetCurrentThreadId() here is the thread
+  // that runs the message loop in Start() below.
+  g_getMessageHook = SetWindowsHookExW(WH_GETMESSAGE, GetMessageHookProc,
+                                       nullptr, GetCurrentThreadId());
+  StartupLog(std::wstring(L"WH_GETMESSAGE thread hook installed=") +
+             (g_getMessageHook ? L"yes"
+                               : L"NO error=" +
+                                     std::to_wstring(GetLastError())));
 
   // Get the ReactViewOptions so we can set the initial RN component to load
   auto viewOptions{reactNativeWin32App.ReactViewOptions()};
@@ -992,6 +1090,10 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   StartupLog(L"starting ReactNativeWin32App");
   reactNativeWin32App.Start();
+  if (g_getMessageHook) {
+    UnhookWindowsHookEx(g_getMessageHook);
+    g_getMessageHook = nullptr;
+  }
   // Close (X) from any presenter: stop deferred window work before
   // the app window and dispatcher go away.
   StopFullscreenSettle();

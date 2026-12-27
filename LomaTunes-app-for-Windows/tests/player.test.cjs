@@ -68,6 +68,92 @@ test('expired url error carries code and http status', () => {
   assert.equal(e.httpStatus, 403);
 });
 
+test('idle audio engine is not an error; real failures survive', () => {
+  // Flipping to the videoclip unloads the audio engine on
+  // purpose. The old native idle status reported that as
+  // AUDIO_ENGINE_NOT_LOADED and JS killed the clip load with it;
+  // normalizeStatus clears exactly that idle shape (hot-updated
+  // bundle over an older native build included).
+  const idle = normalizeStatus(JSON.stringify({
+    isLoaded: false, isPlaying: false, isLoading: false,
+    generation: 9, mediaType: 'audio', audioEngine: true,
+    error: 'Nenhuma faixa carregada no motor de audio.',
+    errorCode: 'AUDIO_ENGINE_NOT_LOADED',
+    diagnostic: {engine: 'loma-audio-engine', stage: 'command',
+      code: 'AUDIO_ENGINE_NOT_LOADED', nativeCode: 0, generation: 9},
+  }));
+  assert.equal(idle.isLoaded, false);
+  assert.equal(idle.isPlaying, false);
+  assert.equal(idle.error, null);
+  assert.equal(idle.errorCode, null);
+  assert.equal(idle.diagnostic, null);
+  assert.equal(idle.generation, 9);
+  assert.equal(statusError(idle), null);
+  // Diagnostic-only spelling of the same idle state clears too.
+  const idleDiagOnly = normalizeStatus({isLoaded: false,
+    error: 'idle', diagnostic: {code: 'AUDIO_ENGINE_NOT_LOADED'}});
+  assert.equal(idleDiagOnly.error, null);
+  assert.equal(idleDiagOnly.diagnostic, null);
+  // A real engine failure while not loaded is untouched...
+  const failed = normalizeStatus({isLoaded: false,
+    error: 'O motor de audio nao conseguiu reproduzir a faixa.',
+    errorCode: 'AUDIO_ENGINE_LOAD_FAILED',
+    diagnostic: {code: 'AUDIO_ENGINE_LOAD_FAILED', stage: 'spawn'}});
+  assert.equal(failed.errorCode, 'AUDIO_ENGINE_LOAD_FAILED');
+  assert.equal(failed.diagnostic.stage, 'spawn');
+  assert.equal(statusError(failed).code, 'AUDIO_ENGINE_LOAD_FAILED');
+  // ...and the not-loaded code on a loaded status is not idle.
+  const loaded = normalizeStatus({isLoaded: true, isPlaying: true,
+    error: 'x', errorCode: 'AUDIO_ENGINE_NOT_LOADED',
+    diagnostic: {code: 'AUDIO_ENGINE_NOT_LOADED'}});
+  assert.equal(loaded.errorCode, 'AUDIO_ENGINE_NOT_LOADED');
+  assert.equal(loaded.error, 'x');
+});
+
+test('dispatch: explicit generation only, generation 0 is stale', () => {
+  // Extract the real dispatch from the adapter and run it: a
+  // native event stamped generation 0 (idle engine after the
+  // flip to the clip) must be discarded, never re-stamped with
+  // the current session generation and delivered to the clip.
+  const src = read('src/adapters/expo-av.windows.js');
+  assert.doesNotMatch(src, /status\?\.generation \|\| session\.generation/);
+  assert.match(src, /dispatch\(status, status\.generation\)/);
+  const start = src.indexOf('function dispatch(');
+  const body = src.slice(start, src.indexOf('\nfunction stopPolling()'));
+  const session = {generation: 5};
+  const delivered = [];
+  const owner = {generation: 5, onStatus: s => delivered.push(s)};
+  const applied = [];
+  const applyNativeStatus = (sess, generation) => {
+    applied.push(generation);
+    return generation === sess.generation;
+  };
+  const dispatchGate = {accept: status => status};
+  const dispatch = new Function(
+    'session', 'owner', 'applyNativeStatus', 'dispatchGate',
+    `${body}; return dispatch;`)(
+    session, owner, applyNativeStatus, dispatchGate);
+  const idle = normalizeStatus({isLoaded: false, generation: 0,
+    mediaType: 'audio', audioEngine: true, error: null});
+  assert.equal(dispatch(idle), false, 'generation 0 event discarded');
+  assert.equal(dispatch(idle, 0), false, 'explicit 0 discarded');
+  assert.equal(dispatch(normalizeStatus({isLoaded: false})), false,
+    'missing generation discarded');
+  assert.deepEqual(delivered, []);
+  assert.deepEqual(applied, [], 'stale idle never reaches the session');
+  // A previous track's generation is stale too; the current
+  // generation still delivers.
+  assert.equal(dispatch(normalizeStatus(
+    {isLoaded: true, isPlaying: true, generation: 4})), false);
+  assert.deepEqual(delivered, []);
+  const current = normalizeStatus(
+    {isLoaded: true, isPlaying: true, generation: 5});
+  assert.equal(dispatch(current), true);
+  assert.equal(dispatch(current, 5, true), true);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[0].generation, 5);
+});
+
 test('adapter exposes expo-av surface used by shared code', () => {
   const src = read('src/adapters/expo-av.windows.js');
   for (const name of ['createAsync', 'loadAsync', 'playAsync', 'pauseAsync',

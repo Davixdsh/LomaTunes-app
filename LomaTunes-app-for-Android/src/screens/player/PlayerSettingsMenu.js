@@ -6,6 +6,7 @@ import {
 import Focusable from '../../components/Focusable';
 import FocusManager from '../../native/FocusManager';
 import LyricsPickerModal from '../../components/LyricsPickerModal';
+import { computePlayerSettingsMenuPlacement } from './playerSettingsMenuPlacement';
 import {
   getPlayerSettings, setTransitionLeadMs, setAudioTransitionMode,
   setCrossfadeDurationMs,
@@ -200,70 +201,48 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
   // screen (overscan), so a percentage maxHeight let the panel
   // grow past the viewport (Davi 2026-12-25).
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  // Anchored adjacent to the three-dot button like YouTube's
-  // dropdown (Davi 2026-12-26): right edge aligned with the
-  // button's right edge, opening below it with an 8 DIP gap,
-  // flipping side only when the panel does not fit there --
-  // left-aligned with the button when right-aligning would run
-  // off the left edge, above the button when there is not room
-  // below (the usual case: the button sits in the bottom
-  // controls). When neither side fits the whole panel it opens
-  // into the larger space and scrolls; height never exceeds
-  // the space on the side it opens to, so no row clips
-  // off-screen. Without a measured anchor it falls back to the
-  // bottom-right corner. All of this is in window coordinates;
-  // it is converted to overlay-local coordinates below.
+  // Anchored at the three-dot button (right edge aligned, like
+  // YouTube's dropdown) but opening in the upper part whenever
+  // possible (Davi 2026-12-27: content was cut/offscreen low;
+  // move it up, covering the button is acceptable). Placement
+  // is top-anchored and clamped inside the window in
+  // playerSettingsMenuPlacement.js; here it is only converted
+  // from window to overlay-local coordinates below.
   const panelWidth = Math.min(320, Math.max(160, windowWidth - 16));
   // +16 for the panel's vertical padding around the content.
   // Before the first content measurement, estimate from the
-  // rows that will render (a duration slider adds ~64 DIP).
+  // rows that will actually render: 40 per row, ~13 per
+  // divider, ~26 per section label, ~62 per duration slider,
+  // 24 of panel/content vertical padding.
+  const estimatedHeight = 24
+    + ((onAddToPlaylist && track) ? 40 : 0)
+    + 40
+    + (onToggleInstrumental ? 40 : 0)
+    + 13 + 26 + 80
+    + (audioTransitionMode === 'crossfade' ? 62 : 0)
+    + 13 + 26 + 62;
   const panelNeededHeight = panelContentHeight > 0
     ? panelContentHeight + 16
-    : (audioTransitionMode === 'off' ? 416 : 480);
-  let panelStyle;
-  let panelMaxHeight;
-  if (anchor && anchor.width > 0) {
-    const rightAlignedLeft = anchor.x + anchor.width - panelWidth;
-    const preferredLeft = rightAlignedLeft >= 8 ? rightAlignedLeft : anchor.x;
-    const left = Math.min(
-      Math.max(8, preferredLeft),
-      Math.max(8, windowWidth - panelWidth - 8));
-    const spaceBelow = windowHeight - (anchor.y + anchor.height) - 16;
-    const spaceAbove = anchor.y - 16;
-    const openBelow = spaceBelow >= panelNeededHeight
-      || (spaceAbove < panelNeededHeight && spaceBelow >= spaceAbove);
-    if (openBelow) {
-      panelStyle = { left, top: anchor.y + anchor.height + 8 };
-      panelMaxHeight = Math.max(120, spaceBelow);
-    } else {
-      panelStyle = { left, bottom: windowHeight - anchor.y + 8 };
-      panelMaxHeight = Math.max(120, spaceAbove);
-    }
-  } else {
-    panelStyle = { left: windowWidth - panelWidth - 16, bottom: 96 };
-    panelMaxHeight = Math.max(120, windowHeight - 112);
-  }
+    : estimatedHeight;
+  const placement = computePlayerSettingsMenuPlacement({
+    windowWidth,
+    windowHeight,
+    anchor,
+    panelWidth,
+    neededHeight: panelNeededHeight,
+  });
+  const panelMaxHeight = placement.maxHeight;
   // Window coordinates -> overlay-local coordinates (see
   // overlayOrigin above): left/top shift by the overlay's
-  // window position; bottom is a distance from the overlay's
-  // bottom edge, which sits overlayOrigin.y + height down the
-  // window, so it shifts by how far that edge is past the
-  // window's bottom. Until the overlay is measured the panel
+  // window position. Until the overlay is measured the panel
   // stays invisible (render below) rather than flashing at the
   // unconverted position.
-  if (overlayOrigin) {
-    panelStyle = {
-      ...panelStyle,
-      left: panelStyle.left - overlayOrigin.x,
-      ...(panelStyle.top != null
-        ? { top: panelStyle.top - overlayOrigin.y } : null),
-      ...(panelStyle.bottom != null
-        ? {
-          bottom: panelStyle.bottom
-            + overlayOrigin.y + overlayOrigin.height - windowHeight,
-        } : null),
-    };
-  }
+  const panelStyle = overlayOrigin
+    ? {
+      left: placement.left - overlayOrigin.x,
+      top: placement.top - overlayOrigin.y,
+    }
+    : { left: placement.left, top: placement.top };
 
   const applyPlayerSettings = (settings) => {
     setLeadState(settings.transitionLeadMs);
@@ -477,16 +456,25 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
             style={[
               styles.panelWrap, panelStyle,
               {
-                width: panelWidth,
+                width: placement.width,
                 opacity: overlayOrigin && settingsLoaded ? 1 : 0,
               },
             ]}
             onStartShouldSetResponder={() => true}
           >
+          {/* The rounded surface is this plain View, exactly like
+              the playlist three-dot menu (the one that rendered
+              rounded for Davi 2026-12-27). It used to sit on the
+              ScrollView itself: a native scroll container paints
+              its viewport/background rectangular on Windows
+              Fabric (and Android), so borderRadius/overflow on
+              it never rounded the corners. The ScrollView inside
+              is transparent and gets clipped to the corners. */}
+          <View style={[styles.panel, { maxHeight: panelMaxHeight }]}>
           <ScrollView
             ref={scrollRef}
             scrollEnabled={!sliderDragging}
-            style={[styles.panel, { maxHeight: panelMaxHeight }]}
+            style={[styles.panelScroll, { maxHeight: Math.max(0, panelMaxHeight - 16) }]}
             contentContainerStyle={styles.content}
             onContentSizeChange={(contentWidth, contentHeight) => {
               setPanelContentHeight(contentHeight);
@@ -533,6 +521,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
               TRANSITION_LEAD_STEP_MS, setLeadState, commitLead)}
           </ScrollView>
           </View>
+          </View>
         </TouchableOpacity>
   );
 }
@@ -546,12 +535,20 @@ const styles = StyleSheet.create({
 
   },
   panelWrap: { position: 'absolute', flexShrink: 1 },
+  // Same surface recipe as the playlist menuPanel that renders
+  // rounded on Windows: plain View, #212121, radius 12, contents
+  // clipped, elevation only. No shadow* props: combined with
+  // overflow:'hidden' they painted a square shadow mask around
+  // this panel, which the playlist menu (elevation only) never
+  // had.
   panel: {
     width: '100%', flexShrink: 1, backgroundColor: '#212121',
     borderRadius: 12, overflow: 'hidden', paddingVertical: 8,
-    shadowColor: '#000', shadowOpacity: 0.5, shadowRadius: 16,
-    shadowOffset: { width: 0, height: 4 }, elevation: 8,
+    elevation: 8,
   },
+  // Transparent: the panel View above owns the surface. No
+  // background/radius/overflow on the ScrollView itself.
+  panelScroll: { flexShrink: 1, backgroundColor: 'transparent' },
   content: { paddingVertical: 4 },
   section: {
     color: '#aaa', fontSize: 12, fontWeight: 'bold',

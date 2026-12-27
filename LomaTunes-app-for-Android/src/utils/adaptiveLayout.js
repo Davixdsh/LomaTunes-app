@@ -113,7 +113,9 @@ export function getAdaptiveLayout(width, height, options = {}) {
   const isWindowsPhoneLike = windowsPhoneLikeEarly;
   const isPhoneLike = isMobilePhone || isWindowsPhoneLike;
   const navPosition = isPhoneLike ? 'bottom' : 'top';
-  const navHeight = isPhoneLike ? 64 : isTV || safeWidth >= 800 ? 92 : 82;
+  // Phone-like shell is 65 tall (64 tabs + 1 top border in
+  // TopTabBar bottomShell); reserving 64 overlapped it by 1px.
+  const navHeight = isPhoneLike ? 65 : isTV || safeWidth >= 800 ? 92 : 82;
 
   return {
     isTV,

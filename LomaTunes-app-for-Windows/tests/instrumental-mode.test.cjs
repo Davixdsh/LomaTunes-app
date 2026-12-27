@@ -244,11 +244,32 @@ test('all three three-dot menus rounded, background scroll locked', () => {
   const profile = read('LomaTunes-app-for-Android/src/screens/ProfilePicker.js');
   const audioView = read('LomaTunes-app-for-Android/src/screens/player/PlayerAudioView.js');
   const audioViewWin = read('LomaTunes-app-for-Windows/src/adapters/PlayerAudioView.windows.js');
-  assert.match(menu, /borderRadius: 12, overflow: 'hidden'/);
+  // Davi (2026-12-27): radius present in the style was not
+  // enough -- only the playlist menu rendered rounded. All
+  // three now share its exact surface recipe: a plain View,
+  // one self-contained style, #212121, radius 12, overflow
+  // hidden, elevation 8, direct child of the overlay. The
+  // player surface must not sit on its ScrollView (native
+  // scroll viewport paints square) and the profile panel must
+  // not merge over addBox inside a width wrapper.
+  const surface = (src, name) => src.match(
+    new RegExp(`${name}: \\{[^}]*\\}`))[0];
+  for (const [src, name] of [
+    [menu, 'panel'], [playlist, 'menuPanel'], [profile, 'menuPanel'],
+  ]) {
+    const style = surface(src, name);
+    assert.match(style, /backgroundColor: '#212121'/);
+    assert.match(style, /borderRadius: 12/);
+    assert.match(style, /overflow: 'hidden'/);
+    assert.match(style, /elevation: 8/);
+    assert.doesNotMatch(style, /shadow/);
+  }
+  assert.match(menu, /<View style=\{\[styles\.panel,[^>]*>\s*<ScrollView/);
+  assert.doesNotMatch(menu, /<ScrollView[^>]*styles\.panel[,\]]/);
+  assert.match(profile, /<View style=\{styles\.menuPanel\}>/);
+  assert.doesNotMatch(profile, /addBox, styles\.menuPanel|menuOverlayPanel/);
   assert.match(playlist, /scrollEnabled=\{!menuTrack && !saveTrack\}/);
-  assert.match(playlist, /menuPanel: \{[^}]*borderRadius: 12[^}]*overflow: 'hidden'/);
   assert.match(profile, /scrollEnabled=\{!menuOpen\}/);
-  assert.match(profile, /menuPanel: \{[^}]*borderRadius: 12/);
   assert.match(audioView, /scrollEnabled=\{!menuOpen\}/);
   assert.match(audioViewWin, /scrollEnabled=\{!menuOpen\}/);
   // The music-preferences modal locks the page scroll too,

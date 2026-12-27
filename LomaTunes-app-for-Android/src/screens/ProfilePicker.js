@@ -222,7 +222,7 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
       </View>
 
       {editingFor && (
-        <View style={[styles.addBox, styles.menuPanel]}>
+        <View style={[styles.menuPanel, styles.menuPanelInline]}>
           <Text style={styles.addTitle}>Editar nome</Text>
           <TextInput
             style={styles.input}
@@ -293,9 +293,8 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
         <TouchableOpacity focusable={false} style={styles.menuBackdrop}
           onPress={() => { setConfirmFor(null); setMenuFor(null); }}
           accessibilityLabel="Fechar menu" />
-        <View style={styles.menuOverlayPanel}>
       {!confirmFor && (
-        <View style={[styles.addBox, styles.menuPanel]}>
+        <View style={styles.menuPanel}>
           <Text style={styles.addTitle}>{displayName(menuFor)}</Text>
           <Focusable id="profile-picker-edit-name" group="profile-picker-menu" order={profiles.length * 2 + 2}
             onPress={() => { setEditName(displayName(menuFor)); setDeleteError(''); setEditingFor(menuFor); }}>
@@ -328,7 +327,7 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
       )}
 
       {confirmFor && (
-        <View style={[styles.addBox, styles.menuPanel]}>
+        <View style={styles.menuPanel}>
           <Text style={styles.addTitle}>Excluir o perfil {displayName(confirmFor)}?</Text>
           <Text style={styles.addHint}>
             Todos os dados deste perfil serão apagados: playlists, favoritos,
@@ -355,8 +354,6 @@ export default function ProfilePickerScreen({ onChoose, navigation }) {
           </Focusable>
         </View>
       )}
-
-        </View>
       </View>
     )}
     </>
@@ -415,15 +412,29 @@ const styles = StyleSheet.create({
   },
   addBox: { width: '100%', maxWidth: 420, marginTop: 24 },
   // Rounded panel for the three-dot menu and the edit/confirm
-  // steps it opens (Davi 2026-12-26), matching the other menus:
-  // same #212121 surface and 12 radius, contents clipped to the
-  // corners. "Adicionar perfil" keeps the plain addBox.
+  // steps it opens, matching the playlist menu -- the one that
+  // rendered rounded for Davi (2026-12-27) while this one and
+  // the player's stayed square. Same recipe as that panel and
+  // nothing else: one self-contained style on a plain View that
+  // is a direct child of the overlay, #212121 surface, radius
+  // 12, contents clipped to the corners, elevation 8. It used
+  // to be merged over addBox (width/margin from there) inside
+  // an extra width wrapper; the panel now carries its own
+  // width so no ancestor or merged style can square it off.
+  // "Adicionar perfil" keeps the plain addBox.
   menuPanel: {
+    width: '100%',
+    maxWidth: 420,
     backgroundColor: '#212121',
     borderRadius: 12,
     overflow: 'hidden',
     padding: 20,
+    elevation: 8,
   },
+  // Edit-name panel sits inline in the page scroll, below the
+  // grid, so it keeps the top spacing the overlay panels (which
+  // are centered) must not have.
+  menuPanelInline: { marginTop: 24 },
   addTitle: { color: '#ffffff', fontSize: 20, fontWeight: '700', marginBottom: 8 },
   addHint: { color: '#b3b3b3', fontSize: 14, marginBottom: 16 },
   input: {
@@ -480,5 +491,4 @@ const styles = StyleSheet.create({
     position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
     backgroundColor: 'rgba(0,0,0,0.55)',
   },
-  menuOverlayPanel: { width: '100%', maxWidth: 420 },
 });

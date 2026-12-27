@@ -1810,6 +1810,65 @@ class YouTubeRecommendationSourceTests(unittest.TestCase):
         self.assertEqual(result["albums"][0]["thumbnail"],
                          "https://img/album.jpg")
 
+    def test_artist_banner_prefers_wide_photo_and_reports_aspect(self):
+        # Davi 2026-12-27: banner incomplete / not full. A square
+        # foreground avatar larger than the wide banner photo must
+        # not win, and the aspect must reach the UI so the hero
+        # can show the complete image instead of cropping it.
+        def thumb(url, width, height):
+            return {"musicThumbnailRenderer": {"thumbnail": {
+                "thumbnails": [{"url": url, "width": width,
+                                "height": height}]}}}
+        payload = {"contents": [
+            {"musicVisualHeaderRenderer": {
+                "title": {"runs": [{"text": "Stray Kids"}]},
+                "foregroundThumbnail": thumb(
+                    "https://img/avatar.jpg", 1080, 1080),
+                "backgroundThumbnail": thumb(
+                    "https://img/banner.jpg", 1920, 800),
+            }},
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "Stray Kids", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["artist"]["thumbnail"],
+                         "https://img/banner.jpg")
+        self.assertEqual(result["artist"]["thumbnailWidth"], 1920)
+        self.assertEqual(result["artist"]["thumbnailHeight"], 800)
+        self.assertEqual(result["artist"]["thumbnailAspect"], 2.4)
+
+    def test_artist_banner_survives_malformed_thumbnail_dims(self):
+        # Non-numeric width/height (and non-dict header shapes)
+        # must not crash artist_page: the malformed wide entry
+        # counts as unknown aspect, the square avatar with
+        # numeric-string dims still wins and reports its size.
+        def thumb(url, width, height):
+            return {"musicThumbnailRenderer": {"thumbnail": {
+                "thumbnails": [{"url": url, "width": width,
+                                "height": height}]}}}
+        payload = {"contents": [
+            {"musicVisualHeaderRenderer": {
+                "title": {"runs": [{"text": "Stray Kids"}]},
+                "thumbnail": "not-a-dict",
+                "backgroundThumbnail": {"musicThumbnailRenderer": {
+                    "thumbnail": {"thumbnails": "not-a-list"}}},
+                "bannerThumbnail": thumb(
+                    "https://img/banner.jpg", "1920px", []),
+                "foregroundThumbnail": thumb(
+                    "https://img/avatar.jpg", "1080", 1080.0),
+            }},
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "Stray Kids", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["artist"]["thumbnail"],
+                         "https://img/avatar.jpg")
+        self.assertEqual(result["artist"]["thumbnailWidth"], 1080)
+        self.assertEqual(result["artist"]["thumbnailHeight"], 1080)
+        self.assertEqual(result["artist"]["thumbnailAspect"], 1.0)
+
 
 
 class AlternateAndDeadlineTest(unittest.TestCase):

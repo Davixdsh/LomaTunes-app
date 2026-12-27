@@ -153,7 +153,7 @@ function MainTabs() {
   return (
     <View style={styles.root} onLayout={measured.onLayout}>
     <Tab.Navigator
-      tabBar={props => <TopTabBar {...props} bottomNavOverride={bottomNav} bottomOffset={bottomNav && hasTrack ? NOW_PLAYING_BAR_HEIGHT + layout.navHeight : 0} />}
+      tabBar={props => <TopTabBar {...props} bottomNavOverride={bottomNav} />}
       screenOptions={{
         headerShown: false,
         // The default bottom-tabs slot becomes a transparent full-screen
@@ -163,7 +163,12 @@ function MainTabs() {
       sceneContainerStyle={[
         styles.mainScene,
         bottomNav
-          ? {paddingTop: 0, paddingBottom: hasTrack ? 0 : layout.navHeight}
+          // Phone-like: navigationArea keeps the full window height
+          // (the now-playing slot overlaps it, see
+          // nowPlayingBarPhoneSlot), so the scene itself reserves
+          // bar + tabs; list ends stay above both, exactly as when
+          // the slot was in flow.
+          ? {paddingTop: 0, paddingBottom: layout.navHeight + (hasTrack ? NOW_PLAYING_BAR_HEIGHT : 0)}
           : null,
       ]}>
       <Tab.Screen name="Home" component={HomeScreen} />
@@ -452,11 +457,14 @@ function AppNavigator() {
             playlist/logs/data (Main hidden) but not on the main
             tabs, whose opaque scene/TopTabBar layers covered it in
             Fabric/RNW despite zIndex. In flow it cannot be covered
-            and its slot is the exact space reservation. */}
+            and its slot is the exact space reservation. Phone-like
+            main is the one overlap: the slot margins park the bar
+            above the bottom tabs without covering them or pushing
+            the tab shell outside the navigation area (item 11). */}
         {showBar ? (
           <View style={[styles.nowPlayingBarSlot,
             phoneLike && isMainRoute ? styles.nowPlayingBarPhoneSlot : null]}>
-            <NowPlayingBar navigation={navigationRef} routeName={currentRoute} bottomOffset={phoneLike && isMainRoute ? rootLayout.navHeight : 0} />
+            <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
           </View>
         ) : null}
       </NavigationContainer>
@@ -625,12 +633,25 @@ const styles = StyleSheet.create({
     backgroundColor: '#1f1f1f',
   },
   // Phone-like Windows (Davi 2026-12-26): Android order -- content,
-  // now-playing bar, bottom tabs. The bar stays IN FLOW (the old
-  // absolute overlay was covered on the main tabs in RNW/Fabric);
-  // the slot also reserves the tab height below it and TopTabBar
-  // offsets its bottom shell into that reserved space.
+  // now-playing bar, bottom tabs. The first cut reserved bar+tabs
+  // in flow here and pushed TopTabBar's shell down into the tab
+  // strip with a negative bottom: it painted there, but
+  // outside the navigation area's frame, and Fabric hit-testing
+  // never reaches a child outside its ancestors' bounds -- Davi
+  // item 11, Search/Library/Profile dead with a track loaded
+  // (Home was already selected, so its dead click showed nothing).
+  // Now the slot is only the bar's height and its margins make it
+  // overlap the navigation area exactly above the tabs:
+  // marginTop pulls it up over the bar strip, marginBottom hands
+  // the tab strip back, so navigationArea keeps the full window
+  // height, the tab shell sits at bottom: 0 inside it, and the
+  // slot never covers the tabs. Scene paddingBottom reserves
+  // bar + tabs so content geometry is unchanged.
+  // 65 below = tab shell height (64 tabs + 1 top border).
   nowPlayingBarPhoneSlot: {
-    height: NOW_PLAYING_BAR_HEIGHT + 64,
+    height: NOW_PLAYING_BAR_HEIGHT,
+    marginTop: -(NOW_PLAYING_BAR_HEIGHT + 65),
+    marginBottom: 65,
   },
   tabBarSlot: {
     position: 'absolute',

@@ -111,8 +111,14 @@ test('initial bitrate is an exact available variant at or below the cap', () => 
 
 test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', () => {
   const src = win();
+  // All own-window paths (thread hook, subclass, page) only
+  // queue + post the deferred drain through HandleFullscreenKey.
+  const handle = src.slice(src.indexOf('bool HandleFullscreenKey(bool escape)'),
+    src.indexOf('// Own-window paths only'));
+  assert.match(handle, /QueueFullscreenKey\(escape\)/);
+  assert.match(handle, /PostToUi\(g_toggleQueued, \[\] \{ DrainPendingToggles\(\); \}\)/);
+  assert.match(handle, /DropLastFullscreenKey\(\)/);
   const hook = src.slice(src.indexOf('WindowSubclassProc'));
-  assert.match(hook, /PostToUi\(g_toggleQueued/);
   // No presenter/window/file work inline in the subclass proc:
   // the one ApplyWindowChrome in it lives inside the deferred,
   // coalesced WM_DPICHANGED PostToUi lambda (latest rect wins).
@@ -123,8 +129,7 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
     hookBody.indexOf('ApplyWindowChrome'),
     'chrome only inside the deferred DPI work');
   assert.match(hookBody, /g_dpiSuggestedRect = suggested/);
-  assert.match(hookBody, /QueueFullscreenKey\(wParam == VK_ESCAPE\)/);
-  assert.match(hookBody, /DrainPendingToggles\(\)/);
+  assert.match(hookBody, /HandleFullscreenKey\(wParam == VK_ESCAPE\)/);
   // Leaving stops settle first and maximizes deferred.
   const toggle = src.slice(src.indexOf('void ToggleFullscreen()'),
     src.indexOf('WindowSubclassProc'));

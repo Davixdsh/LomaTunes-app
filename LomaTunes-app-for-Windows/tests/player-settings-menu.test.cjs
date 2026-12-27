@@ -46,22 +46,89 @@ test('slider follows the pointer live while dragging, saves on release', () => {
   assert.match(menu, /onDraggingChange=\{setSliderDragging\}/);
 });
 
-test('menu anchors adjacent to the button, flipping side only to fit', () => {
-  assert.match(player, /measureInWindow/);
-  assert.match(player, /anchor=\{playerSettingsAnchor\}/);
-  // Right edge aligned with the button's right edge (YouTube
-  // dropdown), left-aligned only when right-aligning would run
-  // off the left edge of the window.
-  assert.match(menu, /const rightAlignedLeft = anchor\.x \+ anchor\.width - panelWidth/);
-  assert.match(menu, /rightAlignedLeft >= 8 \? rightAlignedLeft : anchor\.x/);
-  // Opens below the button with an 8 DIP gap when the panel
-  // fits there; flips above only when it does not.
-  assert.match(menu, /spaceBelow >= panelNeededHeight/);
-  assert.match(menu, /top: anchor\.y \+ anchor\.height \+ 8/);
-  assert.match(menu, /bottom: windowHeight - anchor\.y \+ 8/);
-  // Fit is judged on the measured natural content height.
+test('menu prefers the upper part, covering the button, fully on screen', () => {
+  // Davi (2026-12-27): content cut/offscreen low; move it up,
+  // prefer opening above whenever possible, covering the
+  // three-dot button is acceptable. Placement is a pure module
+  // so the geometry is asserted numerically, not by regex.
+  const { computePlayerSettingsMenuPlacement } = require(
+    '../../LomaTunes-app-for-Android/src/screens/player/playerSettingsMenuPlacement.js');
+  assert.match(menu, /computePlayerSettingsMenuPlacement\(\{/);
+  const place = (over) => computePlayerSettingsMenuPlacement({
+    windowWidth: 1280, windowHeight: 800,
+    anchor: { x: 1200, y: 720, width: 40, height: 40 },
+    panelWidth: 320, neededHeight: 440, ...over,
+  });
+  // Bottom-controls button, panel fits above with a gap.
+  let r = place({});
+  assert.equal(r.placement, 'above');
+  assert.equal(r.top, 720 - 8 - 440);
+  assert.ok(r.top >= 8 && r.top + 440 <= 800 - 8);
+  // Right edge aligned with the button's right edge.
+  assert.equal(r.left + r.width, 1240);
+  // Does not fit above with a gap: slides up and covers the
+  // button instead of flipping below or cutting the top.
+  r = place({ anchor: { x: 1200, y: 440, width: 40, height: 40 } });
+  assert.equal(r.placement, 'above-cover');
+  assert.equal(r.top, 440 + 40 - 440);
+  assert.ok(r.top >= 8 && r.top + 440 <= 800 - 8);
+  // Even taller content pins to the top margin; maxHeight keeps
+  // the whole panel inside the window (rest scrolls inside).
+  r = place({ neededHeight: 900 });
+  assert.equal(r.placement, 'above-cover');
+  assert.equal(r.top, 8);
+  assert.equal(r.top + r.maxHeight, 800 - 8);
+  // Short window: panel never leaves the screen.
+  r = place({ windowHeight: 400, anchor: { x: 1200, y: 340, width: 40, height: 40 } });
+  assert.ok(r.top >= 8 && r.top + r.maxHeight <= 400 - 8);
+  // Button near the top: only then does it open below, clamped.
+  r = place({ anchor: { x: 1200, y: 40, width: 40, height: 40 } });
+  assert.equal(r.placement, 'below');
+  assert.equal(r.top, 88);
+  assert.ok(r.top + r.maxHeight <= 800 - 8);
+  // No anchor: upper/right fallback, whole panel visible.
+  r = place({ anchor: null });
+  assert.equal(r.placement, 'fallback');
+  assert.ok(r.top >= 8 && r.top + r.maxHeight <= 800 - 8);
+  // Narrow window: width and left clamp on screen.
+  r = place({ windowWidth: 360, anchor: { x: 300, y: 720, width: 40, height: 40 } });
+  assert.ok(r.left >= 8 && r.left + r.width <= 360 - 8);
+  // Tiny window: even the 120 minimum yields to the window, so
+  // the panel never hangs off the right/bottom edge.
+  r = place({ windowWidth: 100, windowHeight: 120,
+    anchor: { x: 60, y: 80, width: 32, height: 32 } });
+  assert.ok(r.left >= 8 && r.left + r.width <= 100 - 8);
+  assert.ok(r.top >= 8 && r.top + r.maxHeight <= 120 - 8);
+  // Unmeasured (NaN) anchor/window values never reach the style.
+  r = place({ anchor: { x: NaN, y: NaN, width: 40, height: 40 } });
+  assert.equal(r.placement, 'fallback');
+  assert.ok([r.left, r.top, r.width, r.maxHeight].every(Number.isFinite));
+  // Fit is judged on the measured natural content height, with
+  // a row-based estimate before the first measurement.
   assert.match(menu, /onContentSizeChange=/);
-  assert.match(menu, /windowHeight - 112/);
+  assert.match(menu, /panelContentHeight > 0\s*\? panelContentHeight \+ 16/);
+  assert.match(menu, /const estimatedHeight = 24/);
+  // Top-anchored only: a bottom anchor let an auto-height panel
+  // grow past the top edge when content measured taller.
+  assert.doesNotMatch(menu, /bottom: windowHeight - anchor\.y/);
+});
+
+test('rounded surface is a plain View around a transparent ScrollView', () => {
+  // Davi (2026-12-27): only the playlist menu rendered rounded.
+  // Its surface is a plain View; the player's sat on the
+  // ScrollView itself, whose native viewport paints rectangular
+  // on Windows Fabric/Android, so radius/overflow never showed.
+  assert.match(menu, /<View style=\{\[styles\.panel, \{ maxHeight: panelMaxHeight \}\]\}>\s*<ScrollView/);
+  assert.match(menu, /style=\{\[styles\.panelScroll,/);
+  const panel = menu.match(/panel: \{[^}]*\}/)[0];
+  assert.match(panel, /backgroundColor: '#212121'/);
+  assert.match(panel, /borderRadius: 12, overflow: 'hidden'/);
+  assert.match(panel, /elevation: 8/);
+  // No shadow* mask squaring the corners (playlist has none).
+  assert.doesNotMatch(panel, /shadow/);
+  const scroll = menu.match(/panelScroll: \{[^}]*\}/)[0];
+  assert.match(scroll, /backgroundColor: 'transparent'/);
+  assert.doesNotMatch(scroll, /borderRadius|overflow/);
 });
 
 test('panel position is converted from window to overlay-local coordinates', () => {
@@ -76,13 +143,10 @@ test('panel position is converted from window to overlay-local coordinates', () 
   assert.match(menu, /ref=\{overlayRef\}/);
   assert.match(menu, /node\.measureInWindow\(\(x, y, width, height\) => \{/);
   assert.match(menu, /applyOverlayOrigin\(\{ x, y, width, height \}\)/);
-  // ...and converts left/top/bottom through it instead of using
+  // ...and converts left/top through it instead of using
   // window coordinates raw.
-  assert.match(menu, /left: panelStyle\.left - overlayOrigin\.x/);
-  assert.match(menu, /top: panelStyle\.top - overlayOrigin\.y/);
-  assert.match(
-    menu,
-    /bottom: panelStyle\.bottom\s*\+ overlayOrigin\.y \+ overlayOrigin\.height - windowHeight/);
+  assert.match(menu, /left: placement\.left - overlayOrigin\.x/);
+  assert.match(menu, /top: placement\.top - overlayOrigin\.y/);
   // No flash at the unconverted position before measuring, and
   // no stale rect reused on the next open.
   assert.match(menu, /opacity: overlayOrigin && settingsLoaded \? 1 : 0/);

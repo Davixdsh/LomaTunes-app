@@ -9,6 +9,13 @@
  * curve from transparent to the #121212 page background. The
  * renderer interpolates it, so there are no band edges at all.
  * No gradient library ships in the bundle; the PNG is 559 bytes.
+ *
+ * Davi 2026-12-27: the artist banner showed no gradient. The
+ * fade relied on left/right alone to stretch a 1px-wide image
+ * and on sibling order to paint over the hero photo; it now
+ * carries an explicit full width and zIndex, and a reversed
+ * (top) fade anchors to the top instead of fighting the base
+ * bottom anchor with an undefined override.
  */
 import React from 'react';
 import { Image, StyleSheet } from 'react-native';
@@ -27,6 +34,7 @@ export default function BackdropFade({ style, reverse = false, maxAlpha = 1 }) {
       importantForAccessibility="no-hide-descendants"
       style={[
         styles.fade,
+        reverse ? styles.fadeTop : styles.fadeBottom,
         style,
         {
           opacity: maxAlpha,
@@ -38,5 +46,10 @@ export default function BackdropFade({ style, reverse = false, maxAlpha = 1 }) {
 }
 
 const styles = StyleSheet.create({
-  fade: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  fade: {
+    position: 'absolute', left: 0, right: 0, width: '100%',
+    zIndex: 1,
+  },
+  fadeBottom: { bottom: 0 },
+  fadeTop: { top: 0 },
 });

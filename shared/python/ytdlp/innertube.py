@@ -5523,13 +5523,66 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
     # that loop reuses a local `thumbs` name for album/video covers,
     # which used to overwrite the header list and make the artist
     # banner vanish (or show the last shelf cover) (Davi 2026-12-26).
-    hero_thumbs = (((header.get("thumbnail") or {})
-                    .get("musicThumbnailRenderer") or {})
-                   .get("thumbnail") or {}).get("thumbnails") or []
-    if not hero_thumbs:
-        hero_thumbs = (((header.get("foregroundThumbnail") or {})
-                        .get("musicThumbnailRenderer") or {})
-                       .get("thumbnail") or {}).get("thumbnails") or []
+    def _header_thumbs(key):
+        node = header.get(key)
+        renderer = (node.get("musicThumbnailRenderer")
+                    if isinstance(node, dict) else None)
+        thumbnail = (renderer.get("thumbnail")
+                     if isinstance(renderer, dict) else None)
+        thumbs = (thumbnail.get("thumbnails")
+                  if isinstance(thumbnail, dict) else None)
+        return thumbs if isinstance(thumbs, list) else []
+
+    def _thumb_dim(value):
+        # Server dims are normally ints, but a malformed payload
+        # (string, list, null, bool) must not crash the artist
+        # page: unparseable means unknown (0), numeric strings
+        # still count.
+        if isinstance(value, bool):
+            return 0
+        try:
+            return max(0, int(float(value)))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    def _thumb_aspect(thumb):
+        width = _thumb_dim(thumb.get("width"))
+        height = _thumb_dim(thumb.get("height"))
+        return width / height if width > 0 and height > 0 else 0
+
+    # A wide banner photo beats a square foreground avatar even
+    # when the avatar rendition is larger: cover-cropping a square
+    # into the wide hero is the incomplete banner Davi reported
+    # (2026-12-27). Some header shapes carry the wide photo under
+    # a background/banner key, or only nested in the header, so
+    # look there before settling for the square.
+    hero_thumbs = []
+    for key in ("thumbnail", "backgroundThumbnail",
+                "bannerThumbnail", "foregroundThumbnail"):
+        hero_thumbs.extend(
+            t for t in _header_thumbs(key)
+            if isinstance(t, dict) and t.get("url"))
+    if not any(_thumb_aspect(t) > 1.3 for t in hero_thumbs):
+        for node in _walk(header):
+            renderer = node.get("musicThumbnailRenderer")
+            if not isinstance(renderer, dict):
+                continue
+            thumbnail = renderer.get("thumbnail")
+            nested = (thumbnail.get("thumbnails")
+                      if isinstance(thumbnail, dict) else None)
+            if not isinstance(nested, list):
+                continue
+            hero_thumbs.extend(
+                t for t in nested
+                if isinstance(t, dict) and t.get("url")
+                and _thumb_aspect(t) > 1.3)
+    wide_thumbs = [t for t in hero_thumbs if _thumb_aspect(t) > 1.3]
+    hero_thumb = max(
+        wide_thumbs or hero_thumbs,
+        key=lambda t: (_thumb_dim(t.get("width")),
+                       _thumb_dim(t.get("width"))
+                       * _thumb_dim(t.get("height"))),
+        default={})
     subscribed = None
     for node in _walk(header):
         button = node.get("subscribeButtonRenderer")
@@ -5634,13 +5687,14 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
             "monthlyListeners": monthly,
             "subscriberText": (candidate or {}).get("subtitle") or "",
             "description": description,
-            # Hero photo: widest thumbnail the header offers.
-            "thumbnail": (max(
-                (t for t in hero_thumbs
-                 if isinstance(t, dict) and t.get("url")),
-                key=lambda t: int(t.get("width") or 0),
-                default={}).get("url")
-                or (candidate or {}).get("thumbnail") or ""),
+            # Hero photo: widest wide thumbnail the header offers,
+            # with its real aspect so the UI can size the banner
+            # to the complete image instead of cropping it.
+            "thumbnail": (hero_thumb.get("url")
+                          or (candidate or {}).get("thumbnail") or ""),
+            "thumbnailWidth": _thumb_dim(hero_thumb.get("width")),
+            "thumbnailHeight": _thumb_dim(hero_thumb.get("height")),
+            "thumbnailAspect": round(_thumb_aspect(hero_thumb), 4),
             "avatar": (candidate or {}).get("thumbnail") or "",
             "subscribed": subscribed,
         },

@@ -84,7 +84,12 @@ test('windows shell keyboard, mouse and SMTC queue without remote focus', () => 
 test('adapter echoes generation, corrects optimistic state, no status polling', () => {
   const adapter = read('src/adapters/expo-av.windows.js');
   assert.match(adapter, /generation\}/);
-  assert.match(adapter, /status\?\.generation \|\| session\.generation/);
+  // Explicit generation only: generation 0/missing is a stale
+  // idle event, never re-stamped with the session generation.
+  assert.doesNotMatch(adapter, /status\?\.generation \|\| session\.generation/);
+  assert.match(adapter, /function dispatch\(status, generation = status\?\.generation, force = false\)/);
+  assert.match(adapter, /if \(!generation\) return false;/);
+  assert.match(adapter, /dispatch\(status, status\.generation\)/);
   assert.match(adapter, /scheduleNativeCorrection/);
   assert.match(adapter, /invalidateSession\(session\)/);
   assert.match(adapter, /owner\.generation !== generation/);

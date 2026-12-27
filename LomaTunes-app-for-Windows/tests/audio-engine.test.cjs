@@ -89,7 +89,6 @@ test('native gates: Testing identity, transition opt-in, video untouched', () =>
   const player = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(player, /lomatunes_identity::IsTesting\(\)/);
   assert.match(player, /AUDIO_ENGINE_UNAVAILABLE/);
-  assert.match(player, /AUDIO_ENGINE_NOT_LOADED/);
   assert.match(player, /ONLY audio mechanism in Testing/);
   // Video branch still WebVideoEngine; engine unloaded on flip.
   assert.match(player, /WebVideoEngine::Instance\(\)\.Load/);
@@ -127,6 +126,41 @@ test('ffmpeg payload: decoders and network added, LGPL kept', () => {
     assert.equal(hits.length, 1, `exactly one --enable-${kind}= flag`);
   }
   assert.equal(pin.license, 'LGPL-2.1-or-later');
+});
+
+test('idle engine status: not loaded, but no error anywhere', () => {
+  // Flipping to the videoclip unloads the engine on purpose;
+  // EngineNotLoadedJson used to report that idle state as an
+  // AUDIO_ENGINE_NOT_LOADED error, which JS treated as the clip
+  // load failing. Idle keeps isLoaded/isPlaying/isLoading false
+  // with error/errorCode/diagnostic all null.
+  const player = read(W + 'native/LomaTunesPlayer/PlayerEngine.cpp');
+  const idle = player.slice(
+    player.indexOf('std::string PlayerEngine::EngineNotLoadedJson()'),
+    player.indexOf('std::string PlayerEngine::EngineStatusJson'));
+  assert.match(idle, /\\"isLoaded\\":false,\\"isPlaying\\":false,\\"isLoading\\":false/);
+  assert.match(idle, /\\"generation\\":" << generation/);
+  assert.match(idle, /\\"mediaType\\":\\"audio\\",\\"audioEngine\\":true/);
+  assert.match(idle, /\\"transition\\":"/);
+  assert.match(idle, /\\"error\\":null,\\"errorCode\\":null,\\"diagnostic\\":null/);
+  assert.doesNotMatch(idle, /AUDIO_ENGINE_NOT_LOADED|Nenhuma faixa/);
+  // JS side of the same contract: an older native idle status
+  // (hot-updated bundle) normalizes to no error, while the real
+  // load failure below keeps its code and diagnostic.
+  const { statusError } = require('../src/adapters/playerLogic.cjs');
+  const normalized = normalizeStatus({
+    isLoaded: false, isPlaying: false, isLoading: false,
+    generation: 3, mediaType: 'audio', audioEngine: true,
+    error: 'Nenhuma faixa carregada no motor de audio.',
+    errorCode: 'AUDIO_ENGINE_NOT_LOADED',
+    diagnostic: { engine: 'loma-audio-engine', stage: 'command',
+      code: 'AUDIO_ENGINE_NOT_LOADED', nativeCode: 0, generation: 3 },
+  });
+  assert.equal(normalized.isLoaded, false);
+  assert.equal(normalized.error, null);
+  assert.equal(normalized.errorCode, null);
+  assert.equal(normalized.diagnostic, null);
+  assert.equal(statusError(normalized), null);
 });
 
 test('failure status: code/stage/message/diagnostic preserved', () => {

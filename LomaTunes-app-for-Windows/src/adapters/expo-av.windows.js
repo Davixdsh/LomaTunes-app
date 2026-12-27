@@ -45,9 +45,15 @@ async function call(method, ...args) {
   return normalizeStatus(await native()[method](...args));
 }
 
-function dispatch(status, generation = status?.generation || session.generation, force = false) {
-  // Native status echoes the JS generation supplied in the load request.
+function dispatch(status, generation = status?.generation, force = false) {
+  // Explicit generation only: native status echoes the JS
+  // generation supplied in the load request, and command paths
+  // pass theirs. Generation 0/missing is a stale idle event
+  // (no load owns it -- e.g. the audio engine after flipping
+  // to the clip); substituting session.generation let it pass
+  // as the current track and kill the videoclip. Discard it.
   // Late events from a previous track (or after unload) never reach the UI.
+  if (!generation) return false;
   if (!applyNativeStatus(session, generation, status)) return false;
   if (owner && owner.generation !== generation) return false;
   // No listener attached yet: do not consume the signature or the
@@ -126,8 +132,10 @@ function ensureEventBridge() {
     bridgeSubscriptions[event] = true;
     return true;
   };
-  eventBridgeSubscribed = subscribe('onPlaybackStatus',
-    raw => dispatch(normalizeStatus(raw)));
+  eventBridgeSubscribed = subscribe('onPlaybackStatus', raw => {
+    const status = normalizeStatus(raw);
+    dispatch(status, status.generation);
+  });
   subscribe('onMediaButton', raw => {
     let button = null;
     try { button = JSON.parse(raw)?.button; } catch (_) {}

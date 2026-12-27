@@ -844,7 +844,8 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.match(src, /if\(e\.repeat\) return;/);
   assert.doesNotMatch(src, /AcceleratorKeyPressed/);
   assert.match(win, /std::deque<bool> g_pendingToggles/);
-  assert.match(win, /QueueFullscreenKey\(wParam == VK_ESCAPE\)/);
+  assert.match(win, /HandleFullscreenKey\(wParam == VK_ESCAPE\)/);
+  assert.match(win, /return HandleFullscreenKey\(escape\);/);
   assert.match(win, /Exit-only, revalidated now/);
   // F11: counted toggles, separate restore queues, focus, DPI.
   assert.match(win, /DrainPendingToggles/);

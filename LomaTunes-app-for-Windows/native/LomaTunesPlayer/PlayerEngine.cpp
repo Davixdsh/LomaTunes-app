@@ -301,6 +301,11 @@ bool PlayerEngine::AudioEngineActive() {
 
 // Testing identity with no engine track loaded: audio commands
 // must not reach MediaPlayer (disabled/inaccessible for audio).
+// Idle is not a failure: flipping to the videoclip unloads the
+// engine on purpose, and reporting that as an error made JS
+// treat the clip load as failed (audio restored over a grey
+// surface). A retained real load failure still reports through
+// EngineStatusJson with its diagnostic (see StatusJson).
 std::string PlayerEngine::EngineNotLoadedJson() {
   uint64_t generation = 0;
   {
@@ -313,11 +318,7 @@ std::string PlayerEngine::EngineNotLoadedJson() {
       << ",\"mediaType\":\"audio\",\"audioEngine\":true"
       << ",\"transition\":"
       << AudioEngineFacade::Instance().Status().transitionJson
-      << ",\"error\":\"Nenhuma faixa carregada no motor de audio.\""
-      << ",\"errorCode\":\"AUDIO_ENGINE_NOT_LOADED\""
-      << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
-      << ",\"stage\":\"command\",\"code\":\"AUDIO_ENGINE_NOT_LOADED\""
-      << ",\"nativeCode\":0,\"generation\":" << generation << "}}";
+      << ",\"error\":null,\"errorCode\":null,\"diagnostic\":null}";
   return out.str();
 }
 

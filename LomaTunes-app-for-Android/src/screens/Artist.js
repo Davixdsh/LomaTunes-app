@@ -14,7 +14,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
-  ActivityIndicator, Image, Alert,
+  ActivityIndicator, Alert, useWindowDimensions,
 } from 'react-native';
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
@@ -22,6 +22,7 @@ import BackdropFade from '../components/BackdropFade';
 import { search, youtubeArtist, youtubeArtistSubscribe, youtubeRadio } from '../native/YtDlpBridge';
 import { normalizeName } from '../services/artistService';
 import { buildArtistMix } from '../services/artistMix';
+import { artistHeroHeight } from '../services/artistBanner';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { getHistory } from '../services/musicService';
 import { getUserId } from '../services/userService';
@@ -50,7 +51,8 @@ export default function ArtistScreen({ navigation, route }) {
   const [showAllTracks, setShowAllTracks] = useState(false);
   const [showFullDescription, setShowFullDescription] = useState(false);
   const [subscribed, setSubscribed] = useState(null);
-  const [failedHero, setFailedHero] = useState(() => new Set());
+  const [heroWidth, setHeroWidth] = useState(0);
+  const { width: windowWidth } = useWindowDimensions();
   const scrollRef = useRef(null);
   const offsetRef = useRef(0);
   const albumsScrollRef = useRef(null);
@@ -212,7 +214,9 @@ export default function ArtistScreen({ navigation, route }) {
     page?.thumbnail, page?.avatar,
     artistParam.artworkIsArtist ? artistParam.artworkUrl : null,
   ].filter(Boolean))];
-  const heroArtwork = heroCandidates.find((uri) => !failedHero.has(uri)) || null;
+  const heroArtwork = heroCandidates[0] || null;
+  const heroHeight = artistHeroHeight(
+    heroWidth || windowWidth, page?.thumbnailAspect);
   const displayName = page?.name || name || 'Artista';
   const listenersText = page?.monthlyListeners
     || (page?.subscriberText || '').replace(/^Artista\s*•\s*/i, '');
@@ -392,17 +396,28 @@ export default function ArtistScreen({ navigation, route }) {
       onScroll={(e) => { offsetRef.current = e.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16} showsVerticalScrollIndicator>
       {/* Hero photo with gradient into the page background. */}
-      <View style={styles.hero}>
+      <View style={[styles.hero, { height: heroHeight }]}
+        onLayout={(event) => {
+          const width = event.nativeEvent.layout.width;
+          if (width && Math.abs(width - heroWidth) > 1) {
+            setHeroWidth(width);
+          }
+        }}>
         {!!heroArtwork && (
-          <Image key={heroArtwork} source={{ uri: heroArtwork }}
+          <TrackArtwork uri={heroArtwork}
+            extraUris={heroCandidates.slice(1)}
             style={styles.heroImage} resizeMode="cover"
-            onError={() => setFailedHero((previous) => new Set(previous).add(heroArtwork))} />
+            highResolution transparentPlaceholder placeholderText="" />
         )}
         <BackdropFade reverse maxAlpha={0.45} style={styles.heroTopFade} />
         {/* Smooth gradient from the hero photo into the black page
             background (BackdropFade: no visible band lines). */}
         <BackdropFade style={styles.heroFade} />
+        {/* zIndex on the Focusable wrapper, not only the inner
+            button: the wrapper is the hero's child, so it is the
+            layer that must paint/hit-test above the fades. */}
         <Focusable id="artist-back" group="artist" order={0}
+          style={styles.backWrap}
           scrollRef={scrollRef} scrollOffsetRef={offsetRef}
           onPress={() => navigation.goBack()}>
           <TouchableOpacity focusable={false} style={styles.back}
@@ -538,23 +553,39 @@ export default function ArtistScreen({ navigation, route }) {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#121212' },
-  content: { paddingBottom: 46, width: '100%', maxWidth: 1500, alignSelf: 'center' },
+  // No width cap here: the banner bleeds edge to edge (Davi
+  // 2026-12-27, it stopped short of both sides inside the old
+  // 1500px column). The text sections below keep the cap.
+  content: { paddingBottom: 46, width: '100%' },
   hero: {
-    height: 340, justifyContent: 'flex-end', overflow: 'hidden',
+    width: '100%', justifyContent: 'flex-end', overflow: 'hidden',
     backgroundColor: '#282828',
   },
   heroImage: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
-  heroTopFade: { top: 0, bottom: undefined, height: 110 },
-  heroFade: { height: '72%' },
+  heroTopFade: { height: 110 },
+  // Full-height gradient: transparent at the top, fully the
+  // #121212 page background at the bottom edge, so the photo
+  // dissolves into the page with no hard line (BackdropFade's
+  // single stretched PNG, no band edges).
+  heroFade: { height: '100%' },
+  backWrap: { zIndex: 2 },
   back: {
     position: 'absolute', top: 14, left: 16, paddingVertical: 6,
-    paddingRight: 16,
+    paddingRight: 16, zIndex: 2,
   },
   backText: { color: '#fff', fontSize: 16, fontWeight: '600' },
-  heroText: { paddingHorizontal: 24, paddingBottom: 18 },
+  // Name/listeners stay aligned with the capped text column
+  // below while the photo itself bleeds full width.
+  heroText: {
+    paddingHorizontal: 24, paddingBottom: 18, zIndex: 2,
+    width: '100%', maxWidth: 1500, alignSelf: 'center',
+  },
   name: { color: '#fff', fontSize: 40, fontWeight: 'bold' },
   listeners: { color: '#e0e0e0', fontSize: 15, marginTop: 6 },
-  descriptionBox: { paddingHorizontal: 24, paddingTop: 14 },
+  descriptionBox: {
+    paddingHorizontal: 24, paddingTop: 14, width: '100%',
+    maxWidth: 1500, alignSelf: 'center',
+  },
   description: { color: '#b3b3b3', fontSize: 14, lineHeight: 20 },
   moreText: {
     color: '#fff', fontSize: 13, fontWeight: '700', marginTop: 6,
@@ -562,7 +593,8 @@ const styles = StyleSheet.create({
   },
   actionsRow: {
     flexDirection: 'row', flexWrap: 'wrap', gap: 12,
-    paddingHorizontal: 24, paddingTop: 18,
+    paddingHorizontal: 24, paddingTop: 18, width: '100%',
+    maxWidth: 1500, alignSelf: 'center',
   },
   actionButton: {
     backgroundColor: '#2a2a2a', borderRadius: 999,
@@ -571,7 +603,10 @@ const styles = StyleSheet.create({
   actionPrimary: { backgroundColor: '#fff' },
   actionText: { color: '#fff', fontSize: 15, fontWeight: '600' },
   actionPrimaryText: { color: '#000', fontSize: 15, fontWeight: '700' },
-  section: { paddingHorizontal: 24, paddingTop: 28 },
+  section: {
+    paddingHorizontal: 24, paddingTop: 28, width: '100%',
+    maxWidth: 1500, alignSelf: 'center',
+  },
   sectionHeader: {
     flexDirection: 'row', justifyContent: 'space-between',
     alignItems: 'center', marginBottom: 14,
