@@ -814,7 +814,7 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.match(src, /isCurrentCore/);
   assert.match(src, /webvideo process recovery navigate/);
   assert.match(src, /clearing=true/);
-  assert.match(src, /AcceleratorKeyPressed/);
+  assert.match(src, /fullscreenkey/);
   // Superseding load cancels the parked clip; generation and
   // op sequence claimed at entry, shared load/unload.
   assert.match(src, /CancelPendingLoad\(\)/);
@@ -838,9 +838,11 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.match(eng, /superseded-before-web-load/);
   assert.match(eng, /superseded-before-attempt/);
   assert.match(eng, /superseded-audio-state/);
-  // AcceleratorKeyPressed auto-repeat filtered; Esc typed
-  // exit-only and revalidated at drain, F11 toggles.
-  assert.match(src, /PhysicalKeyStatus\(\)\.WasKeyDown\(\)/);
+  // Page keydown forwards F11/Esc (WinUI WebView2 exposes no
+  // controller AcceleratorKeyPressed), auto-repeat filtered
+  // page-side; Esc typed exit-only, revalidated at drain.
+  assert.match(src, /if\(e\.repeat\) return;/);
+  assert.doesNotMatch(src, /AcceleratorKeyPressed/);
   assert.match(win, /std::deque<bool> g_pendingToggles/);
   assert.match(win, /QueueFullscreenKey\(wParam == VK_ESCAPE\)/);
   assert.match(win, /Exit-only, revalidated now/);

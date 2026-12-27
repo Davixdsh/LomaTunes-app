@@ -72,6 +72,11 @@ window.__lomaPost=function(o){try{chrome.webview.postMessage(JSON.stringify(o));
 window.addEventListener('error',function(e){
   window.__lomaPost({type:'pageerror',generation:0,code:'WEBVIDEO_PAGE_ERROR',
     name:(e&&e.error&&e.error.name)||'Error'});});
+window.addEventListener('keydown',function(e){
+  if(e.repeat) return;
+  if(e.key==='F11'||e.key==='Escape'){ e.preventDefault();
+    window.__lomaPost({type:'fullscreenkey',generation:0,
+      escape:e.key==='Escape'}); }});
 window.addEventListener('unhandledrejection',function(e){
   window.__lomaPost({type:'pageerror',generation:0,code:'WEBVIDEO_PAGE_ERROR',
     name:(e&&e.reason&&e.reason.name)||'Rejection'});});
@@ -1416,7 +1421,6 @@ void WebVideoEngine::Detach(
   m_download.revoke();
   m_permission.revoke();
   m_resourceRequested.revoke();
-  m_acceleratorKey.revoke();
   player_log::Write("webvideo detach");
   // JS must learn the surface is gone (restore audio / clear
   // the clip UI), not only the parked Load waiter.
@@ -1582,35 +1586,6 @@ void WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
         try {
           if (!isCurrentCore()) return;
           OnPageMessage(winrt::to_string(args.TryGetWebMessageAsString()));
-        } catch (...) {
-        }
-      });
-  // F11/Esc while the WebView2 child holds focus: the window
-  // subclass never sees keys delivered to another process, so
-  // the core forwards them to the window's registered toggle.
-  m_acceleratorKey = core.AcceleratorKeyPressed(
-      winrt::auto_revoke,
-      [this, isCurrentCore](
-          webview2::CoreWebView2 const&,
-          webview2::CoreWebView2AcceleratorKeyPressedEventArgs const& args) {
-        try {
-          if (!isCurrentCore() ||
-              args.KeyEventKind() !=
-                  webview2::CoreWebView2KeyEventKind::KeyDown ||
-              // Auto-repeat: holding F11/Esc re-fires KeyDown
-              // with WasKeyDown set; each repeat toggled full
-              // screen again (the window subclass filters the
-              // same repeat via WM_KEYDOWN lParam bit 30).
-              args.PhysicalKeyStatus().WasKeyDown())
-            return;
-          uint32_t const key = args.VirtualKey();
-          if (key != VK_F11 && key != VK_ESCAPE) return;
-          std::function<bool(bool)> callback;
-          {
-            std::lock_guard lock(m_mutex);
-            callback = m_onFullscreenKey;
-          }
-          if (callback && callback(key == VK_ESCAPE)) args.Handled(true);
         } catch (...) {
         }
       });
@@ -1838,6 +1813,19 @@ void WebVideoEngine::OnPageMessage(std::string json) {
     return;
   }
   auto type = Str(message, L"type");
+  if (type == "fullscreenkey") {
+    // F11/Esc from inside the clip surface: the WinUI WebView2
+    // element exposes no CoreWebView2Controller, so the page
+    // forwards the key (auto-repeat filtered page-side) and the
+    // window callback decides toggle vs exit-only.
+    std::function<bool(bool)> callback;
+    {
+      std::lock_guard lock(m_mutex);
+      callback = m_onFullscreenKey;
+    }
+    if (callback) callback(Bool(message, L"escape", false));
+    return;
+  }
   auto generation =
       static_cast<uint64_t>(Num(message, L"generation", 0));
   bool ended = false;

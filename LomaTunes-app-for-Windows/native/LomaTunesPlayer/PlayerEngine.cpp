@@ -972,7 +972,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
   }
   if (staleOp) {
     player_log::Write("load_rejected reason=stale-op-sequence");
-    co_return winrt::hstring(StatusJson());
+    co_return winrt::to_hstring(StatusJson());
   }
   // Cancel incumbent before waiting, else it runs to timeout:
   // generation bump wakes MediaPlayer waits, CancelPendingLoad
@@ -1004,7 +1004,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
     }
     if (supersededQueued) {
       player_log::Write("load_cancelled reason=superseded-while-queued");
-      co_return winrt::hstring(StatusJson());
+      co_return winrt::to_hstring(StatusJson());
     }
   }
   // Revalidation for every branch below: the queue check above

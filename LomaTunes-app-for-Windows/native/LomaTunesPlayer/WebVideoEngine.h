@@ -237,8 +237,6 @@ class WebVideoEngine {
       PermissionRequested_revoker m_permission;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
       WebResourceRequested_revoker m_resourceRequested;
-  winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
-      AcceleratorKeyPressed_revoker m_acceleratorKey;
 };
 
 }  // namespace lomatunes
