@@ -117,7 +117,7 @@ test('installer skips the Python payload download when already current', () => {
   const iss = read('installer/install-prerequisites.ps1') + read('installer/LomaTunes.nsi');
   assert.match(iss, /\.payload-sha256/);
   assert.match(iss, /current/);
-  assert.match(iss, /Set-Content -Path \$marker/);
+  assert.match(iss, /Set-Content -Path \$pendingMarker/);
   // Disposable caches still cleared; user data still preserved.
   assert.match(iss, /audio_cache/);
   assert.doesNotMatch(iss, /RMDir \/r \"\$LOCALAPPDATA\\LomaTunes\\offline\"/);
@@ -151,6 +151,14 @@ test('distribution ships the updater and workflow publishes delta assets', () =>
   assert.match(workflow, /LomaTunes-Update-\$version\.zip/);
   assert.match(workflow, /update-manifest-\$version\.json/);
   assert.match(workflow, /gh release create \$tag @assets/);
+  // Delta generation is main-only (Testing never self-updates),
+  // and the publish step recomputes $setupName: PowerShell
+  // variables do not survive across workflow steps.
+  assert.match(workflow,
+    /Generate update manifest and delta package[\s\S]{0,400}inputs\.app_variant == 'main'/);
+  const publish = workflow.slice(
+    workflow.indexOf('Publish prerelease with installer'));
+  assert.match(publish, /\$setupName = "LomaTunes-Setup-\$version\.exe"/);
 });
 
 test('delta carries the new ffmpeg folder (manifest, zip, updater)', () => {

@@ -117,11 +117,19 @@ if (-not (Test-WebView2Runtime)) {
   }
 }
 
+$pendingMarker = $null
 if ($Mode -eq 'online') {
   $marker = Join-Path $Destination 'python\.payload-sha256'
+  # Marker + dll alone proved too little: a tree with the marker
+  # and python312.dll but a gutted stdlib (partial delete,
+  # antivirus quarantine) read as current and was never
+  # repaired. Require the stdlib entry points the app imports
+  # at startup too.
   $current = (Test-Path $marker) -and
     ((Get-Content $marker -Raw).Trim().ToLowerInvariant() -eq $PythonSha256.ToLowerInvariant()) -and
-    (Test-Path (Join-Path $Destination 'python\python312.dll'))
+    (Test-Path (Join-Path $Destination 'python\python312.dll')) -and
+    (Test-Path (Join-Path $Destination 'python\Lib\encodings\__init__.py')) -and
+    (Test-Path (Join-Path $Destination 'python\Lib\site-packages'))
   if (-not $current) {
     # Download, hash-verify and extract to staging BEFORE touching
     # the installed Python tree: the old order deleted python\
@@ -153,7 +161,13 @@ if ($Mode -eq 'online') {
       if (-not (Test-Path (Join-Path $Destination 'python\python312.dll'))) {
         throw 'Downloaded Python components are incomplete.'
       }
-      Set-Content -Path $marker -Value $PythonSha256.ToLowerInvariant() -NoNewline
+      # Marker is written only after Remove-LegacyPythonPackages
+      # and Copy-PythonDlls below also succeed (see $pendingMarker
+      # at the end): writing it here marked a payload current
+      # even when those steps then failed, so the next install
+      # skipped the download over a tree that still carried the
+      # legacy packages / lacked the root DLLs.
+      $pendingMarker = $marker
     } catch {
       if (Test-Path $pythonDir) {
         Remove-Item $pythonDir -Recurse -Force -ErrorAction SilentlyContinue
@@ -161,11 +175,20 @@ if ($Mode -eq 'online') {
       if (Test-Path $pythonBackup) { Move-Item $pythonBackup $pythonDir }
       throw
     }
-    if (Test-Path $pythonBackup) { Remove-Item $pythonBackup -Recurse -Force }
-    Remove-Item $staging -Recurse -Force
+    # Cleanup after success must not abort the install: the new
+    # tree already verified in place, so a locked backup/staging
+    # leftover in TEMP is cosmetic, not a failed prerequisite.
+    try {
+      if (Test-Path $pythonBackup) { Remove-Item $pythonBackup -Recurse -Force -ErrorAction Stop }
+    } catch {}
+    try { Remove-Item $staging -Recurse -Force -ErrorAction Stop } catch {}
+    try { Remove-Item $zip -Force -ErrorAction Stop } catch {}
   }
 }
 Remove-LegacyPythonPackages
 Copy-PythonDlls
+if ($pendingMarker) {
+  Set-Content -Path $pendingMarker -Value $PythonSha256.ToLowerInvariant() -NoNewline
+}
 
 try { Stop-Transcript | Out-Null } catch {}

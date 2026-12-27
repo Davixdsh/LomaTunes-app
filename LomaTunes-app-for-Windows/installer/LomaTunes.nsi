@@ -328,12 +328,21 @@ FunctionEnd
 Function ${un}KillOrphanFFmpeg
   ; Path via environment, never interpolated: an apostrophe in
   ; the user profile path would break the PowerShell string.
+  ; Retry like the app kill loop (20 x 250ms): one attempt +
+  ; 250ms aborted the install whenever ffmpeg was slow to die
+  ; or respawned by a dying app instance. Still fails closed:
+  ; only a verified-empty process list lets the install proceed.
   System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_INSTDIR", t "$INSTDIR")'
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$target = Join-Path $$env:LOMATUNES_INSTDIR $\'ffmpeg\ffmpeg.exe$\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target }) { exit 1 }"'
-  Pop $R4
-  Pop $R5
-  StrCmp $R4 "0" orphanFFmpegGone
-    Abort "$(closeAppFailed)"
+  StrCpy $R6 0
+  orphanFFmpegKillLoop:
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$target = Join-Path $$env:LOMATUNES_INSTDIR $\'ffmpeg\ffmpeg.exe$\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target }) { exit 1 }"'
+    Pop $R4
+    Pop $R5
+    StrCmp $R4 "0" orphanFFmpegGone
+    IntOp $R6 $R6 + 1
+    IntCmp $R6 20 orphanFFmpegKillFailed orphanFFmpegKillLoop orphanFFmpegKillLoop
+    orphanFFmpegKillFailed:
+      Abort "$(closeAppFailed)"
   orphanFFmpegGone:
 FunctionEnd
 !macroend
@@ -347,19 +356,26 @@ FunctionEnd
 ; the running app) still untouched.
 Function VerifyFFmpegPayload
   ClearErrors
-  RMDir /r "$TEMP\lomatunes-ffmpeg-verify"
-  SetOutPath "$TEMP\lomatunes-ffmpeg-verify"
+  ; Unique temp dir per installer run (GetTempFileName reserves
+  ; a name atomically; the file is deleted and the name reused
+  ; as the folder): the old fixed path collided with a second
+  ; concurrent installer and with a stale locked folder from a
+  ; crashed run, failing verification for an unrelated reason.
+  System::Call 'kernel32::GetTempFileName(t "$TEMP", t "ltv", i 0, t .R6) i .R7'
+  StrCmp $R7 "0" ffmpegPayloadBad
+  Delete "$R6"
+  SetOutPath "$R6"
   File "${DISTDIR}\ffmpeg\ffmpeg.exe"
   File "${DISTDIR}\ffmpeg\LICENSE.txt"
   File "${DISTDIR}\ffmpeg\FFMPEG-NOTICE.txt"
   File "${DISTDIR}\ffmpeg\ffmpeg.exe.sha256"
   IfErrors ffmpegPayloadBad ffmpegPayloadExtracted
   ffmpegPayloadExtracted:
-  System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_FFMPEG_VERIFY", t "$TEMP\lomatunes-ffmpeg-verify")'
+  System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_FFMPEG_VERIFY", t "$R6")'
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:LOMATUNES_FFMPEG_VERIFY; $$hash = (Get-FileHash -LiteralPath (Join-Path $$dir $\'ffmpeg.exe$\') -Algorithm SHA256).Hash.ToLowerInvariant(); $$recorded = (Get-Content -LiteralPath (Join-Path $$dir $\'ffmpeg.exe.sha256$\') -Raw).Trim().ToLowerInvariant(); if ($$hash -ne $$recorded) { exit 1 }; $$version = & (Join-Path $$dir $\'ffmpeg.exe$\') -version 2>&1 | Out-String; if (-not $$version.Contains($\'ffmpeg version ${FFMPEG_VERSION}$\')) { exit 1 }; if ($$version -match $\'--enable-gpl|--enable-nonfree$\') { exit 1 }; $$notice = Get-Content -LiteralPath (Join-Path $$dir $\'FFMPEG-NOTICE.txt$\') -Raw; if (-not $$notice.Contains($\'FFmpeg ${FFMPEG_VERSION}$\') -or -not $$notice.Contains($\'LomaAudioEngine$\')) { exit 1 }; $$license = Get-Content -LiteralPath (Join-Path $$dir $\'LICENSE.txt$\') -Raw; if ($$license -notmatch $\'GNU LESSER GENERAL PUBLIC LICENSE$\') { exit 1 }"'
   Pop $R4
   Pop $R5
-  RMDir /r "$TEMP\lomatunes-ffmpeg-verify"
+  RMDir /r "$R6"
   StrCmp $R4 "0" ffmpegPayloadOk
   ffmpegPayloadBad:
     Abort "$(ffmpegIncomplete)"

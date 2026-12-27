@@ -42,12 +42,14 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
   // Esc only leaves full screen; windowed Esc keeps its JS meaning.
   assert.match(proc, /wParam == VK_ESCAPE && isFullscreen/);
   assert.match(proc, /!\(lParam & \(1LL << 30\)\)/);
-  // Presses are counted, not coalesced (two rapid F11s are
-  // enter+leave), deferred off the proc; a failed post uncounts.
-  assert.match(proc, /g_pendingToggles\.fetch_add\(1\)/);
+  // Presses are queued typed, not coalesced (two rapid F11s
+  // are enter+leave; Esc stays exit-only, revalidated at
+  // drain), deferred off the proc; a failed post drops it.
+  assert.match(proc, /QueueFullscreenKey\(wParam == VK_ESCAPE\)/);
   assert.match(proc, /PostToUi\(g_toggleQueued, \[\] \{ DrainPendingToggles\(\); \}\)/);
-  assert.match(proc, /g_pendingToggles\.fetch_sub\(1\)/);
-  assert.match(src, /while \(\(pending = g_pendingToggles\.exchange\(0\)\) > 0\)/);
+  assert.match(proc, /DropLastFullscreenKey\(\)/);
+  assert.match(src, /while \(DequeueFullscreenKey\(escape\)\)/);
+  assert.match(src, /Exit-only, revalidated now/);
   assert.doesNotMatch(src, /SetWindowsHookExW/);
   assert.doesNotMatch(src, /SetWindowsHookExW\(WH_KEYBOARD/);
   const toggle = src.slice(src.indexOf('void ToggleFullscreen()'),

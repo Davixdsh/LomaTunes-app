@@ -361,7 +361,12 @@ test('hot update: fingerprint covers FFmpeg/distribution build scripts', () => {
     'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1',
     'LomaTunes-app-for-Windows/scripts/prepare-distribution.ps1',
     'LomaTunes-app-for-Windows/scripts/prepare-python-runtime.ps1',
+    'LomaTunes-app-for-Windows/scripts/download-prereqs.ps1',
+    'LomaTunes-app-for-Windows/package-lock.json',
+    'LomaTunes-app-for-Windows/app.json',
   ]) {
     assert.ok(tool.includes(rel), `fingerprint must cover ${rel}`);
   }
+  // Workflows shape the native build/installer too.
+  assert.match(tool, /addTree\('\.github\/workflows'\)/);
 });

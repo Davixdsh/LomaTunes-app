@@ -123,7 +123,7 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
     hookBody.indexOf('ApplyWindowChrome'),
     'chrome only inside the deferred DPI work');
   assert.match(hookBody, /g_dpiSuggestedRect = suggested/);
-  assert.match(hookBody, /g_pendingToggles\.fetch_add\(1\)/);
+  assert.match(hookBody, /QueueFullscreenKey\(wParam == VK_ESCAPE\)/);
   assert.match(hookBody, /DrainPendingToggles\(\)/);
   // Leaving stops settle first and maximizes deferred.
   const toggle = src.slice(src.indexOf('void ToggleFullscreen()'),

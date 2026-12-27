@@ -336,8 +336,11 @@ jobs:
       # to the full Setup when the delta does not apply. Online
       # variant only: the offline distribution embeds Python, whose
       # tree is not part of the delta contract.
+      # Main only: Testing never self-updates (its installer
+      # drops LomaTunes-Update.ps1) and must not ship a delta
+      # manifest naming the main version over the Testing dist.
       - name: Generate update manifest and delta package
-        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'online'
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'online' && inputs.app_variant == 'main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -713,6 +716,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          # Recompute here: $setupName was set in the NSIS build
+          # step, and PowerShell variables do not survive across
+          # steps -- the publish step read an empty name and
+          # hashed/released "installer\Output\".
+          $setupName = "LomaTunes-Setup-$version.exe"
           $setup = "installer\Output\$setupName"
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
           "$hash  $setupName" | Set-Content "installer\Output\$setupName.sha256"

@@ -134,7 +134,12 @@ if ($vcCopied.Count -eq 0) {
 # missing or breaking it passed this check and only failed when a
 # clip was opened on a user's machine.
 $embedPython = "$OutDir\python.exe"
-$verify = "import sys, pkgutil, importlib; sys.path.insert(0, r'$appDir'); import ytdlp; mods = sorted(m.name for m in pkgutil.iter_modules(ytdlp.__path__)); [importlib.import_module('ytdlp.' + m) for m in mods]; assert 'windows_video' in mods, mods; print('embed-ok', sys.version.split()[0], ','.join(mods))"
+# Path via environment, never interpolated into the Python
+# string: an apostrophe in the checkout/profile path
+# (C:\Users\O'Brien\...) broke the r'...' literal and the
+# verification died with a SyntaxError on a healthy runtime.
+$env:LOMATUNES_VERIFY_APP_DIR = $appDir
+$verify = "import os, sys, pkgutil, importlib; sys.path.insert(0, os.environ['LOMATUNES_VERIFY_APP_DIR']); import ytdlp; mods = sorted(m.name for m in pkgutil.iter_modules(ytdlp.__path__)); [importlib.import_module('ytdlp.' + m) for m in mods]; assert 'windows_video' in mods, mods; print('embed-ok', sys.version.split()[0], ','.join(mods))"
 & $embedPython -c $verify
 if ($LASTEXITCODE -ne 0) { throw "Embedded runtime verification failed (imports/.pyd)" }
 $pyd = Get-ChildItem $sitePackages -Recurse -Filter '*.pyd' -ErrorAction SilentlyContinue

@@ -384,6 +384,13 @@ test('FFmpeg payload verified before overwrite; orphan ffmpeg killed; notice acc
   assert.match(nsi, /Join-Path \$\$env:LOMATUNES_INSTDIR \$\\'ffmpeg\\ffmpeg\.exe\$\\'/);
   assert.match(nsi, /Call KillOrphanFFmpeg/);
   assert.match(nsi, /Call un\.KillOrphanFFmpeg/);
+  // Orphan-ffmpeg kill retries like the app kill loop, and the
+  // payload-verify temp dir is unique per run (no fixed path
+  // colliding with a concurrent/crashed installer).
+  assert.match(nsi, /orphanFFmpegKillLoop/);
+  assert.match(nsi, /IntCmp \$R6 20 orphanFFmpegKillFailed/);
+  assert.match(nsi, /GetTempFileName\(t "\$TEMP", t "ltv"/);
+  assert.doesNotMatch(nsi, /lomatunes-ffmpeg-verify/);
   assert.doesNotMatch(nsi, /taskkill \/IM "ffmpeg\.exe"/);
   // Post-overwrite notice/sidecar/windows_video must have landed.
   assert.match(nsi, /IfFileExists "\$INSTDIR\\ffmpeg\\FFMPEG-NOTICE\.txt"/);
@@ -410,4 +417,17 @@ test('FFmpeg payload verified before overwrite; orphan ffmpeg killed; notice acc
   const prep = read('scripts/prepare-python-runtime.ps1');
   assert.match(prep, /pkgutil\.iter_modules/);
   assert.match(prep, /'windows_video' in mods/);
+  // Verify path travels via environment: an apostrophe in the
+  // checkout path must not break the Python string literal.
+  assert.match(prep, /LOMATUNES_VERIFY_APP_DIR/);
+  assert.doesNotMatch(prep, /r'\$appDir'/);
+  // Payload marker lands only after legacy removal + DLL copy
+  // succeed; post-success cleanup cannot abort the install;
+  // $current requires more than marker + dll.
+  const prereq = read('installer/install-prerequisites.ps1');
+  assert.ok(prereq.indexOf('Remove-LegacyPythonPackages\nCopy-PythonDlls')
+    < prereq.indexOf('Set-Content -Path $pendingMarker'),
+    'marker must be written after legacy removal/DLL copy');
+  assert.match(prereq, /Cleanup after success must not abort/);
+  assert.match(prereq, /Lib\\encodings\\__init__\.py/);
 });

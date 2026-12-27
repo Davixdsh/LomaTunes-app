@@ -127,6 +127,10 @@ export function nativeFingerprint() {
              !rel.endsWith('.g.targets'));
   addTree('LomaTunes-app-for-Windows/installer',
     (rel) => !rel.includes('/Output/') && !rel.includes('/prereqs/'));
+  // Workflows decide how the native binary/installer are built
+  // (flags, staging, identity defines): a workflow-only change
+  // produced a different installer under the same fingerprint.
+  addTree('.github/workflows');
   addTree('LomaTunes-app-for-Windows/src/specs');
   addTree('LomaTunes-app-for-Windows/patches');
   // Bundled binary assets cannot hot-update either.
@@ -150,7 +154,16 @@ export function nativeFingerprint() {
     'LomaTunes-app-for-Windows/tools/build-ffmpeg.ps1',
     'LomaTunes-app-for-Windows/scripts/prepare-distribution.ps1',
     'LomaTunes-app-for-Windows/scripts/prepare-python-runtime.ps1',
+    // Prerequisite downloads (runtime/WebView2 installers the
+    // offline setup embeds) are native payload too.
+    'LomaTunes-app-for-Windows/scripts/download-prereqs.ps1',
     'LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs',
+    // Resolved dependency tree + app identity config: package
+    // .json deps alone missed a lockfile-only resolution change
+    // (different native module bytes), and app.json carries
+    // identity a hot bundle cannot replace.
+    'LomaTunes-app-for-Windows/package-lock.json',
+    'LomaTunes-app-for-Windows/app.json',
   ]) {
     const file = path.join(repoRoot, rel);
     if (fs.existsSync(file)) add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));
