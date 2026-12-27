@@ -235,14 +235,14 @@ test('provider-blocked backoff probes Next #1 instead of breaking prepare', () =
   assert.match(prefetch, /nextOneAudioState/);
   // Audio success closes the breaker; backoff waits do not
   // consume the retry cap.
-  assert.match(prefetch, /resetCircuitBreaker\(\);\n      logEvent\('PREFETCH', 'Circuito de pré-carga fechado por extração de áudio'/);
+  assert.match(prefetch, /resetCircuitBreaker\(\);\r?\n\s+logEvent\('PREFETCH', 'Circuito de pré-carga fechado por extração de áudio'/);
   assert.match(prefetch, /countAttempt = true/);
   // Extraction duration survives prefetch -> prepareNext.
   assert.match(prefetch, /duration: Number\(result\.duration/);
   assert.match(android('src/services/prefetchState.js'),
     /duration: Number\(state\.duration/);
   assert.match(android('src/utils/audioTransitionController.js'),
-    /parseTrackDurationMs\(nextTrack\)\n        \|\| parseTrackDurationMs\(stream\)/);
+    /parseTrackDurationMs\(nextTrack\)\s*\|\| parseTrackDurationMs\(stream\)/);
   // A held planned pair survives transient extraction-not-ready.
   const playback = android('src/screens/player/usePlayerPlayback.js');
   assert.match(playback, /heldPair/);
