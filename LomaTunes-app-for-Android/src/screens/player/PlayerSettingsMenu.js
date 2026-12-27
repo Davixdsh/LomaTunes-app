@@ -140,7 +140,7 @@ function DurationSlider({
   );
 }
 
-export default function PlayerSettingsMenu({ visible, anchor, track, onClose, onLyricsPickerChange }) {
+export default function PlayerSettingsMenu({ visible, anchor, track, onClose, onLyricsPickerChange, onAddToPlaylist }) {
   const [lyricsVisible, setLyricsVisible] = useState(false);
   const [transitionLeadMs, setLeadState] = useState(TRANSITION_LEAD_DEFAULT_MS);
   // Not loaded yet: show off, never the new-profile Crossfade
@@ -219,7 +219,7 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
   // rows that will render (a duration slider adds ~64 DIP).
   const panelNeededHeight = panelContentHeight > 0
     ? panelContentHeight + 16
-    : (audioTransitionMode === 'off' ? 336 : 400);
+    : (audioTransitionMode === 'off' ? 376 : 440);
   let panelStyle;
   let panelMaxHeight;
   if (anchor && anchor.width > 0) {
@@ -496,6 +496,10 @@ export default function PlayerSettingsMenu({ visible, anchor, track, onClose, on
             }}
             scrollEventThrottle={16}
           >
+            {!!onAddToPlaylist && !!track && row('add-to-playlist', '＋', 'Salvar na playlist', () => {
+              onClose();
+              onAddToPlaylist();
+            })}
             {row('lyrics', '♪', 'Configurar letras', () => {
               setLyricsVisible(true);
               if (onLyricsPickerChange) onLyricsPickerChange(true);

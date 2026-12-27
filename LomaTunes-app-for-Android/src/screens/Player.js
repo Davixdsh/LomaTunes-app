@@ -918,7 +918,7 @@ export default function PlayerScreen({ route, navigation }) {
       setQueueSource(queueMetaRef.current.radioSource);
       queueMetaRef.current.generation += 1;
       beginIdentification(existingTrack);
-      if (savedAt < 0 && queueAt < 0 && !isPlaylistQueue) rebuildQueueAround(existingTrack, 1);
+      if (savedAt < 0 && queueAt < 0 && !isPlaylistQueue) rebuildQueueAround(existingTrack, 1, { preserveFuture: true });
       scheduleQueuePrefetch();
       restartControlsTimer();
     } else if (initialTrack) {
@@ -930,7 +930,7 @@ export default function PlayerScreen({ route, navigation }) {
       queueRef.current = seedQueue;
       queueIndexRef.current = initialIndex;
       const kickOff = async () => {
-        const queueBuild = initialQueue.length ? Promise.resolve() : rebuildQueueAround(initialTrack, 1);
+        const queueBuild = initialQueue.length ? Promise.resolve() : rebuildQueueAround(initialTrack, 1, { preserveFuture: true });
         await loadAndPlay(initialTrack, initialMediaType, { directVideo: initialMediaType === 'video' });
         await queueBuild;
         scheduleQueuePrefetch();
@@ -946,10 +946,18 @@ export default function PlayerScreen({ route, navigation }) {
       isPlayingRef.current = existingStatus.isPlaying;
       setPosition(existingStatus.position || 0);
       setDuration(existingStatus.duration || 0);
-      setQueue([existingTrack]);
-      setQueueIndex(0);
-      queueRef.current = [existingTrack];
-      queueIndexRef.current = 0;
+      const savedElse = restorePlayerQueueSession({
+        profileId: getActiveProfileId(), trackUri: existingTrack.uri });
+      const savedElseAt = savedElse
+        ? savedElse.queue.findIndex((item) => sameTrack(item, existingTrack)) : -1;
+      const elseQueue = savedElseAt >= 0 ? savedElse.queue : [existingTrack];
+      const elseIndex = savedElseAt >= 0 ? savedElseAt : 0;
+      setQueue(elseQueue);
+      setQueueIndex(elseIndex);
+      queueRef.current = elseQueue;
+      queueIndexRef.current = elseIndex;
+      playlistQueueRef.current = savedElseAt >= 0
+        ? savedElse.isPlaylistQueue : playlistQueueRef.current;
       queueMetaRef.current.seedKey = trackIdentityKey(existingTrack) || existingTrack.uri || null;
       queueMetaRef.current.seedTrack = existingTrack;
       queueMetaRef.current.generation += 1;
@@ -1037,26 +1045,10 @@ export default function PlayerScreen({ route, navigation }) {
     />
   );
 
-  // "Adicionar à playlist" button (replaces the old mute button). Opens a
-  // 100% internal LomaTunes window, keeping the song playing.
+  // Add-to-playlist lives only in the three-dot menu (Davi
+  // 2026-12-26); no standalone playlist button in the Player.
   const addToPlaylistControl = (
     <>
-    <Focusable
-      id="player-add-playlist"
-      group="player"
-      order={5}
-      {...scrollProps}
-      onPress={openAddToPlaylist}
-    >
-      <TouchableOpacity
-        focusable={false}
-        onPress={openAddToPlaylist}
-        style={styles.muteButton}
-        accessibilityLabel="Adicionar à playlist"
-      >
-        <Text style={styles.muteButtonText}>＋</Text>
-      </TouchableOpacity>
-    </Focusable>
     {isMiniPlayerAvailable() && (
       <Focusable
         id="player-miniplayer"
@@ -1121,6 +1113,7 @@ export default function PlayerScreen({ route, navigation }) {
       anchor={playerSettingsAnchor}
       track={currentTrack}
       onClose={closePlayerSettingsMenu}
+      onAddToPlaylist={openAddToPlaylist}
       onLyricsPickerChange={(open) => {
         playerLyricsPickerOpenRef.current = open;
         playerSettingsMenuVisibleRef.current = open

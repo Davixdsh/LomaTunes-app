@@ -23,6 +23,8 @@ import {
   FlatList,
 } from 'react-native';
 import styles from './Home.styles';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getActiveProfileId } from '../services/profileService';
 
 import MusicCard from '../components/MusicCard';
 import TrackArtwork from '../components/TrackArtwork';
@@ -233,6 +235,21 @@ export default function HomeScreen({ navigation }) {
       setAccountRecs(normalized);
       setAccountShelves(normalizedShelves);
       setRecMeta({loading: false, notice: '', ...meta});
+      // Persist the last good Home per profile: next app open
+      // paints recommendations instantly from disk while the
+      // network refresh runs behind it (Davi 2026-12-26: Home
+      // recommendations took too long to load).
+      const accountMeta = meta.source === 'web-music' || meta.source === 'oauth-tv';
+      if ((normalized.length || normalizedShelves.length)
+        && (accountMeta || !accountAttempted)) {
+        AsyncStorage.setItem(
+          `home-recs-cache:${getActiveProfileId()}`,
+          JSON.stringify({at: Date.now(), tracks: normalized,
+            shelves: normalizedShelves,
+            meta: {title: meta.title, subtitle: meta.subtitle || '',
+              source: meta.source || ''}}),
+        ).catch(() => {});
+      }
       try {
         const mapAttempts = (list) => (list || []).map(a => ({
           source: a.source, state: a.state, httpStatus: a.httpStatus,
@@ -414,6 +431,26 @@ export default function HomeScreen({ navigation }) {
     }
   }, []);
   useEffect(() => {
+    // Instant paint from the persisted Home, then refresh.
+    AsyncStorage.getItem(`home-recs-cache:${getActiveProfileId()}`)
+      .then(async (raw) => {
+        if (!raw) return;
+        const cached = JSON.parse(raw);
+        if (!cached || !Array.isArray(cached.tracks)
+          || !Array.isArray(cached.shelves)
+          || Date.now() - (cached.at || 0) > 24 * 60 * 60 * 1000) return;
+        // Account shelves only paint when that account is still
+        // signed in; otherwise wait for the fresh load.
+        const accountCached = cached.meta?.source === 'web-music'
+          || cached.meta?.source === 'oauth-tv';
+        const status = accountCached
+          ? await getYouTubeAccountStatus().catch(() => null) : null;
+        if (accountCached && !(status?.web?.signedIn || status?.oauth?.signedIn)) return;
+        setAccountRecs((previous) => previous.length ? previous : cached.tracks);
+        setAccountShelves((previous) => previous.length ? previous : cached.shelves);
+        setRecMeta((previous) => previous.loading
+          ? {loading: true, notice: '', ...(cached.meta || {})} : previous);
+      }).catch(() => {});
     loadAccountRecs();
     // Account changes always reload: the cached shelf belongs to the
     // previous account state.
@@ -421,6 +458,8 @@ export default function HomeScreen({ navigation }) {
       // Never keep the previous account's shelves on screen.
       setAccountShelves([]);
       setAccountRecs([]);
+      AsyncStorage.removeItem(
+        `home-recs-cache:${getActiveProfileId()}`).catch(() => {});
       recCacheRef.current = emptyHomeRecsCache();
       loadAccountRecs({ force: true });
     });

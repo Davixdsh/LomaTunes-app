@@ -4,7 +4,7 @@
  * Android the module does not exist, availability is false and the Player
  * never renders the button, so Android behavior is untouched.
  */
-import { Platform, TurboModuleRegistry } from 'react-native';
+import { DeviceEventEmitter, Platform, TurboModuleRegistry } from 'react-native';
 import { parseMiniPlayerAction } from '../utils/miniPlayerState';
 
 let cachedModule;
@@ -78,7 +78,22 @@ export function isMiniPlayerAvailable() {
   return nativeModule() != null;
 }
 
+let androidBridgeSubscribed = false;
+function ensureAndroidNotificationBridge() {
+  if (Platform.OS !== 'android' || androidBridgeSubscribed) return;
+  androidBridgeSubscribed = true;
+  // Notification previous/play-pause/next (LomaAudioEngineService)
+  // drives the same Player session as the in-app miniplayer.
+  DeviceEventEmitter.addListener('lomaMediaAction', (action) => {
+    if (['toggle', 'next', 'previous'].includes(action)
+      && !dispatchAction({ action }, false)) {
+      requestPlaybackAction(action).catch(() => {});
+    }
+  });
+}
+
 function ensureActionBridge() {
+  ensureAndroidNotificationBridge();
   const mod = nativeModule();
   if (!mod || bridgeSubscribed) return;
   const handler = (raw) => dispatchAction(parseMiniPlayerAction(raw));
@@ -269,3 +284,5 @@ export function insertIntoPlayerQueue(track, position) {
   return playerSession.insertQueueTrack(track, position);
 }
 export function hasPlayerSession() { return !!playerSession; }
+
+ensureAndroidNotificationBridge();

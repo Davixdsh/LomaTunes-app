@@ -120,10 +120,10 @@ export default function NowPlayingBar({ navigation, routeName }) {
   // a stale null state kept the bar off screen in the installed app.
   const track = getNowPlayingTrack() || trackState;
   const cachedCoverUrl = useCachedCover(track);
-  const coverUri = sizedCoverUrl(cachedCoverUrl) || track?.artworkUrl
+  const coverUri = sizedCoverUrl(cachedCoverUrl, 512) || track?.artworkUrl
     || track?.thumbnail || null;
   const videoId = track?.videoId || track?.id || '';
-  const candidates = buildArtworkCandidates(coverUri, videoId, [], false);
+  const candidates = buildArtworkCandidates(coverUri, videoId, [track?.artworkFallbackUrl], false);
   const candidateKey = candidates.join('|');
   const [candidateIndex, setCandidateIndex] = useState(0);
   useEffect(() => { setCandidateIndex(0); }, [candidateKey]);

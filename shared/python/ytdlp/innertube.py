@@ -3029,7 +3029,7 @@ def home_recommendations_result(limit=30):
         try:
             data, meta = _post_with_metadata(
                 host, "browse", client, {"browseId": browse_id},
-                timeout=20, account_required=account_required,
+                timeout=10, account_required=account_required,
                 auth_mode=auth_mode)
             diag["httpStatus"] = meta.get("httpStatus", 0)
             diag["authProof"] = meta.get("authProof", "")
@@ -3048,7 +3048,7 @@ def home_recommendations_result(limit=30):
                     try:
                         more, _meta = _post_with_metadata(
                             host, "browse", client,
-                            {"continuation": token}, timeout=20,
+                            {"continuation": token}, timeout=10,
                             account_required=account_required,
                             auth_mode=auth_mode)
                     except InnerTubeError:

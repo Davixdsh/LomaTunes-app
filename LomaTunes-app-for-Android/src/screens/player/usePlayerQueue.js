@@ -168,11 +168,15 @@ export default function usePlayerQueue({
   }, []);
 
   // Recalculate the queue for a selected track (keeps the 0..prefix history).
-  const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1) => {
+  const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1, options = {}) => {
     if (!seedTrack) return;
     // Playlist queue is closed: clicking a queue track must not append
     // recommendations after the playlist tracks.
     if (playlistQueueRef.current) return;
+    // A queue already playing keeps its exact next songs: late
+    // recommendations never replace, append to, or relabel it.
+    if (options.preserveFuture === true
+      && queueRef.current.length > prefixLength) return;
     // The queue uses remote search, so it can be built while the audio opens.
     const seedKey = trackIdentityKey(seedTrack) || seedTrack.uri || String(seedTrack.id || seedTrack.title || '');
     const meta = queueMetaRef.current;
@@ -230,14 +234,23 @@ export default function usePlayerQueue({
       meta.seedTrack = { ...seedTrack, counterpartAbsentAuthoritative: true };
       onSeedCounterpart?.(build.seedCounterpartVideoId, null, true);
     }
+    // Late recommendations must never replace the next songs of
+    // a queue already playing (Davi 2026-12-26): preserveFuture
+    // keeps every existing future track in order and only appends
+    // new recommendations after them. Explicit track selection
+    // still replaces the future as before.
+    const preserved = options.preserveFuture === true
+      && queueRef.current.length > prefix.length
+      ? queueRef.current
+      : prefix;
     const nextQueue = withSeedCounterpart(
-      appendUniqueToQueue(prefix, build.tracks || []),
+      appendUniqueToQueue(preserved, build.tracks || []),
       build.seedCounterpartVideoId, build.seedCounterpart,
       build.seedCounterpartAbsentAuthoritative);
     // Identity proof of the grid as shown: the next page after the
     // chosen track (queue[index+1..index+50]), counted and hashed
     // after appendUnique, so dedupe drops are visible in the log.
-    const upcoming = nextQueue.slice(prefix.length, prefix.length + QUEUE_PAGE_SIZE);
+    const upcoming = nextQueue.slice(preserved.length, preserved.length + QUEUE_PAGE_SIZE);
     logEvent('PREFETCH', 'Grade de recomendações do Player', {
       detail: { source: build.gridSource || 'local', radioSource: meta.radioSource, localQueue: build.localQueue || 'enabled', count: upcoming.length, idsHash: queueIdsHash(upcoming) },
     });

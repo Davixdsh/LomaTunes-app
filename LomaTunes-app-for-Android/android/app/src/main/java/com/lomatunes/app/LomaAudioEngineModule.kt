@@ -1,7 +1,9 @@
 package com.lomatunes.app
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
@@ -43,6 +45,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         const val MODULE_NAME = "LomaAudioEngine"
         const val EVENT_STATUS = "lomaAudioEngineStatus"
         const val EVENT_TRANSITION = "lomaAudioEngineTransition"
+        const val EVENT_MEDIA_ACTION = "lomaMediaAction"
         const val TAG = "LomaAudioEngine"
     }
 
@@ -64,6 +67,33 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     // applied when a transition completes.
     @Volatile private var nextTitle = ""
     @Volatile private var nextArtist = ""
+    private val mediaActionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.getStringExtra(
+                LomaAudioEngineService.EXTRA_ACTION) ?: return
+            try {
+                reactApplicationContext
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit(EVENT_MEDIA_ACTION, action)
+            } catch (_: Exception) {}
+        }
+    }
+    @Volatile private var receiverRegistered = false
+    @Volatile private var currentTitle = "LomaTunes"
+    @Volatile private var currentArtist = ""
+    private fun ensureReceiver() {
+        if (receiverRegistered) return
+        val filter = IntentFilter(LomaAudioEngineService.ACTION_MEDIA)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            reactApplicationContext.registerReceiver(mediaActionReceiver, filter,
+                Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            reactApplicationContext.registerReceiver(mediaActionReceiver, filter)
+        }
+        receiverRegistered = true
+    }
+    init { ensureReceiver() }
 
     private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
         when (change) {
@@ -211,9 +241,12 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     }
 
     private fun startService(title: String, artist: String) {
+        ensureReceiver()
+        currentTitle = title; currentArtist = artist
         val intent = Intent(reactApplicationContext, LomaAudioEngineService::class.java)
             .putExtra(LomaAudioEngineService.EXTRA_TITLE, title)
             .putExtra(LomaAudioEngineService.EXTRA_ARTIST, artist)
+            .putExtra(LomaAudioEngineService.EXTRA_PLAYING, intendedPlaying)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             reactApplicationContext.startForegroundService(intent)
         } else {
@@ -461,7 +494,9 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
             promise.resolve(nativeStatusJson(false))
             return
         }
-        promise.resolve(if (active) nativePlay() else nativeStatusJson(false))
+        val playStatus = if (active) nativePlay() else nativeStatusJson(false)
+        if (active) startService(currentTitle, currentArtist)
+        promise.resolve(playStatus)
     }
 
     @ReactMethod
@@ -469,7 +504,9 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         if (!isAvailable()) { promise.resolve(unavailableJson()); return }
         intendedPlaying = false
         resumeOnFocusGain = false
-        promise.resolve(if (active) nativePause() else nativeStatusJson(false))
+        val pauseStatus = if (active) nativePause() else nativeStatusJson(false)
+        if (active) startService(currentTitle, currentArtist)
+        promise.resolve(pauseStatus)
     }
 
     @ReactMethod
@@ -610,6 +647,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         active = false
         stopTicker()
         stopService()
+        try { reactApplicationContext.unregisterReceiver(mediaActionReceiver) } catch (_: Exception) {}
         abandonFocus()
         super.onCatalystInstanceDestroy()
     }
