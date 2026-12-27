@@ -122,3 +122,30 @@ test('artist channel is always the official one, never a guess', () => {
   const home = read('LomaTunes-app-for-Android/src/screens/Home.js');
   assert.ok(home.includes("/^UC[\\w-]+$/"));
 });
+
+test('artist Mix only artist songs, logged personal, logged-out famous', async () => {
+  const { buildArtistMix } = await import(
+    '../../LomaTunes-app-for-Android/src/services/artistMix.js');
+  const top = [
+    { videoId: 'a1', artist: 'Stray Kids' },
+    { videoId: 'a2', artist: 'Stray Kids' },
+  ];
+  const radio = [
+    { videoId: 'x1', artist: 'BTS' },
+    { videoId: 'a3', artists: [{ name: 'Stray Kids' }] },
+  ];
+  const library = [{ videoId: 'a9', artist: 'Stray Kids' }];
+  const out = buildArtistMix({ artistName: 'Stray Kids',
+    topTracks: top, radioTracks: radio, libraryTracks: library,
+    loggedIn: false });
+  assert.deepEqual(out.map((t) => t.videoId), ['a1', 'a2', 'a3']);
+  const logged = buildArtistMix({ artistName: 'Stray Kids',
+    topTracks: top, radioTracks: radio, libraryTracks: library,
+    loggedIn: true });
+  assert.equal(logged[0].videoId, 'a9');
+  assert.ok(!logged.some((t) => t.videoId === 'x1'));
+  const leak = buildArtistMix({ artistName: 'Kids', topTracks: [],
+    radioTracks: [{ videoId: 's1', artist: 'Stray Kids' },
+      { artist: 'Kids' }], loggedIn: true });
+  assert.deepEqual(leak, []);
+});

@@ -21,9 +21,11 @@ import TrackArtwork from '../components/TrackArtwork';
 import BackdropFade from '../components/BackdropFade';
 import { search, youtubeArtist, youtubeArtistSubscribe, youtubeRadio } from '../native/YtDlpBridge';
 import { normalizeName } from '../services/artistService';
+import { buildArtistMix } from '../services/artistMix';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { getHistory } from '../services/musicService';
 import { getUserId } from '../services/userService';
+import { getYouTubeAccountStatus } from '../services/youtubeAccountService';
 
 const TOP_TRACKS_PREVIEW = 5;
 
@@ -156,20 +158,30 @@ export default function ArtistScreen({ navigation, route }) {
     playFrom(shuffled, 0);
   }, [tracks, playFrom]);
 
-  // Mix: radio seeded by the artist's top track.
+  // Mix: ONLY this artist's songs (Davi 2026-12-26). Logged in
+  // (real account status): artist-based recommendations
+  // mixed with what this person listens to of the artist.
+  // Logged out: most famous / trending first (Principais faixas).
   const playMix = useCallback(async () => {
     const seed = tracks[0];
     if (!seed) return;
     const seedId = seed.videoId || seed.id;
+    let radioTracks = [];
     try {
-      const radio = await youtubeRadio(seedId, 30);
-      const queue = [seed, ...(radio?.tracks || [])
-        .filter((track) => (track.videoId || track.id) !== seedId)];
-      playFrom(queue, 0);
-    } catch (_) {
-      playFrom(tracks, 0);
-    }
-  }, [tracks, playFrom]);
+      const radio = await youtubeRadio(seedId, 50);
+      radioTracks = radio?.tracks || [];
+    } catch (_) { /* top/library still make the Mix */ }
+    const queue = buildArtistMix({
+      artistName: page?.name || name,
+      browseId: page?.browseId || artistParam.browseId || '',
+      topTracks: tracks,
+      radioTracks,
+      libraryTracks,
+      loggedIn: (await getYouTubeAccountStatus().catch(() => null))?.signedIn === true,
+    });
+    if (queue.length) playFrom(queue, 0);
+  }, [tracks, libraryTracks, page, name,
+    artistParam.browseId, playFrom]);
 
   const toggleSubscribe = useCallback(async () => {
     const browseId = page?.browseId || artistParam.browseId;
