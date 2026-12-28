@@ -45,6 +45,44 @@ test('picker accepts a fan instrumental of the same song', () => {
   assert.equal(picked.videoId, 'CCCCCCCCCCC');
 });
 
+test('picker title must say instrumental or playback, nothing looser', () => {
+  const { pickInstrumentalCandidate } = loadPicker();
+  // Davi 2026-12-28: karaoke/off-vocal/backing titles let
+  // vocal versions (even the original clip) through.
+  assert.equal(pickInstrumentalCandidate(original, [
+    candidate('BBBBBBBBBBB', 'Minha Canção karaoke version'),
+    candidate('CCCCCCCCCCC', 'Minha Canção off vocal'),
+    candidate('DDDDDDDDDDD', 'Minha Canção backing track'),
+    candidate('EEEEEEEEEEE', 'Minha Canção no vocals'),
+  ]), null);
+  assert.equal(pickInstrumentalCandidate(original, [
+    candidate('FFFFFFFFFFF', 'Artista Um - Minha Canção playback'),
+  ]).videoId, 'FFFFFFFFFFF');
+  // Instrumental outranks playback for the same song.
+  assert.equal(pickInstrumentalCandidate(original, [
+    candidate('GGGGGGGGGGG', 'Artista Um - Minha Canção playback'),
+    candidate('HHHHHHHHHHH', 'Artista Um - Minha Canção instrumental'),
+  ]).videoId, 'HHHHHHHHHHH');
+});
+
+test('picker never picks the original videoclip counterpart', () => {
+  const { pickInstrumentalCandidate } = loadPicker();
+  // ATV slot whose counterpart is the original OMV clip:
+  // excluding only the slot id let the clip itself be
+  // picked whenever its title carried a marker word.
+  const slot = {
+    ...original,
+    counterpart: { videoId: 'ZZZZZZZZZZZ', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' },
+  };
+  assert.equal(pickInstrumentalCandidate(slot, [
+    candidate('ZZZZZZZZZZZ', 'Minha Canção instrumental official video'),
+  ]), null);
+  assert.equal(pickInstrumentalCandidate(slot, [
+    candidate('ZZZZZZZZZZZ', 'Minha Canção instrumental official video'),
+    candidate('YYYYYYYYYYY', 'Minha Canção instrumental'),
+  ]).videoId, 'YYYYYYYYYYY');
+});
+
 test('picker rejects remix/live/loop and the original itself', () => {
   const { pickInstrumentalCandidate } = loadPicker();
   assert.equal(pickInstrumentalCandidate(original, [

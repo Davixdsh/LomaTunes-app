@@ -107,9 +107,14 @@ export function durationSecondsOf(track) {
 }
 
 // A version only counts as instrumental when its own title
-// says so. Fan uploads are welcome; a plain cover, remix or
-// lyric video with vocals is not what the row promises.
-const INSTRUMENTAL_MARKER = /\b(instrumental|off vocal|no vocals?|without vocals?|backing track|karaoke version|instrumental version)\b/;
+// says so -- Davi's rule (2026-12-28): the title must carry
+// "instrumental" or "playback", nothing else qualifies.
+// Looser markers (karaoke version, off vocal, backing track)
+// let vocal versions through, including the original
+// videoclip itself. Fan uploads are welcome; a plain cover,
+// remix or lyric video with vocals is not what the row
+// promises.
+const INSTRUMENTAL_MARKER = /\b(instrumental|playback)\b/;
 const REJECT_MARKER = /\b(remix|live|ao vivo|sped up|slowed|nightcore|8d audio|reverb|reaction|tutorial|how to play|guitar lesson|piano tutorial)\b/;
 
 // CJK scripts do not delimit words with spaces: a title
@@ -138,7 +143,16 @@ function tokenMatches(token, paddedText, compactText) {
 
 export function pickInstrumentalCandidate(track, results) {
   if (!track || !Array.isArray(results)) return null;
-  const ownId = track.videoId || track.id;
+  // The original itself never counts, in either identity:
+  // the slot's own id AND its official counterpart. An ATV
+  // slot's counterpart is the original videoclip (OMV), and
+  // excluding only the slot id let that clip be picked as
+  // its own "instrumental" whenever its title carried a
+  // marker word (Davi 2026-12-28).
+  const excludedIds = new Set([
+    track.videoId, track.id,
+    track.counterpart?.videoId, track.clipVideoId,
+  ].filter((id) => /^[A-Za-z0-9_-]{11}$/.test(String(id || ''))));
   const allTitleTokens = normalizeText(track.title).split(' ').filter(Boolean);
   const titleTokens = allTitleTokens.filter(keepMatchToken);
   const effectiveTitleTokens = titleTokens.length ? titleTokens : allTitleTokens;
@@ -151,7 +165,7 @@ export function pickInstrumentalCandidate(track, results) {
     const videoId = candidate?.videoId
       || (/^[A-Za-z0-9_-]{11}$/.test(String(candidate?.id || ''))
         ? candidate.id : null);
-    if (!videoId || videoId === ownId || !candidate.uri) continue;
+    if (!videoId || excludedIds.has(videoId) || !candidate.uri) continue;
     const title = normalizeText(candidate.title);
     if (!INSTRUMENTAL_MARKER.test(title) || REJECT_MARKER.test(title)) continue;
     const paddedTitle = ` ${title} `;
@@ -175,6 +189,7 @@ export function pickInstrumentalCandidate(track, results) {
     if (ownDuration > 90 && duration > 0 && duration < 60) continue;
     let score = titleHits * 10;
     if (/\binstrumental\b/.test(title)) score += 20;
+    else if (/\bplayback\b/.test(title)) score += 15;
     const channel = normalizeText(candidate.channel || candidate.artist);
     if (artistTokens.some((token) => tokenMatches(token, paddedTitle, compactTitle)
       || channel.includes(token))) {
@@ -234,6 +249,11 @@ function startPrepareInstrumental(track, key, cached, options) {
       const queries = [
         artist ? `${artist} ${track.title} instrumental` : null,
         `${track.title} instrumental`,
+        // "Playback" is the other title word Davi accepts;
+        // searched only when no instrumental-titled version
+        // was found, so the common path costs no extra query.
+        artist ? `${artist} ${track.title} playback` : null,
+        `${track.title} playback`,
       ].filter(Boolean);
       // A version already found (stream expired or its
       // preparation failed) is re-extracted, never re-searched.
