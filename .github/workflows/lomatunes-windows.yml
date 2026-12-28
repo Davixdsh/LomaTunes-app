@@ -61,7 +61,7 @@ jobs:
           # Testing needs history to prove versionBaseCommit is
           # an ancestor of this build (hot version counting);
           # main builds stay shallow.
-          fetch-depth: ${{ inputs.app_variant == 'testing' && 0 || 1 }}
+          fetch-depth: 0
 
       # Pin npm's cache to a known runner path (runner context is not
       # available in job env). The default Windows profile path did not
