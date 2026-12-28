@@ -43,6 +43,7 @@ Write-Host "Distribution: $DistributionDir"
 
 if (Test-Path $DistributionDir) { Remove-Item $DistributionDir -Recurse -Force }
 New-Item -ItemType Directory -Force $DistributionDir | Out-Null
+$DistributionDir = (Resolve-Path $DistributionDir).Path
 
 # Copy the build output, dropping build-only artifacts. python\ and
 # python-app\ are re-copied from runtime\ below so the shipped tree is
@@ -210,7 +211,7 @@ $required = @(
 # Payload completeness, not just the named modules: every .py in
 # the shared source tree must be in the distribution, so the next
 # lazily-imported module cannot silently go missing either.
-$sharedPython = Join-Path $root '..\shared\python\ytdlp'
+$sharedPython = (Resolve-Path (Join-Path $root '..\shared\python\ytdlp')).Path
 if (-not (Test-Path $sharedPython)) { throw "Shared Python source missing: $sharedPython" }
 foreach ($module in @(Get-ChildItem $sharedPython -Recurse -Filter '*.py' -File)) {
   $relModule = $module.FullName.Substring($sharedPython.Length).TrimStart('\')
