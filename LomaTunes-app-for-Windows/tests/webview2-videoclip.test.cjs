@@ -765,7 +765,9 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   const src = web();
   assert.match(src, /firstFrameReady:firstFrame/);
   assert.match(src, /stage\('first-frame'/);
-  assert.match(src, /m_state\.firstFrameReady =\s*Bool\(message, L"firstFrameReady"/);
+  // Latched per generation, never overwritten by a seek dip.
+  assert.match(src, /web_video::LatchLoaded\(/);
+  assert.match(src, /Bool\(message, L"firstFrameReady", false\)\)/);
   assert.match(engine(), /firstFrameReady/);
   const logic = read('src/adapters/playerLogic.cjs');
   assert.match(logic, /firstFrameReady: status\.firstFrameReady === true/);
@@ -903,4 +905,258 @@ test('re-review: double-unload teardown transfer, busy-held final, clip tail cla
   const src = web();
   assert.match(src, /rebuiltPositionMs = std::min\(\s+rebuiltPositionMs, m_state\.durationMs - 400\)/);
   assert.match(src, /m_state\.durationMs > 400/);
+});
+
+test('loaded latch: canplay -> application seek dip -> play stays loaded', async () => {
+  // Davi 0.4.29 verdict: videoclip NO. Proven sequence: page
+  // loaded = readyState>=3 instantaneously, native overwrote
+  // state per status, the application seek after the load gate
+  // dropped readyState to 2, loaded:false reached JS, which
+  // threw PLAYER_LOAD_ERROR, ran the 720p ladder and returned
+  // to audio. Run the real page script in a vm and feed every
+  // status through the real adapter latch (playerLogic) and
+  // the real load gate.
+  const {createLoadedLatch} = require('../src/adapters/playerLogic.cjs');
+  const gateSrc = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/utils/videoLoadGate.js'), 'utf8')
+    .replace('export function createVideoLoadGate',
+      'function createVideoLoadGate');
+  const gateSandbox = {setTimeout, clearTimeout};
+  vm.runInNewContext(
+    `${gateSrc}\nthis.createVideoLoadGate = createVideoLoadGate;`,
+    gateSandbox);
+  const gate = gateSandbox.createVideoLoadGate(5000);
+  let gateResolves = 0;
+  gate.promise.then(() => { gateResolves += 1; });
+
+  const script = web().match(
+    /<script>\r?\n(\(function\(\)[\s\S]*?)<\/script>/)[1];
+  const posted = [];
+  let messageHandler = null;
+  const listeners = {};
+  const video = {
+    style: {}, readyState: 0, paused: true, ended: false,
+    currentTime: 0, duration: NaN, volume: 1, muted: false,
+    playbackRate: 1, videoWidth: 1920, videoHeight: 1080,
+    error: null, src: '', playCalls: 0,
+    get currentSrc() { return this.src; },
+    addEventListener(name, fn) {
+      (listeners[name] = listeners[name] || []).push(fn);
+    },
+    dispatch(name) {
+      (listeners[name] || []).forEach((fn) => fn());
+    },
+    pause() { this.paused = true; },
+    play() {
+      this.playCalls += 1; this.paused = false;
+      return Promise.resolve();
+    },
+    load() {},
+    removeAttribute(name) { if (name === 'src') this.src = ''; },
+    requestVideoFrameCallback(fn) { this.frameCallback = fn; },
+  };
+  vm.runInNewContext(script, {
+    document: {getElementById: () => video},
+    chrome: {webview: {
+      postMessage: (json) => posted.push(JSON.parse(json)),
+      addEventListener: (name, fn) => { messageHandler = fn; },
+    }},
+    console, setTimeout, clearTimeout,
+  });
+
+  const latch = createLoadedLatch();
+  const nativeUnloadCalls = [];
+  // Page status -> native WebStatusJson shape -> adapter latch,
+  // exactly the fields the flip consumes.
+  const feed = (pageStatus) => {
+    const status = latch.apply({
+      isLoaded: pageStatus.loaded,
+      firstFrameReady: pageStatus.firstFrameReady,
+      isPlaying: pageStatus.playing,
+      isBuffering: pageStatus.buffering,
+      isLoading: pageStatus.buffering && !pageStatus.loaded,
+      positionMillis: pageStatus.positionMs,
+      durationMillis: pageStatus.durationMs,
+      generation: pageStatus.generation,
+      mediaType: 'video',
+      error: null, errorCode: null,
+    });
+    if (status.isLoaded) gate.resolve(status);
+    return status;
+  };
+  const lastPageStatus = () =>
+    posted.filter((m) => m.type === 'status').at(-1);
+
+  messageHandler({data: {type: 'load', generation: 7,
+    uri: 'https://lomatunes-media.local/clip.mp4',
+    positionMs: 42000, shouldPlay: false,
+    volume: 1, muted: false, rate: 1, resizeMode: 'contain'}});
+  video.duration = 200;
+  video.readyState = 1;
+  video.dispatch('loadedmetadata');
+  assert.equal(video.currentTime, 42, 'initial seek to flip position');
+  // Seek settles with current data while paused: the load
+  // settles here (readyState 2), it does not park to timeout
+  // waiting for a canplay a paused element may never fire.
+  video.readyState = 2;
+  video.dispatch('seeked');
+  let page = lastPageStatus();
+  assert.equal(page.loaded, true, 'paused seek-settled settle');
+  assert.ok(posted.some((m) => m.type === 'stage'
+    && m.name === 'seeked' && m.readyState === 2), 'seeked stage');
+  let status = feed(page);
+  assert.equal(status.isLoaded, true);
+  // First frame at the flip position.
+  video.frameCallback();
+  page = lastPageStatus();
+  assert.equal(page.firstFrameReady, true);
+  status = feed(page);
+  assert.equal(status.firstFrameReady, true);
+  // canplay.
+  video.readyState = 3;
+  video.dispatch('canplay');
+  page = lastPageStatus();
+  assert.equal(page.loaded, true, 'canplay loaded');
+  status = feed(page);
+  assert.equal(status.isLoaded, true);
+
+  // The application seek (setStatusAsync positionMillis) drops
+  // readyState to 2; play then reports the dip honestly:
+  // loaded:false, buffering:true from the page.
+  messageHandler({data: {type: 'seek', generation: 7,
+    positionMs: 60000}});
+  video.readyState = 2;
+  video.dispatch('seeked');
+  messageHandler({data: {type: 'play', generation: 7}});
+  video.dispatch('playing');
+  page = lastPageStatus();
+  assert.equal(page.loaded, false, 'page dip is honest');
+  assert.equal(page.buffering, true);
+  assert.ok(posted.some((m) => m.type === 'stage'
+    && m.name === 'playing' && m.readyState === 2), 'playing stage');
+  const applied = feed(page);
+  assert.equal(applied.isLoaded, true, 'latch holds loaded');
+  assert.equal(applied.isBuffering, true, 'dip is buffering');
+  assert.equal(applied.firstFrameReady, true, 'frame latch holds');
+  assert.equal(applied.isPlaying, true);
+  // The shared-JS defense: isLoaded:false alone never throws;
+  // only an error does. And a loadAsync snapshot in the dip
+  // must not failCurrentLoad/unload the clip just started.
+  assert.equal(applied.isLoaded === false
+    && !!(applied.error || applied.errorCode), false, 'no throw');
+  if (!applied.isLoaded) nativeUnloadCalls.push('unload');
+  assert.deepEqual(nativeUnloadCalls, [], 'no native unload');
+  await gate.promise;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(gateResolves, 1, 'gate resolves exactly once');
+
+  // An error is terminal: unlatched, and the next generation
+  // inherits nothing.
+  const failed = latch.apply({isLoaded: false, generation: 7,
+    mediaType: 'video', error: 'decode', errorCode: 'X'});
+  assert.equal(failed.isLoaded, false);
+  assert.equal(failed.errorCode, 'X');
+  const nextGen = latch.apply({isLoaded: false, generation: 8,
+    mediaType: 'video', error: null});
+  assert.equal(nextGen.isLoaded, false, 'no latch across generations');
+  assert.equal(nextGen.firstFrameReady, false);
+  // Idle residue (generation 0) never latches or inherits.
+  const idle = latch.apply({isLoaded: false, generation: 0,
+    mediaType: 'audio', audioEngine: true, error: null});
+  assert.equal(idle.isLoaded, false);
+  assert.equal(idle.generation, 0);
+});
+
+test('native latch header compiles and holds per generation', (t) => {
+  const compiler = ['g++', 'clang++', 'c++'].find((cmd) =>
+    spawnSync(cmd, ['--version']).status === 0);
+  if (!compiler) { t.skip('no host C++ compiler'); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-latch-'));
+  const harness = path.join(dir, 'latch_test.cpp');
+  fs.writeFileSync(harness, `
+#include "WebVideoStatusLatch.h"
+#include <cassert>
+#include <iostream>
+using namespace lomatunes::web_video;
+int main() {
+  LoadedLatch state{};
+  state = LatchLoaded(state, false, false);
+  assert(!state.loaded && !state.firstFrameReady);
+  state = LatchLoaded(state, true, false);   // canplay
+  assert(state.loaded && !state.firstFrameReady);
+  state = LatchLoaded(state, false, true);   // seek dip + frame
+  assert(state.loaded && state.firstFrameReady);
+  state = LatchLoaded(state, false, false);  // later dip
+  assert(state.loaded && state.firstFrameReady);
+  // Local serve log policy: first slice + failures only.
+  assert(ShouldLogLocalSlice(true, 206));
+  assert(!ShouldLogLocalSlice(false, 206));
+  assert(!ShouldLogLocalSlice(false, 200));
+  assert(ShouldLogLocalSlice(false, 404));
+  assert(ShouldLogLocalSlice(false, 416));
+  assert(ShouldLogLocalSlice(false, 502));
+  assert(!ShouldLogLocalSlice(false, 405));
+  std::cout << "latch-ok\\n";
+}`);
+  const exe = path.join(dir, 'latch_test');
+  execFileSync(compiler, ['-std=c++17', '-I',
+    path.join(root, 'native/LomaTunesPlayer'), harness, '-o', exe]);
+  assert.match(execFileSync(exe, {encoding: 'utf8'}), /latch-ok/);
+});
+
+test('latch wiring: native, adapter, shared defense, idle residue', () => {
+  const src = web();
+  // Native status path latches instead of overwriting; the
+  // wholesale resets still clear (Load state reset, Attach
+  // requeue, error, unload).
+  assert.match(src, /web_video::LatchLoaded\(/);
+  assert.doesNotMatch(src,
+    /m_state\.loaded = Bool\(message, L"loaded"/);
+  const attach = src.slice(src.indexOf('void WebVideoEngine::Attach'),
+    src.indexOf('void WebVideoEngine::Detach'));
+  assert.match(attach, /m_state\.loaded = false;\s+m_state\.firstFrameReady = false;/);
+  // Detach stays terminal: it clears the current load instead
+  // of preserving it for a re-Attach resurrection after JS was
+  // already told to restore audio.
+  const detach = src.slice(src.indexOf('void WebVideoEngine::Detach'),
+    src.indexOf('void WebVideoEngine::SetResizeMode'));
+  assert.match(detach, /m_currentLoadJson\.clear\(\);/);
+  assert.match(detach, /WEBVIDEO_SURFACE_TORN_DOWN/);
+  // Evidence stages + local log policy.
+  assert.match(src, /stage\('seeked'/);
+  assert.match(src, /stage\('playing'/);
+  assert.match(src, /ShouldLogLocalSlice\(firstSlice, status\)/);
+  assert.match(src, /lastLoggedLocalGeneration\.exchange\(generation\)/);
+  // Adapter: one latch shared by bridge and command returns.
+  const adapter = read('src/adapters/expo-av.windows.js');
+  assert.match(adapter, /const loadedLatch = createLoadedLatch\(\);/);
+  assert.match(adapter, /return loadedLatch\.apply\(await native\(\)\[method\]/);
+  assert.match(adapter, /const status = loadedLatch\.apply\(raw\);/);
+  assert.match(adapter, /if \(!generation \|\| !status\?\.generation\) return false;/);
+  // Shared JS: applied isLoaded:false throws only with an error;
+  // firstFrameReady is logged on gate-loaded and applied.
+  const playback = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/screens/player/usePlayerPlayback.js'),
+    'utf8');
+  assert.match(playback,
+    /applied\?\.isLoaded === false\s+&& \(applied\.error \|\| applied\.errorCode\)/);
+  assert.match(playback, /Videoclipe carregado \(gate\)/);
+  assert.match(playback,
+    /firstFrameReady: loadedStatus\?\.firstFrameReady === true/);
+  assert.match(playback,
+    /firstFrameReady: applied\?\.firstFrameReady === true/);
+  // Idle residue: generation 0, and volume/mute do not emit it.
+  const eng = engine();
+  const idle = eng.slice(
+    eng.indexOf('std::string PlayerEngine::EngineNotLoadedJson()'),
+    eng.indexOf('std::string PlayerEngine::EngineStatusJson'));
+  assert.match(idle, /\\"generation\\":0/);
+  assert.doesNotMatch(idle, /m_clientGeneration/);
+  for (const fn of ['SetVolume', 'SetMuted']) {
+    const body = eng.slice(
+      eng.indexOf(`std::string PlayerEngine::${fn}`),
+      eng.indexOf('std::string PlayerEngine::', eng.indexOf(
+        `std::string PlayerEngine::${fn}`) + 10));
+    assert.match(body, /if \(AudioEngineActive\(\)\) EmitStatus\(\);/, fn);
+  }
 });

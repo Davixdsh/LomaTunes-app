@@ -40,6 +40,8 @@ function TabNavigatorView({
   screenOptions,
   tabBar,
   sceneContainerStyle,
+  bottomAccessory,
+  bottomBarHeight = 0,
 }) {
   const {state, descriptors, navigation, NavigationContent} =
     useNavigationBuilder(TabRouter, {
@@ -59,6 +61,18 @@ function TabNavigatorView({
     );
   }, [focusedKey]);
 
+  // Phone-like (bottomBarHeight > 0): a true in-flow column --
+  // scene flex:1, then the optional bottom accessory (the
+  // now-playing bar), then the tab bar inside an in-flow
+  // wrapper of exactly the shell height. TopTabBar's
+  // absoluteFill fills that wrapper, so its shell and tabs stay
+  // inside every ancestor's bounds and remain clickable, and
+  // the accessory paints in flow instead of as an overlay the
+  // opaque main scene covers (Davi 0.4.29: negative-margin slot
+  // painted grey, no cover/title/artist). Wide keeps the
+  // approved overlay: TopTabBar draws the top bar over the
+  // scene's reserved padding.
+  const inFlowBottom = bottomBarHeight > 0;
   return (
     <NavigationContent>
       <View style={styles.root}>
@@ -78,7 +92,17 @@ function TabNavigatorView({
             );
           })}
         </View>
-        {tabBar ? tabBar({state, descriptors, navigation}) : null}
+        {inFlowBottom ? (
+          <>
+            {bottomAccessory || null}
+            <View style={[styles.bottomTabBarWrapper,
+              {height: bottomBarHeight}]}>
+              {tabBar ? tabBar({state, descriptors, navigation}) : null}
+            </View>
+          </>
+        ) : (
+          tabBar ? tabBar({state, descriptors, navigation}) : null
+        )}
       </View>
     </NavigationContent>
   );
@@ -163,6 +187,10 @@ export const createWindowsStackNavigator =
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: '#121212'},
   scene: {flex: 1},
+  // In-flow phone-like tab strip: height comes from the caller
+  // (65 = 64 tabs + 1 top border); the shell background matches
+  // TopTabBar's bottomShell so no other color can show through.
+  bottomTabBarWrapper: {backgroundColor: '#171717'},
   // Covered/inactive scenes keep state but must not paint over the
   // active screen (the dark-gray player bug was exactly an opaque
   // layer painting above content) nor leak into UI Automation.

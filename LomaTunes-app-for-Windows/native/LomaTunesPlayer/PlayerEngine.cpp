@@ -307,14 +307,16 @@ bool PlayerEngine::AudioEngineActive() {
 // surface). A retained real load failure still reports through
 // EngineStatusJson with its diagnostic (see StatusJson).
 std::string PlayerEngine::EngineNotLoadedJson() {
-  uint64_t generation = 0;
-  {
-    std::lock_guard lock(m_mutex);
-    generation = m_clientGeneration ? m_clientGeneration : m_generation;
-  }
+  // Generation 0, always: idle owns no load. Stamping the
+  // current client generation let this residue pass the JS
+  // dispatch guard as the current track (isLoaded:false, no
+  // error) and downgrade the session -- after a flip to the
+  // clip, that is the clip being told it un-loaded. The JS
+  // adapter discards generation 0; a command caller still gets
+  // this truthful idle shape as its return value.
   std::ostringstream out;
   out << "{\"isLoaded\":false,\"isPlaying\":false,\"isLoading\":false"
-      << ",\"generation\":" << generation
+      << ",\"generation\":0"
       << ",\"mediaType\":\"audio\",\"audioEngine\":true"
       << ",\"transition\":"
       << AudioEngineFacade::Instance().Status().transitionJson
@@ -2382,7 +2384,9 @@ std::string PlayerEngine::SetVolume(double volume) {
   if (lomatunes_identity::IsTesting() && !WebActive()) {
     if (AudioEngineActive()) AudioEngineFacade::Instance().SetVolume(volume);
     m_player.Volume(std::clamp(volume, 0.0, 1.0)); // SMTC flyout mirror only
-    EmitStatus();
+    // No engine track: emitting the idle status only risks JS
+    // reading it as the current (clip) track un-loading.
+    if (AudioEngineActive()) EmitStatus();
     return AudioEngineActive() ? EngineStatusJson()
                                : EngineNotLoadedJson();
   }
@@ -2397,7 +2401,7 @@ std::string PlayerEngine::SetMuted(bool muted) {
   if (lomatunes_identity::IsTesting() && !WebActive()) {
     if (AudioEngineActive()) AudioEngineFacade::Instance().SetMuted(muted);
     m_player.IsMuted(muted); // SMTC flyout mirror only
-    EmitStatus();
+    if (AudioEngineActive()) EmitStatus();
     return AudioEngineActive() ? EngineStatusJson()
                                : EngineNotLoadedJson();
   }

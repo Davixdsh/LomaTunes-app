@@ -395,7 +395,19 @@ export default function ArtistScreen({ navigation, route }) {
       contentContainerStyle={styles.content}
       onScroll={(e) => { offsetRef.current = e.nativeEvent.contentOffset.y; }}
       scrollEventThrottle={16} showsVerticalScrollIndicator>
-      {/* Hero photo with gradient into the page background. */}
+      {/* Hero photo with gradient into the page background.
+          Composition mirrors the approved playlist backdrop
+          (Davi 0.4.29: banner complete, gradient missing): an
+          in-flow spacer reserves heroHeight, one absolute
+          pointerEvents-none backdrop container holds photo,
+          intermediate layer and a single full-height
+          BackdropFade in that order, and the back button /
+          name / listeners live outside the backdrop as the
+          following overlay sibling. The old hero-only shape
+          (photo and two fades as direct siblings of the text,
+          reverse top fade included) is what did not paint the
+          gradient. key={heroArtwork} mounts photo and fade
+          together when the artwork resolves/changes. */}
       <View style={[styles.hero, { height: heroHeight }]}
         onLayout={(event) => {
           const width = event.nativeEvent.layout.width;
@@ -403,33 +415,37 @@ export default function ArtistScreen({ navigation, route }) {
             setHeroWidth(width);
           }
         }}>
-        {!!heroArtwork && (
-          <TrackArtwork uri={heroArtwork}
-            extraUris={heroCandidates.slice(1)}
-            style={styles.heroImage} resizeMode="cover"
-            highResolution transparentPlaceholder placeholderText="" />
-        )}
-        <BackdropFade reverse maxAlpha={0.45} style={styles.heroTopFade} />
-        {/* Smooth gradient from the hero photo into the black page
-            background (BackdropFade: no visible band lines). */}
-        <BackdropFade style={styles.heroFade} />
-        {/* zIndex on the Focusable wrapper, not only the inner
-            button: the wrapper is the hero's child, so it is the
-            layer that must paint/hit-test above the fades. */}
-        <Focusable id="artist-back" group="artist" order={0}
-          style={styles.backWrap}
-          scrollRef={scrollRef} scrollOffsetRef={offsetRef}
-          onPress={() => navigation.goBack()}>
-          <TouchableOpacity focusable={false} style={styles.back}
-            onPress={() => navigation.goBack()}>
-            <Text style={styles.backText}>‹ Voltar</Text>
-          </TouchableOpacity>
-        </Focusable>
-        <View style={styles.heroText}>
-          <Text style={styles.name}>{displayName}</Text>
-          {!!listenersText && (
-            <Text style={styles.listeners}>{listenersText}</Text>
+        <View key={heroArtwork} style={styles.heroBackdrop}
+          pointerEvents="none">
+          {!!heroArtwork && (
+            <TrackArtwork uri={heroArtwork}
+              extraUris={heroCandidates.slice(1)}
+              style={styles.heroImage} resizeMode="cover"
+              highResolution transparentPlaceholder placeholderText="" />
           )}
+          <View style={styles.heroTint} />
+          <BackdropFade style={styles.heroFade} />
+        </View>
+        <View style={styles.heroOverlay}>
+          {/* zIndex on the Focusable wrapper, not only the inner
+              button: the wrapper is the overlay's child, so it is
+              the layer that must paint/hit-test above the
+              backdrop. */}
+          <Focusable id="artist-back" group="artist" order={0}
+            style={styles.backWrap}
+            scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+            onPress={() => navigation.goBack()}>
+            <TouchableOpacity focusable={false} style={styles.back}
+              onPress={() => navigation.goBack()}>
+              <Text style={styles.backText}>‹ Voltar</Text>
+            </TouchableOpacity>
+          </Focusable>
+          <View style={styles.heroText}>
+            <Text style={styles.name}>{displayName}</Text>
+            {!!listenersText && (
+              <Text style={styles.listeners}>{listenersText}</Text>
+            )}
+          </View>
         </View>
       </View>
 
@@ -557,23 +573,51 @@ const styles = StyleSheet.create({
   // 2026-12-27, it stopped short of both sides inside the old
   // 1500px column). The text sections below keep the cap.
   content: { paddingBottom: 46, width: '100%' },
+  // In-flow spacer: reserves the banner height in the scroll
+  // column; the backdrop and overlay fill it absolutely.
   hero: {
-    width: '100%', justifyContent: 'flex-end', overflow: 'hidden',
+    width: '100%', overflow: 'hidden',
+    backgroundColor: '#282828',
+  },
+  // Playlist-recipe backdrop container: absolute, clipped, and
+  // never hit-tested; photo, intermediate layer and the single
+  // fade paint inside it in sibling order.
+  heroBackdrop: {
+    ...StyleSheet.absoluteFillObject, overflow: 'hidden',
     backgroundColor: '#282828',
   },
   heroImage: { ...StyleSheet.absoluteFillObject, width: '100%', height: '100%' },
-  heroTopFade: { height: 110 },
+  // Intermediate layer between photo and fade, transparent so
+  // the banner keeps its approved brightness (the playlist's
+  // tint darkens a blurred cover; this photo is the banner).
+  heroTint: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: 'transparent',
+  },
   // Full-height gradient: transparent at the top, fully the
   // #121212 page background at the bottom edge, so the photo
   // dissolves into the page with no hard line (BackdropFade's
   // single stretched PNG, no band edges).
   heroFade: { height: '100%' },
-  backWrap: { zIndex: 2 },
+  // Back button top, name/listeners bottom, outside the
+  // backdrop as its following sibling.
+  heroOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: 'space-between',
+  },
+  backWrap: { zIndex: 2, alignSelf: 'flex-start' },
   back: {
-    position: 'absolute', top: 14, left: 16, paddingVertical: 6,
+    marginTop: 14, marginLeft: 16, paddingVertical: 6,
     paddingRight: 16, zIndex: 2,
   },
-  backText: { color: '#fff', fontSize: 16, fontWeight: '600' },
+  // No reverse top fade anymore; the shadow keeps Voltar
+  // legible over a bright banner top.
+  backText: {
+    color: '#fff', fontSize: 16, fontWeight: '600',
+    textShadowColor: 'rgba(0,0,0,0.65)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
   // Name/listeners stay aligned with the capped text column
   // below while the photo itself bleeds full width.
   heroText: {

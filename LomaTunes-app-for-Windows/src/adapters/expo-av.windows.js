@@ -14,7 +14,7 @@ import React, {forwardRef, useEffect, useImperativeHandle, useRef, useState} fro
 import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import appIdentity from '../appIdentity.json';
 import LomaTunesVideoView from '../specs/LomaTunesVideoViewNativeComponent';
-import {buildLoadRequest, normalizeStatus, statusError, statusLoadError, loadingStatus, createStatusDispatchGate, clampProgressUpdateIntervalMillis, videoErrorPayload, errorNotificationKey} from './playerLogic.cjs';
+import {buildLoadRequest, normalizeStatus, statusError, statusLoadError, loadingStatus, createStatusDispatchGate, createLoadedLatch, clampProgressUpdateIntervalMillis, videoErrorPayload, errorNotificationKey} from './playerLogic.cjs';
 import {createSession, beginLoad, invalidateSession, applyNativeStatus, acceptMediaButton} from '../player/playerSession.cjs';
 
 export const ResizeMode = {CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch'};
@@ -28,6 +28,12 @@ const bridgeSubscriptions = {onPlaybackStatus: false, onMediaButton: false};
 // Identical-repeat suppression + one-shot finish (re-armed by a
 // seek/play back inside the track), shared with the Node tests.
 const dispatchGate = createStatusDispatchGate();
+// Loaded/first-frame latch per generation, shared by the event
+// bridge and every command return: an event that proved the
+// clip loaded covers a loadAsync snapshot taken during the
+// post-gate seek dip (readyState 2), which used to
+// failCurrentLoad and unload the clip just started.
+const loadedLatch = createLoadedLatch();
 const mediaButtonListeners = new Set();
 const LOAD_TIMEOUT_MS = 35000; // native timeout is 30s; this only guards a dead bridge
 
@@ -42,7 +48,7 @@ function native() {
 }
 
 async function call(method, ...args) {
-  return normalizeStatus(await native()[method](...args));
+  return loadedLatch.apply(await native()[method](...args));
 }
 
 function dispatch(status, generation = status?.generation, force = false) {
@@ -53,7 +59,10 @@ function dispatch(status, generation = status?.generation, force = false) {
   // to the clip); substituting session.generation let it pass
   // as the current track and kill the videoclip. Discard it.
   // Late events from a previous track (or after unload) never reach the UI.
-  if (!generation) return false;
+  // A status stamped generation 0 is idle residue even when a
+  // command path passes its handle generation explicitly:
+  // delivering it would downgrade the session to not-loaded.
+  if (!generation || !status?.generation) return false;
   if (!applyNativeStatus(session, generation, status)) return false;
   if (owner && owner.generation !== generation) return false;
   // No listener attached yet: do not consume the signature or the
@@ -133,7 +142,7 @@ function ensureEventBridge() {
     return true;
   };
   eventBridgeSubscribed = subscribe('onPlaybackStatus', raw => {
-    const status = normalizeStatus(raw);
+    const status = loadedLatch.apply(raw);
     dispatch(status, status.generation);
   });
   subscribe('onMediaButton', raw => {
@@ -192,6 +201,7 @@ class PlaybackHandle {
   failCurrentLoad(generation, nativeAttempted) {
     if (generation !== session.generation) return;
     invalidateSession(session);
+    loadedLatch.reset();
     if (owner === this) owner = null;
     this.loaded = false;
     stopPolling();
@@ -320,6 +330,7 @@ class PlaybackHandle {
     owner = null;
     stopPolling();
     dispatchGate.reset();
+    loadedLatch.reset();
     // Invalidate before the native call: any queued MediaOpened/status event
     // for the old source is stale by the time it reaches JS.
     invalidateSession(session);

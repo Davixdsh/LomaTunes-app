@@ -179,7 +179,7 @@ test('artist banner is full-width, complete image, smooth gradient', async () =>
   // hero's child), not only on the inner TouchableOpacity.
   assert.match(artist,
     /<Focusable id="artist-back"[^>]*style=\{styles\.backWrap\}/s);
-  assert.match(artist, /backWrap: \{ zIndex: 2 \}/);
+  assert.match(artist, /backWrap: \{ zIndex: 2, alignSelf: 'flex-start' \}/);
   assert.ok(artist.includes('extraUris={heroCandidates.slice(1)}'));
   assert.ok(artist.includes('highResolution transparentPlaceholder'));
   // Gradient spans the whole hero into the page background.
@@ -197,4 +197,130 @@ test('artist banner is full-width, complete image, smooth gradient', async () =>
   const py = read('shared/python/ytdlp/innertube.py');
   assert.ok(py.includes('"thumbnailAspect"'));
   assert.ok(py.includes('wide_thumbs'));
+});
+
+test('artist hero follows the playlist backdrop recipe (0.4.29)', () => {
+  // Davi 0.4.29: banner more complete, still no gradient. The
+  // PNG and geometry were correct; the hero-only composition
+  // (photo + reverse top fade + bottom fade as direct siblings
+  // of the text) was the defect. Pin the playlist recipe:
+  // in-flow spacer, one absolute pointerEvents-none backdrop
+  // container keyed by artwork holding photo -> intermediate
+  // layer -> ONE full-height BackdropFade, text outside it as
+  // the following overlay sibling.
+  const artist = read('LomaTunes-app-for-Android/src/screens/Artist.js');
+  const playlist = read(
+    'LomaTunes-app-for-Android/src/screens/PlaylistDetail.js');
+  // Playlist reference order: artwork, tint, fade.
+  const pArt = playlist.indexOf('styles.headerBackdropImage');
+  const pTint = playlist.indexOf('styles.headerBackdropTint');
+  const pFade = playlist.indexOf('<BackdropFade');
+  assert.ok(pArt > 0 && pArt < pTint && pTint < pFade,
+    'playlist order artwork<tint<fade');
+
+  const hero = artist.slice(artist.indexOf('styles.hero,'),
+    artist.indexOf('{!!description'));
+  const spacerAt = hero.indexOf('{ height: heroHeight }');
+  const backdropAt = hero.indexOf(
+    '<View key={heroArtwork} style={styles.heroBackdrop}');
+  const photoAt = hero.indexOf('<TrackArtwork uri={heroArtwork}');
+  const tintAt = hero.indexOf('<View style={styles.heroTint} />');
+  const fadeAt = hero.indexOf('<BackdropFade');
+  const overlayAt = hero.indexOf('<View style={styles.heroOverlay}>');
+  const backAt = hero.indexOf('id="artist-back"');
+  const nameAt = hero.indexOf('styles.name');
+  assert.ok(spacerAt > 0 && spacerAt < backdropAt, 'in-flow spacer first');
+  assert.ok(backdropAt < photoAt && photoAt < tintAt && tintAt < fadeAt,
+    'backdrop order photo<tint<fade');
+  assert.ok(fadeAt < overlayAt && overlayAt < backAt && backAt < nameAt,
+    'text outside backdrop, following overlay sibling');
+  assert.match(hero, /pointerEvents="none"/);
+  // Exactly one fade in the hero, no reverse top fade anywhere
+  // in the screen; legibility comes from the back text shadow.
+  assert.equal((artist.match(/<BackdropFade/g) || []).length, 1);
+  assert.doesNotMatch(artist, /BackdropFade reverse|heroTopFade/);
+  assert.match(artist, /heroFade: \{ height: '100%' \}/);
+  assert.match(artist, /textShadowColor: 'rgba\(0,0,0,0\.65\)'/);
+  // Backdrop container is absolute + clipped; spacer in flow;
+  // name column keeps the 1500px alignment, banner edge-to-edge.
+  assert.match(artist,
+    /heroBackdrop: \{\s+\.\.\.StyleSheet\.absoluteFillObject, overflow: 'hidden',/);
+  assert.match(artist, /heroOverlay: \{\s+\.\.\.StyleSheet\.absoluteFillObject,/);
+  assert.match(artist, /maxWidth: 1500, alignSelf: 'center',\s+\},\s+name:/);
+  assert.ok(artist.includes("content: { paddingBottom: 46, width: '100%' }"));
+});
+
+test('BackdropFade PNG alpha ramps transparent to page background', () => {
+  // Decode the shipped asset: 1x512 RGBA, #121212 with alpha
+  // rising smoothly 0 -> 255, so the gradient itself is sound
+  // and only composition could hide it.
+  const zlib = require('node:zlib');
+  const fade = read('LomaTunes-app-for-Android/src/components/BackdropFade.js');
+  const b64 = fade.match(/base64,'\s*\+\s*'([^']+)'/)[1];
+  const data = Buffer.from(b64, 'base64');
+  assert.deepEqual([...data.subarray(0, 8)],
+    [137, 80, 78, 71, 13, 10, 26, 10], 'PNG signature');
+  let pos = 8;
+  let width = 0; let height = 0; let bitDepth = 0; let colorType = 0;
+  const idat = [];
+  while (pos < data.length) {
+    const length = data.readUInt32BE(pos);
+    const type = data.toString('ascii', pos + 4, pos + 8);
+    const chunk = data.subarray(pos + 8, pos + 8 + length);
+    if (type === 'IHDR') {
+      width = chunk.readUInt32BE(0);
+      height = chunk.readUInt32BE(4);
+      bitDepth = chunk[8];
+      colorType = chunk[9];
+    } else if (type === 'IDAT') {
+      idat.push(chunk);
+    }
+    pos += 12 + length;
+  }
+  assert.equal(width, 1);
+  assert.equal(height, 512);
+  assert.equal(bitDepth, 8);
+  assert.equal(colorType, 6, 'RGBA');
+  const raw = zlib.inflateSync(Buffer.concat(idat));
+  const stride = width * 4;
+  assert.equal(raw.length, height * (stride + 1));
+  // Unfilter (bpp 4) and collect alpha + RGB.
+  const pixels = Buffer.alloc(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    const filter = raw[y * (stride + 1)];
+    const row = raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1));
+    for (let x = 0; x < stride; x += 1) {
+      const left = x >= 4 ? pixels[y * stride + x - 4] : 0;
+      const up = y > 0 ? pixels[(y - 1) * stride + x] : 0;
+      const upLeft = y > 0 && x >= 4 ? pixels[(y - 1) * stride + x - 4] : 0;
+      let value = row[x];
+      if (filter === 1) value += left;
+      else if (filter === 2) value += up;
+      else if (filter === 3) value += Math.floor((left + up) / 2);
+      else if (filter === 4) {
+        const p = left + up - upLeft;
+        const pa = Math.abs(p - left);
+        const pb = Math.abs(p - up);
+        const pc = Math.abs(p - upLeft);
+        value += pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+      }
+      pixels[y * stride + x] = value & 0xff;
+    }
+  }
+  const alphas = [];
+  for (let y = 0; y < height; y += 1) {
+    assert.deepEqual([...pixels.subarray(y * stride, y * stride + 3)],
+      [18, 18, 18], '#121212 at every row');
+    alphas.push(pixels[y * stride + 3]);
+  }
+  assert.equal(alphas[0], 0, 'transparent at top');
+  assert.equal(alphas[height - 1], 255, 'opaque page background at bottom');
+  for (let y = 1; y < height; y += 1) {
+    assert.ok(alphas[y] >= alphas[y - 1], `alpha monotonic at ${y}`);
+    assert.ok(alphas[y] - alphas[y - 1] <= 2, `no band step at ${y}`);
+  }
+  // Smoothstep: quarter height is still mostly transparent,
+  // three-quarter height mostly opaque.
+  assert.ok(alphas[Math.floor(height / 4)] < 64);
+  assert.ok(alphas[Math.floor(height * 3 / 4)] > 191);
 });

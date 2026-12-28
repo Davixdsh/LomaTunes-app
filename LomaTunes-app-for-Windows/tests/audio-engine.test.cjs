@@ -139,7 +139,10 @@ test('idle engine status: not loaded, but no error anywhere', () => {
     player.indexOf('std::string PlayerEngine::EngineNotLoadedJson()'),
     player.indexOf('std::string PlayerEngine::EngineStatusJson'));
   assert.match(idle, /\\"isLoaded\\":false,\\"isPlaying\\":false,\\"isLoading\\":false/);
-  assert.match(idle, /\\"generation\\":" << generation/);
+  // Generation 0: idle owns no load and must never pass JS
+  // dispatch as the current track (0.4.29 clip residue).
+  assert.match(idle, /\\"generation\\":0/);
+  assert.doesNotMatch(idle, /m_clientGeneration/);
   assert.match(idle, /\\"mediaType\\":\\"audio\\",\\"audioEngine\\":true/);
   assert.match(idle, /\\"transition\\":"/);
   assert.match(idle, /\\"error\\":null,\\"errorCode\\":null,\\"diagnostic\\":null/);

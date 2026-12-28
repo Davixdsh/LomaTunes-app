@@ -340,6 +340,65 @@ function normalizeStatus(raw) {
   };
 }
 
+/**
+ * Per-generation loaded/first-frame latch (Davi 0.4.29: the clip
+ * never played). The page reports loaded as the instantaneous
+ * readyState >= 3; the application seek right after the load
+ * gate drops readyState to 2, so the next status said
+ * isLoaded:false and shared JS rejected the clip it had just
+ * loaded (720p ladder, back to audio, every flip). Loaded is a
+ * property of the generation: once a status proves the media
+ * open, a later buffering dip stays isLoaded:true with
+ * isBuffering:true. First frame latches the same way. The
+ * native side latches too (WebVideoStatusLatch.h); this is the
+ * adapter half, so an event that proved loaded also covers a
+ * loadAsync return snapshot taken during the dip -- that
+ * snapshot used to failCurrentLoad and unload the clip just
+ * started. An error status is terminal: it passes through
+ * unlatched and clears the latch. Generation 0 (idle residue)
+ * never latches and never inherits a latch.
+ */
+function createLoadedLatch() {
+  let generation = 0;
+  let loaded = false;
+  let firstFrameReady = false;
+  return {
+    apply(raw) {
+      const status = typeof raw === 'string'
+        ? JSON.parse(raw || '{}') : raw || {};
+      const gen = Number(status.generation) || 0;
+      if (!gen) return normalizeStatus(status);
+      if (gen !== generation) {
+        generation = gen;
+        loaded = false;
+        firstFrameReady = false;
+      }
+      if (status.error) {
+        loaded = false;
+        firstFrameReady = false;
+        return normalizeStatus(status);
+      }
+      loaded = loaded || status.isLoaded === true;
+      firstFrameReady = firstFrameReady
+        || status.firstFrameReady === true;
+      if (!loaded && !firstFrameReady) return normalizeStatus(status);
+      return normalizeStatus({
+        ...status,
+        isLoaded: loaded,
+        firstFrameReady,
+        // A latched-loaded clip in a readyState dip is buffering,
+        // not loading-from-scratch and never un-loaded.
+        isLoading: loaded ? false : status.isLoading,
+      });
+    },
+    reset() {
+      generation = 0;
+      loaded = false;
+      firstFrameReady = false;
+    },
+  };
+}
+
 /** Status dispatched the moment a load starts: loading, not playing. */
 function loadingStatus(mediaType = 'audio', generation = 0) {
   return normalizeStatus({
@@ -512,6 +571,7 @@ module.exports = {
   buildLoadRequest, normalizeStatus, statusError, statusLoadError, extensionOf, nativeDiagnostics,
   sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl, formatAlbumLine, formatArtistLine,
   assertPlayableMediaUrl, clampProgressUpdateIntervalMillis, clampTimelineMs,
-  statusSignature, createStatusDispatchGate, videoErrorPayload,
+  statusSignature, createStatusDispatchGate, createLoadedLatch,
+  videoErrorPayload,
   errorNotificationKey,
 };

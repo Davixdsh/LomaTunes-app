@@ -1120,8 +1120,19 @@ export default function usePlayerPlayback({
               || audioClipSegmentMap(track) || null)
             : null,
         });
-        try { await gate.promise; }
+        let loadedStatus = null;
+        try { loadedStatus = await gate.promise; }
         finally { if (pendingVideoLoadRef.current === gate) pendingVideoLoadRef.current = null; }
+        // Evidence for the flip verdict: whether a frame was
+        // already presented when the load gate settled.
+        logEvent('PLAYER', 'Videoclipe carregado (gate)', {
+          detail: {
+            videoId: videoResolution.videoId,
+            isLoaded: loadedStatus?.isLoaded === true,
+            firstFrameReady: loadedStatus?.firstFrameReady === true,
+            isBuffering: loadedStatus?.isBuffering === true,
+          },
+        });
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         const pendingSeek = modeSwitchSeekRef.current;
         const referencePosition = pendingSeek?.audioPositionMs ?? previousAudioPosition;
@@ -1139,9 +1150,19 @@ export default function usePlayerPlayback({
           : pendingSeek ? alignedPlaybackPosition(pendingSeek.audioPositionMs, 'audio', 'video', offset) + advancedMs : 0;
         const audioWasPlaying = getPlaybackStatus().isPlaying;
         await pauseAudio();
+        let applied = null;
         try {
-          const applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: clipPosition });
-          if (applied?.isLoaded === false) {
+          applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: clipPosition });
+          // isLoaded:false alone is not a rejection: the seek
+          // just applied drops readyState while Chromium fetches
+          // the position, and a status snapshot in that dip says
+          // not-loaded with no error (Davi 0.4.29: throwing here
+          // ran the 720p ladder and fell back to audio on every
+          // flip). Only an actual error rejects the clip; the
+          // native/adapter latches keep isLoaded honest, and a
+          // real failure still arrives as an error status.
+          if (applied?.isLoaded === false
+            && (applied.error || applied.errorCode)) {
             throw Object.assign(new Error(applied.error || 'O player rejeitou a reprodução do clipe.'), {
               code: applied.errorCode || applied.code || 'PLAYER_LOAD_ERROR',
               errorCode: applied.errorCode || applied.code || 'PLAYER_LOAD_ERROR',
@@ -1168,7 +1189,7 @@ export default function usePlayerPlayback({
         mediaTypeRef.current = 'video';
         videoLoadedAtRef.current = monotonicNowMs();
         await stopAudio();
-        logEvent('PLAYER', 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', videoId: videoResolution.videoId, sourceType: videoPayload.overrideFileExtensionAndroid, ...videoQualityLogDetail(videoStream, opts.alternateVideo === true ? '720p' : targetVideoQuality) } });
+        logEvent('PLAYER', 'Videoclipe carregado e aplicado ao player', { level: 'success', durationMs: elapsedSince(videoStartedMono), detail: { stage: 'used', videoId: videoResolution.videoId, sourceType: videoPayload.overrideFileExtensionAndroid, isLoaded: applied?.isLoaded === true, firstFrameReady: applied?.firstFrameReady === true, isBuffering: applied?.isBuffering === true, ...videoQualityLogDetail(videoStream, opts.alternateVideo === true ? '720p' : targetVideoQuality) } });
       } else {
         // Audio uses the global instance and continues when leaving the Player.
         console.log(`[MODE SWITCH] Preparing audio...`);

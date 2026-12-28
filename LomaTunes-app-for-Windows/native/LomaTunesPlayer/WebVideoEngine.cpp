@@ -3,6 +3,7 @@
 #include "WebVideoEngine.h"
 #include "HttpRangeProbe.h"
 #include "PlayerLog.h"
+#include "WebVideoStatusLatch.h"
 
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.h>
@@ -53,8 +54,16 @@ struct ResumeOnDispatcher {
 // Contracts the native side relies on:
 // - every message carries the load generation; commands for a
 //   stale generation are dropped here and again natively;
-// - loaded means canplay (readyState >= 3), never page-ready or
-//   loadedmetadata; firstFrameReady means a frame presented at
+// - loaded means canplay (readyState >= 3), or current data
+//   (readyState >= 2) at the settled flip position while paused
+//   (a paused clip may never reach canplay, and parking the load
+//   to timeout over a frame it already holds helps no one);
+//   never page-ready or loadedmetadata. It is latched per load
+//   generation natively and in the JS adapter: the application
+//   seek after the load gate drops readyState to 2, and that
+//   buffering dip must never read as un-loaded (Davi 0.4.29: it
+//   did, JS rejected the clip it had just loaded, every flip).
+//   firstFrameReady means a frame presented at
 //   the flip position: requestVideoFrameCallback armed only
 //   after the initial seek settles (seeked, or the no-seek
 //   decision at loadedmetadata), with loadeddata as the
@@ -102,7 +111,9 @@ window.addEventListener('unhandledrejection',function(e){
   function clampRate(x){ x=Number(x); if(!isFinite(x)||x<=0) return 1;
     return Math.min(4,Math.max(0.25,x)); }
   function state(extra){
-    var o={type:'status',loaded:v.readyState>=3,firstFrameReady:firstFrame,
+    var o={type:'status',
+      loaded:v.readyState>=3||(seekSettled&&v.readyState>=2&&v.paused),
+      firstFrameReady:firstFrame,
       playing:!v.paused&&!v.ended,
       buffering:v.readyState<3&&!v.paused&&!v.ended,ended:v.ended,
       positionMs:Math.round((v.currentTime||0)*1000),
@@ -172,6 +183,10 @@ window.addEventListener('unhandledrejection',function(e){
     var p=v.play();
     if(p) p.catch(function(e){
       stage('play-rejected',{detail:(e&&e.name)||'Error'});
+      // Paused again with current data: post the settle status
+      // instead of leaving the load parked for a canplay that
+      // a paused element may never fire.
+      state();
     });
   }
   function applyResizeMode(mode){
@@ -238,6 +253,10 @@ window.addEventListener('unhandledrejection',function(e){
     state();
   });
   v.addEventListener('seeked',function(){
+    // Evidence: the application seek after the load gate is the
+    // moment readyState dips; the log must show it settled.
+    stage('seeked',{readyState:v.readyState,
+      positionMs:Math.round((v.currentTime||0)*1000)});
     if(pendingSeek>=0) settleSeek();
     state();
   });
@@ -257,8 +276,14 @@ window.addEventListener('unhandledrejection',function(e){
     if(!seekSettled) return;
     if(!v.requestVideoFrameCallback) markFirstFrame('loadeddata');
     else watchFrame(generation);
+    // Current data at the settled position while paused settles
+    // the load (see state()); without this post it would wait
+    // for a canplay a paused element may never fire.
+    state();
   });
   v.addEventListener('playing',function(){
+    stage('playing',{readyState:v.readyState,
+      positionMs:Math.round((v.currentTime||0)*1000)});
     try{ if(navigator.mediaSession)
       navigator.mediaSession.playbackState='playing'; }catch(e){}
     // Playing alone is not a frame: clip audio over a grey
@@ -1024,8 +1049,19 @@ winrt::fire_and_forget ServeLocalMediaRequest(
         L"Accept-Ranges: bytes\n"
         L"Content-Type: video/mp4\n");
   };
+  // First slice per generation + failures only: a line per
+  // 4 MiB slice flooded the bounded log ring and evicted the
+  // stage evidence (seeked/playing/first-frame) before Davi's
+  // log could be read.
+  static std::atomic<uint64_t> lastLoggedLocalGeneration{0};
   auto logLocal = [generation](int status, uint64_t bytes,
                                int64_t rangeStart, uint64_t total) {
+    bool firstSlice = false;
+    if (status == 200 || status == 206) {
+      firstSlice =
+          lastLoggedLocalGeneration.exchange(generation) != generation;
+    }
+    if (!web_video::ShouldLogLocalSlice(firstSlice, status)) return;
     player_log::Write(
         std::string("webvideo local kind=local-mp4 status=") +
         std::to_string(status) + " bytes=" + std::to_string(bytes) +
@@ -1953,12 +1989,24 @@ void WebVideoEngine::OnPageMessage(std::string json) {
                           std::to_string(m_state.httpStatus));
       } else if (type == "status") {
         bool const wasLoaded = m_state.loaded;
-        // loaded is canplay/readyState>=3 in the page, nothing
+        // loaded is canplay/readyState>=3 in the page (or the
+        // seek-settled paused current-data settle), nothing
         // weaker; firstFrameReady is rVFC after the initial
         // seek settles (loadeddata fallback), never playing.
-        m_state.loaded = Bool(message, L"loaded", false);
-        m_state.firstFrameReady =
-            Bool(message, L"firstFrameReady", false);
+        // Both latch per load generation (WebVideoStatusLatch.h):
+        // the application seek after the load gate drops
+        // readyState to 2 and the page honestly reports
+        // loaded:false for that instant, but the media is open
+        // and buffering -- overwriting here made JS reject the
+        // clip it had just loaded and fall back to audio
+        // (Davi 0.4.29). Only the wholesale resets (Load, Attach
+        // requeue, error, unload) clear them.
+        auto const latch = web_video::LatchLoaded(
+            {m_state.loaded, m_state.firstFrameReady},
+            Bool(message, L"loaded", false),
+            Bool(message, L"firstFrameReady", false));
+        m_state.loaded = latch.loaded;
+        m_state.firstFrameReady = latch.firstFrameReady;
         // The one reveal: surface stays invisible from Attach
         // and Load until the page proves a frame at the flip
         // position. Checked against the recorded flag so a

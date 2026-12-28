@@ -139,6 +139,11 @@ test('dispatch: explicit generation only, generation 0 is stale', () => {
   assert.equal(dispatch(idle, 0), false, 'explicit 0 discarded');
   assert.equal(dispatch(normalizeStatus({isLoaded: false})), false,
     'missing generation discarded');
+  // Idle residue stamped generation 0 stays discarded even when
+  // a command path passes its handle generation explicitly:
+  // delivering it downgraded the session to not-loaded.
+  assert.equal(dispatch(idle, 5, true), false,
+    'generation 0 status discarded despite explicit generation');
   assert.deepEqual(delivered, []);
   assert.deepEqual(applied, [], 'stale idle never reaches the session');
   // A previous track's generation is stale too; the current

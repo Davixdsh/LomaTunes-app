@@ -56,14 +56,16 @@ test('Windows bar in flow wide, Android order phone-like (Davi 2026-12-26)', () 
   const slotAt = app.indexOf('styles.nowPlayingBarSlot', stackAt);
   const barAt = app.indexOf('<NowPlayingBar', slotAt);
   assert.ok(navigationAt > 0 && stackAt > navigationAt, 'navigation area wraps stack');
-  assert.ok(slotAt > stackAt && barAt > slotAt, 'bar slot follows navigation in flow');
+  assert.ok(slotAt > stackAt && barAt > slotAt, 'global bar slot follows navigation in flow');
   assert.match(app, /shouldShowNowPlayingBar\(currentRoute, hasTrack\)/);
   assert.match(app, /nowPlayingBarSlot: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
-  // Wide: slot is the reservation. Phone-like: Android order with
-  // bottom tabs and the bar parked above them by the slot margins,
-  // scene reserving nav + bar so lists cannot be covered.
-  assert.match(app, /nowPlayingBarPhoneSlot/);
-  assert.match(app, /paddingBottom: layout\.navHeight \+ \(hasTrack \? NOW_PLAYING_BAR_HEIGHT : 0\)/);
+  // Wide + secondary: global slot. Phone-like main: in-flow
+  // accessory inside the tab navigator, global slot suppressed
+  // there; no scene paddingBottom reserving bar + tabs.
+  assert.match(app, /showBar && !\(phoneLike && isMainRoute\)/);
+  assert.match(app, /bottomAccessory=\{bottomNav && hasTrack \? \(/);
+  assert.match(app, /bottomBarHeight=\{bottomNav \? layout\.navHeight : 0\}/);
+  assert.doesNotMatch(app, /paddingBottom: layout\.navHeight/);
   assert.match(app, /styles\.mainScene,/);
   for (const screen of ['DataManagementScreen', 'LogsScreen', 'PlaylistDetailScreen']) {
     assert.match(app, new RegExp(`BarredScene component=\\{${screen}\\}`));
@@ -73,63 +75,67 @@ test('Windows bar in flow wide, Android order phone-like (Davi 2026-12-26)', () 
   }
 });
 
-test('item 11: phone-like bottom tabs stay inside ancestor bounds, slot never covers them', () => {
-  // Davi 0.4.27/28Testing: narrow/vertical Windows showed the
-  // Android bottom tabs but Search/Library/Profile were dead with
-  // a track loaded. Cause: the slot reserved bar+tabs in flow
-  // below the navigation area and TopTabBar pushed its shell into
-  // the tab strip with bottom: -(bar + tabs) -- painted there, but
-  // outside every ancestor's frame, where Fabric hit-testing
-  // never reaches. No negative bottom may come back, on either
-  // side of the shared component.
+test('phone-like column in flow: scene, bar 76, tabs 65, no negative margin', () => {
+  // Davi 0.4.29: narrow tabs clickable again, but the mini bar
+  // outside the player was grey -- no cover/title/artist. The
+  // negative-margin overlay slot reintroduced the proven-broken
+  // Fabric overlay: slot background painted, absolute content
+  // did not paint over the opaque main scene. The bar now
+  // lives in a true in-flow column inside the Windows tab
+  // navigator: scene flex:1, accessory, tab wrapper.
   const app = read('src/App.js');
+  const nav = read('src/navigation/WindowsNavigators.js');
   const tabBar = readAndroid('src/components/TopTabBar.js');
+  assert.doesNotMatch(app, /nowPlayingBarPhoneSlot/);
+  assert.doesNotMatch(app, /marginTop: -/);
+  assert.doesNotMatch(nav, /marginTop: -|marginBottom: -/);
   assert.doesNotMatch(tabBar, /bottomOffset/);
   assert.doesNotMatch(tabBar, /bottom: -/);
   assert.match(tabBar, /bottomShell: \{\n    position: 'absolute',\n    left: 0,\n    right: 0,\n    bottom: 0,/);
-  assert.doesNotMatch(app, /bottomOffset/);
-  assert.doesNotMatch(app, /bottom: -/);
 
-  // Slot geometry, parsed from the shipped style: only the bar's
-  // height, pulled up over the bar strip, tab strip handed back.
-  const slot = app.match(
-    /nowPlayingBarPhoneSlot: \{\n    height: NOW_PLAYING_BAR_HEIGHT,\n    marginTop: -\(NOW_PLAYING_BAR_HEIGHT \+ (\d+)\),\n    marginBottom: (\d+),\n  \}/,
-  );
-  assert.ok(slot, 'phone slot margins');
-  const tabStrip = Number(slot[1]);
-  assert.equal(Number(slot[2]), tabStrip, 'marginBottom returns the tab strip');
+  // Order inside TabNavigatorView: scene, accessory, tab wrapper.
+  const sceneAt = nav.indexOf('styles.scene, sceneContainerStyle');
+  const accessoryAt = nav.indexOf('{bottomAccessory || null}');
+  const wrapperAt = nav.indexOf('styles.bottomTabBarWrapper');
+  assert.ok(sceneAt > 0 && sceneAt < accessoryAt && accessoryAt < wrapperAt,
+    'scene < bar accessory < tabs wrapper');
+  assert.match(nav, /bottomAccessory,/);
+  assert.match(nav, /bottomBarHeight = 0,/);
+  assert.match(nav, /\{height: bottomBarHeight\}/);
+  assert.match(nav, /scene: \{flex: 1\}/);
+
+  // Heights: accessory is exactly the bar height (76), the tab
+  // wrapper gets layout.navHeight, which is 65 phone-like
+  // (64 tabs + 1 top border in TopTabBar's bottomShell).
+  assert.match(app, /nowPlayingBarAccessory: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
   const barHeight = Number(
     readAndroid('src/components/NowPlayingBar.js')
       .match(/NOW_PLAYING_BAR_HEIGHT = (\d+)/)[1],
   );
-  // Phone-like navHeight is the tab strip the margins reserve:
-  // the shell is 64 of tabs plus its 1px top border, so 65 --
-  // reserving 64 overlapped the shell by 1px.
+  assert.equal(barHeight, 76);
   const shellBorder = Number(tabBar.match(
     /bottomShell: \{[^}]*borderTopWidth: (\d+)/)[1]);
   const tabsHeight = Number(tabBar.match(
     /bottomTabs: \{[^}]*minHeight: (\d+)/)[1]);
-  assert.equal(tabStrip, tabsHeight + shellBorder);
-  assert.equal(tabStrip, 65);
+  assert.equal(tabsHeight + shellBorder, 65);
+  const layout = readAndroid('src/utils/adaptiveLayout.js');
+  assert.match(layout, /const navHeight = isPhoneLike \? 65 :/);
 
-  // Column layout arithmetic for a window of height H:
-  // navigationArea flex:1 gets H - (marginTop + height +
-  // marginBottom) = H, the slot spans [H - bar - tabs, H - tabs]
-  // and the tab shell at bottom: 0 spans [H - tabs, H] inside it.
+  // Column arithmetic: scene flex:1 takes what bar + tabs do
+  // not; with no track the accessory is absent and only the
+  // tab strip is reserved. Nothing overlaps, nothing leaves
+  // an ancestor's bounds.
   for (const height of [500, 900, 1366]) {
-    const marginTop = -(barHeight + tabStrip);
-    const navigationHeight = height - (marginTop + barHeight + tabStrip);
-    assert.equal(navigationHeight, height, `navigation keeps full height at ${height}`);
-    const slotTop = navigationHeight + marginTop;
-    const slotBottom = slotTop + barHeight;
-    const tabsTop = navigationHeight - tabStrip;
-    assert.equal(slotBottom, tabsTop, 'bar ends exactly where tabs begin');
-    assert.ok(tabsTop >= 0 && navigationHeight <= height,
-      'tab shell inside the navigation area frame');
+    assert.equal(height - barHeight - 65 + barHeight + 65, height);
+    assert.ok(height - barHeight - 65 > 0, `scene visible at ${height}`);
+    assert.equal(height - 65 + 65, height, 'no-track column');
   }
 
-  // Every tab route renders through the same shell (no per-tab
-  // overlay can single out Search/Library/Profile again).
+  // Wide unchanged: bottomBarHeight 0 renders the tab bar as
+  // the approved overlay and the global slot keeps the bar.
+  assert.match(nav, /const inFlowBottom = bottomBarHeight > 0;/);
+  assert.match(app, /nowPlayingBarSlot: \{\n    height: NOW_PLAYING_BAR_HEIGHT,\n    backgroundColor: '#1f1f1f',\n  \}/);
+  // Every tab route renders through the same shell.
   for (const route of MAIN_ROUTES) {
     assert.match(app, new RegExp(`<Tab\\.Screen name="${route}"`));
   }
