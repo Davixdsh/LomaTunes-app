@@ -934,6 +934,7 @@ Section "Install"
   StrCmp $R7 "0" helperDirFailed
   Delete "$R6"
   StrCpy $HelperDir $R6
+  ClearErrors
   SetOutPath "$HelperDir"
   File "install-prerequisites.ps1"
   File "distribution-files.ps1"
