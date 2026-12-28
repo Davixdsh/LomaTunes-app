@@ -1106,6 +1106,8 @@ Section "Install"
     FileWrite $0 "${VERSIONDISPLAY}"
     FileClose $0
     StrCpy $FailStep "backup-rename"
+    SetOutPath "$TEMP"
+    RMDir "$BackupDir"
     ClearErrors
     Rename "$INSTDIR" "$BackupDir"
     IfErrors installFail
@@ -1114,6 +1116,8 @@ Section "Install"
       Goto installFail
   StrCpy $FailStep "swap"
   swapStaging:
+  SetOutPath "$TEMP"
+  RMDir "$INSTDIR"
   ClearErrors
   Rename "$StagingDir" "$INSTDIR"
   IfErrors swapFailed
