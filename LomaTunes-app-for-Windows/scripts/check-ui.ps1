@@ -76,7 +76,20 @@ function Bring-AppForward {
   }
   # Maximize first: runner window position/size varies between runs,
   # which made mouse clicks miss and screenshots capture a sliver.
-  [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 3)
+  # Never maximize a fullscreen window: ShowWindow(SW_MAXIMIZE)
+  # leaves the fullscreen presenter, so the F11 gate's screenshot
+  # exited fullscreen and the next F11 re-entered it instead of
+  # returning to overlapped.
+  $rect = New-Object LomaTunesCI.U32+RECT
+  $isFullscreenSized = $false
+  if ([LomaTunesCI.U32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)) {
+    $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $isFullscreenSized = ($rect.Right - $rect.Left) -ge $screen.Width -and
+      ($rect.Bottom - $rect.Top) -ge $screen.Height
+  }
+  if (-not $isFullscreenSized) {
+    [void][LomaTunesCI.U32]::ShowWindow($proc.MainWindowHandle, 3)
+  }
   [void][LomaTunesCI.U32]::SetForegroundWindow($proc.MainWindowHandle)
   Start-Sleep -Milliseconds 500
   return $proc

@@ -881,6 +881,25 @@ jobs:
           retention-days: 14
           compression-level: 0
 
+      # upload-artifact rejects paths outside the workspace mixed
+      # with workspace paths (rootDirectory is not a parent), so
+      # stage the logs inside the workspace first.
+      - name: Stage startup log for upload
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $dest = 'ci-logs'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          foreach ($name in @('LomaTunes', 'LomaTunes Testing')) {
+            $log = Join-Path $env:LOCALAPPDATA "$name\logs\startup.log"
+            if (Test-Path $log) {
+              Copy-Item $log (Join-Path $dest "$name-startup.log") -Force
+            }
+          }
+          Get-ChildItem $dest -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "staged $($_.FullName)" }
+
       - name: Upload startup log
         if: always()
         continue-on-error: true
@@ -888,8 +907,7 @@ jobs:
         with:
           name: lomatunes-startup-log-${{ github.sha }}
           path: |
-            ~\AppData\Local\LomaTunes\logs\startup.log
-            ~\AppData\Local\LomaTunes Testing\logs\startup.log
+            LomaTunes-app-for-Windows/ci-logs/*.log
             LomaTunes-app-for-Windows/ui-screenshot*.png
           if-no-files-found: ignore
           retention-days: 14
