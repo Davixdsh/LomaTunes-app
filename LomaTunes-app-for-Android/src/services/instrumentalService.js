@@ -141,18 +141,38 @@ function tokenMatches(token, paddedText, compactText) {
     : paddedText.includes(` ${token} `);
 }
 
+// The original itself never counts, in either identity:
+// the slot's own id AND its official counterpart. An ATV
+// slot's counterpart is the original videoclip (OMV), and
+// excluding only the slot id let that clip be picked as
+// its own "instrumental" whenever its title carried a
+// marker word (Davi 2026-12-28). History/playlist identity
+// also carries the pair as clipVideoId/audioVideoId.
+function excludedOriginalIds(track) {
+  return new Set([
+    track?.videoId, track?.id,
+    track?.counterpart?.videoId,
+    track?.clipVideoId, track?.audioVideoId,
+  ].filter((id) => /^[A-Za-z0-9_-]{11}$/.test(String(id || ''))));
+}
+
+// A candidate picked earlier is revalidated against the
+// track as known NOW: counterpart metadata can arrive after
+// the entry search already cached a pick, and that pick may
+// be the original clip itself. Marker rechecked too, so a
+// candidate cached under looser rules never survives.
+function candidateValidForTrack(track, candidate) {
+  if (!candidate) return false;
+  const videoId = candidate.videoId
+    || (/^[A-Za-z0-9_-]{11}$/.test(String(candidate.id || ''))
+      ? candidate.id : null);
+  if (!videoId || excludedOriginalIds(track).has(videoId)) return false;
+  return INSTRUMENTAL_MARKER.test(normalizeText(candidate.title));
+}
+
 export function pickInstrumentalCandidate(track, results) {
   if (!track || !Array.isArray(results)) return null;
-  // The original itself never counts, in either identity:
-  // the slot's own id AND its official counterpart. An ATV
-  // slot's counterpart is the original videoclip (OMV), and
-  // excluding only the slot id let that clip be picked as
-  // its own "instrumental" whenever its title carried a
-  // marker word (Davi 2026-12-28).
-  const excludedIds = new Set([
-    track.videoId, track.id,
-    track.counterpart?.videoId, track.clipVideoId,
-  ].filter((id) => /^[A-Za-z0-9_-]{11}$/.test(String(id || ''))));
+  const excludedIds = excludedOriginalIds(track);
   const allTitleTokens = normalizeText(track.title).split(' ').filter(Boolean);
   const titleTokens = allTitleTokens.filter(keepMatchToken);
   const effectiveTitleTokens = titleTokens.length ? titleTokens : allTitleTokens;
@@ -220,6 +240,11 @@ export function getPreparedInstrumental(track) {
   const key = instrumentalKey(track);
   if (!key) return null;
   const entry = cache.get(key);
+  if (entry?.status === 'ready'
+    && !candidateValidForTrack(track, entry.prepared?.track)) {
+    cache.delete(key);
+    return null;
+  }
   return preparedUsable(entry) ? entry.prepared : null;
 }
 
@@ -355,7 +380,16 @@ export async function prepareInstrumental(track, options = {}) {
   if (!key || !track?.title) return null;
   let effectiveOptions = options;
   for (;;) {
-    const cached = cache.get(key);
+    let cached = cache.get(key);
+    // Counterpart arrived after the pick was cached: a ready
+    // entry that is now known to be the original (or no
+    // longer passes the title rule) is dropped and searched
+    // again, never served or re-extracted.
+    if (cached?.status === 'ready'
+      && !candidateValidForTrack(track, cached.prepared?.track)) {
+      cache.delete(key);
+      cached = null;
+    }
     if (preparedUsable(cached)) return cached.prepared;
     if (cached?.status === 'none' && effectiveOptions.force !== true
       && Date.now() - cached.at < NONE_TTL_MS) {
@@ -378,6 +412,18 @@ export async function prepareInstrumental(track, options = {}) {
     const outcome = await inFlight.promise;
     const foreground = effectiveOptions.force === true
       || typeof effectiveOptions.isStale !== 'function';
+    // Joined a run started from a copy without the
+    // counterpart: its pick can be the original clip. A
+    // foreground caller drops it and searches fresh with
+    // the identity known now; background just gets none.
+    if (outcome.prepared?.track
+      && !candidateValidForTrack(track, outcome.prepared.track)) {
+      cache.delete(key);
+      if (!foreground) return null;
+      if (pending.get(key) === inFlight) pending.delete(key);
+      effectiveOptions = { ...effectiveOptions, force: true, isStale: undefined };
+      continue;
+    }
     if (!outcome.staleAborted || !foreground) return outcome.prepared;
     // Drop only the stale entry we joined (a fellow foreground
     // caller may already have replaced it with the fresh run,

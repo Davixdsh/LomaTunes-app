@@ -81,6 +81,24 @@ test('picker never picks the original videoclip counterpart', () => {
     candidate('ZZZZZZZZZZZ', 'Minha Canção instrumental official video'),
     candidate('YYYYYYYYYYY', 'Minha Canção instrumental'),
   ]).videoId, 'YYYYYYYYYYY');
+  // History identity carries the pair without a counterpart
+  // object: both sides are excluded there too.
+  const historySlot = {
+    ...original, clipVideoId: 'ZZZZZZZZZZZ', audioVideoId: 'AAAAAAAAAAA',
+  };
+  assert.equal(pickInstrumentalCandidate(historySlot, [
+    candidate('ZZZZZZZZZZZ', 'Minha Canção playback'),
+  ]), null);
+  // A pick cached before the counterpart arrived is
+  // revalidated against the identity known now, in the
+  // synchronous getter, the cache read and the joined run.
+  assert.match(service, /function candidateValidForTrack\(track, candidate\)/);
+  assert.match(service,
+    /entry\?\.status === 'ready'\s*\n\s*&& !candidateValidForTrack\(track, entry\.prepared\?\.track\)/);
+  assert.match(service,
+    /cached\?\.status === 'ready'\s*\n\s*&& !candidateValidForTrack\(track, cached\.prepared\?\.track\)/);
+  assert.match(service,
+    /outcome\.prepared\?\.track\s*\n\s*&& !candidateValidForTrack\(track, outcome\.prepared\.track\)/);
 });
 
 test('picker rejects remix/live/loop and the original itself', () => {
