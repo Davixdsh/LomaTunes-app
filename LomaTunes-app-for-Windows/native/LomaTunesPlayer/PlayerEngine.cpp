@@ -407,6 +407,13 @@ std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
       << ",\"videoWidth\":" << web.width
       << ",\"videoHeight\":" << web.height
       << ",\"httpStatus\":" << web.httpStatus
+      << ",\"schemaVersion\":" << web.schemaVersion
+      << ",\"surfaceMounted\":" << (web.surfaceMounted ? "true" : "false")
+      << ",\"coreReady\":" << (web.coreReady ? "true" : "false")
+      << ",\"pageReady\":" << (web.pageReady ? "true" : "false")
+      << ",\"surfaceVisible\":" << (web.surfaceVisible ? "true" : "false")
+      << ",\"mouseActivityMs\":" << web.lastMouseActivityMs
+      << ",\"cursorHidden\":" << (web.cursorHidden ? "true" : "false")
       << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\"";
   if (!web.error.empty()) {
     out << ",\"error\":\"" << JsonEscape(web.error) << "\""
@@ -2465,8 +2472,13 @@ std::string PlayerEngine::PrepareNext(std::string trackJson) {
     request.durationMs =
         std::max(0.0, GetNumber(track, L"durationMs",
                                 GetNumber(track, L"durationMillis", 0)));
+    // Clamp before the cast: a huge/NaN generation double cast
+    // straight to uint64_t is UB.
+    double const generationValue = GetNumber(track, L"generation", 0);
     request.generation = static_cast<uint64_t>(
-        std::max(0.0, GetNumber(track, L"generation", 0)));
+        std::isfinite(generationValue)
+            ? std::clamp(generationValue, 0.0, 9007199254740991.0)
+            : 0.0);
     request.transitionId = GetString(track, L"transitionId");
     request.auditReason = GetString(track, L"auditReason");
     if (track.HasKey(L"headers") &&

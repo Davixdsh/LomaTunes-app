@@ -33,6 +33,7 @@ import { removeTrackFromPlaylist } from '../services/playlistService';
 import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
 import { getPlaylistTracks } from '../services/musicService';
+import { initialMediaTypeForTrack } from '../utils/playbackMode';
 import { youtubePlaylist } from '../native/YtDlpBridge';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import {
@@ -140,6 +141,8 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       initialIndex: index,
       playlistName: playlist.name,
       queueSource: 'playlist',
+      initialMediaType: initialMediaTypeForTrack(track),
+      reattachTrackUri: null,
     });
   };
 

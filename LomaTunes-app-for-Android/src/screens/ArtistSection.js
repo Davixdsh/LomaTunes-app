@@ -43,7 +43,8 @@ export default function ArtistSectionScreen({ navigation, route }) {
     navigation.navigate('Player', {
       track: queue[index], queue, initialIndex: index,
       playlistName: title, queueSource: 'artist',
-      ...(kind === 'video' ? { initialMediaType: 'video' } : {}),
+      initialMediaType: kind === 'video' ? 'video' : 'audio',
+      reattachTrackUri: null,
     });
   };
 

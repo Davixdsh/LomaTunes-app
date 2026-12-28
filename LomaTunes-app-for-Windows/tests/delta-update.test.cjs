@@ -239,3 +239,33 @@ test('delta closes orphan ffmpeg, verifies before overwrite, rolls back Python',
     'hash must verify before replacing the Python tree');
   assert.match(prereq, /Move-Item \$pythonBackup \$pythonDir/);
 });
+
+test('infra: delta excludes distribution manifest, updater guards', () => {
+  const dir = makeDist({
+    'LomaTunes.exe': 'exe-v1',
+    'distribution-manifest.json': '{"stale":true}',
+    'update-manifest.json': '{"stale":true}',
+  });
+  const manifest = delta.buildManifest(dir, '0.7.3', null);
+  assert.deepEqual(manifest.files.map((f) => f.path), ['LomaTunes.exe']);
+  const ps1 = read('installer/LomaTunes-Update.ps1');
+  // Exact instance only, never any LomaTunes process.
+  assert.match(ps1, /\$appExe = Join-Path \$AppDir 'LomaTunes\.exe'/);
+  assert.match(ps1, /Where-Object \{ \$_\.Path -eq \$appExe \}/);
+  // Prerequisite revalidation with full-setup fallback.
+  assert.match(ps1, /Test-PrerequisitesHealthy/);
+  assert.ok(ps1.indexOf('Test-PrerequisitesHealthy') <
+            ps1.indexOf('Stop-AppAndOrphanFFmpeg $AppDir') ||
+            ps1.indexOf('prerequisites not healthy') <
+            ps1.indexOf('Stop-AppAndOrphanFFmpeg $AppDir'),
+    'prereq revalidation before closing/applying');
+  // Setup hash sidecar required, manifest paths cannot escape.
+  assert.match(ps1, /not running an unverified setup/);
+  assert.match(ps1, /Test-SafeRelativePath/);
+  assert.match(ps1, /unsafe file entry/);
+  // Python replace verified beyond python312.dll; rollback
+  // verified; distribution manifest regenerated after apply.
+  assert.ok(ps1.includes('Lib\\encodings\\__init__.py'));
+  assert.match(ps1, /Python rollback did not restore/);
+  assert.match(ps1, /distribution-manifest\.json/);
+});

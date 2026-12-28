@@ -147,7 +147,8 @@ export default function ArtistScreen({ navigation, route }) {
     navigation.navigate('Player', {
       track, queue: list, initialIndex: index,
       playlistName: page?.name || name, queueSource: 'artist',
-      ...(mediaType === 'video' ? { initialMediaType: 'video' } : {}),
+      initialMediaType: mediaType === 'video' ? 'video' : 'audio',
+      reattachTrackUri: null,
     });
   }, [navigation, page, name]);
 

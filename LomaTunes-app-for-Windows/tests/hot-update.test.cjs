@@ -105,7 +105,7 @@ test('hot update: native change requires a new build, never applies', () => {
 
 test('hot update: manifest whitelist rejects traversal and foreign paths', () => {
   for (const bad of ['../evil.js', 'Bundle/../../evil', '/etc/passwd',
-                     'python-app/ytdlp/sub/evil.py', 'LomaTunesTesting.exe',
+                     'python-app/ytdlp/sub/../evil.py', 'python-app/ytdlp//evil.py', 'LomaTunesTesting.exe',
                      'python-app/ytdlp/main.py.exe', 'https://evil.example/x']) {
     assert.equal(core.isAllowedHotUpdatePath(bad), false, bad);
     assert.equal(core.hotUpdateFileUrl(bad), null, bad);
@@ -152,9 +152,9 @@ test('hot update: boot guard, rollback and override wiring', () => {
   assert.match(python, /REACT_METHOD\(hotUpdate\)/);
   const app = read('LomaTunes-app-for-Windows/src/App.js');
   assert.match(app, /ackHotUpdateBoot\(\)/);
-  const metro = read('LomaTunes-app-for-Windows/metro.config.js');
-  assert.match(metro, /hotUpdateService/);
-  assert.match(metro, /hotUpdate\.windows\.js/);
+  const resolver = read('LomaTunes-app-for-Windows/metro-resolver.cjs');
+  assert.match(resolver, /hotUpdateService/);
+  assert.match(resolver, /hotUpdate\.windows\.js/);
 });
 
 test('hot update: payload workflow publishes bundle+python+manifest', () => {
@@ -401,4 +401,222 @@ test('re-review: lockfile fingerprint strips root name/version only', async () =
   assert.equal(
     lockfileFingerprintBytes(Buffer.from('not json\r\n')).toString(),
     'not json\n');
+});
+
+test('infra: payload carries Metro assets + python subpackages, limits enforced', async () => {
+  const os = require('node:os');
+  const {buildPayload} = await import('../scripts/hotupdate-manifest.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-hot-'));
+  try {
+    const bundle = path.join(tmp, 'index.windows.bundle');
+    fs.writeFileSync(bundle, 'bundle-bytes');
+    const assets = path.join(tmp, 'assets');
+    fs.mkdirSync(path.join(assets, 'nested'), {recursive: true});
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x0d, 0x0a]);
+    fs.writeFileSync(path.join(assets, 'nested', 'logo.png'), png);
+    const python = path.join(tmp, 'ytdlp');
+    fs.mkdirSync(path.join(python, 'sub'), {recursive: true});
+    fs.writeFileSync(path.join(python, 'main.py'), 'main');
+    fs.writeFileSync(path.join(python, 'sub', 'helper.py'), 'helper');
+    fs.writeFileSync(path.join(python, 'oauth-client.json'), 'SECRET');
+    const dist = path.join(tmp, 'dist');
+    const manifest = buildPayload(dist, 'a'.repeat(40), {
+      bundleFile: bundle, assetsDir: assets, pythonDir: python,
+      versionDisplay: '0.4.40Testing',
+      nativeFingerprint: 'b'.repeat(64),
+    });
+    const paths = manifest.files.map((f) => f.path);
+    assert.ok(paths.includes('Bundle/assets/nested/logo.png'), paths.join(','));
+    assert.ok(paths.includes('python-app/ytdlp/sub/helper.py'));
+    assert.ok(!paths.some((p) => p.includes('oauth')), 'credential must not ship');
+    // Binary asset bytes survive byte-identical and hash-verify.
+    const shipped = fs.readFileSync(
+      path.join(dist, 'Bundle/assets/nested/logo.png'));
+    assert.deepEqual(shipped, png);
+    assert.equal(core.validateManifest(manifest).ok, true);
+    assert.equal(manifest.totalBytes,
+      manifest.files.reduce((sum, f) => sum + f.size, 0));
+    // A payload the app would reject fails the publish instead:
+    // too many files, and a path outside the allowlist.
+    const manyAssets = path.join(tmp, 'many');
+    fs.mkdirSync(manyAssets, {recursive: true});
+    for (let i = 0; i < core.HOTUPDATE_LIMITS.maxFiles; i++) {
+      fs.writeFileSync(path.join(manyAssets, `a${i}.png`), 'x');
+    }
+    assert.throws(() => buildPayload(path.join(tmp, 'dist2'),
+      'a'.repeat(40), {
+        bundleFile: bundle, assetsDir: manyAssets, pythonDir: python,
+        versionDisplay: '0.4.40Testing',
+        nativeFingerprint: 'b'.repeat(64),
+      }), /exceeds the app limit/);
+    const badAssets = path.join(tmp, 'bad');
+    fs.mkdirSync(badAssets, {recursive: true});
+    fs.writeFileSync(path.join(badAssets, 'evil.exe'), 'x');
+    // .exe under Bundle/assets is allowlisted by shape; a
+    // traversal-shaped name is not producible from a real tree,
+    // so prove the validator side instead:
+    assert.equal(core.isAllowedHotUpdatePath('Bundle/assets/../evil.png'), false);
+    assert.equal(core.isAllowedHotUpdatePath('Bundle/assets/logo.png'), true);
+    // '@' in safe Metro segments: scoped packages and density
+    // suffixes pass; bare/dotted/traversal '@' shapes do not.
+    assert.equal(core.isAllowedHotUpdatePath(
+      'Bundle/assets/node_modules/@scope/pkg/icon.png'), true);
+    assert.equal(core.isAllowedHotUpdatePath(
+      'Bundle/assets/icon@2x.png'), true);
+    assert.equal(core.isAllowedHotUpdatePath(
+      'Bundle/assets/@scope/icon@3x.png'), true);
+    for (const bad of ['Bundle/assets/@/icon.png',
+                       'Bundle/assets/@.png',
+                       'Bundle/assets/@../evil.png',
+                       'Bundle/assets/@scope/../evil.png',
+                       'Bundle/assets/icon@2x',
+                       'Bundle/assets/icon.png@2x']) {
+      assert.equal(core.isAllowedHotUpdatePath(bad), false, bad);
+    }
+    assert.equal(core.isAllowedHotUpdatePath('python-app/ytdlp/sub/helper.py'), true);
+    assert.equal(core.isAllowedHotUpdatePath('python-app/ytdlp/../evil.py'), false);
+  } finally {
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('infra: binary download transport (sha256Bytes + base64) round-trips', () => {
+  const bytes = Buffer.from([0, 1, 2, 250, 251, 252, 13, 10, 255]);
+  assert.equal(core.sha256Bytes(new Uint8Array(bytes)),
+    crypto.createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(core.base64Encode(new Uint8Array(bytes)),
+    bytes.toString('base64'));
+  for (const sample of ['', 'a', 'ab', 'abc', 'abcd']) {
+    assert.equal(
+      core.base64Encode(new Uint8Array(Buffer.from(sample))),
+      Buffer.from(sample).toString('base64'));
+  }
+  assert.equal(core.isTextHotUpdatePath('Bundle/index.windows.bundle'), true);
+  assert.equal(core.isTextHotUpdatePath('python-app/ytdlp/main.py'), true);
+  assert.equal(core.isTextHotUpdatePath('Bundle/assets/logo.png'), false);
+  // Native mirror: allowlist + strict base64 + size limit.
+  const native = read('LomaTunes-app-for-Windows/native/LomaTunesPlayer/HotUpdate.h');
+  assert.match(native, /Bundle\/assets\//);
+  // Native allowlist mirrors the JS '@' segment rule, and the
+  // JSON \u parser is hand-rolled hex (std::stoul threw on a
+  // malformed escape and accepted partial parses).
+  assert.match(native, /segment\.front\(\) == '@'/);
+  assert.match(native, /rest\[i\] != '@'/);
+  assert.match(native, /parseHex4/);
+  assert.match(native, /lone low surrogate/);
+  assert.doesNotMatch(native, /std::stoul\(/);
+  assert.match(native, /DecodeBase64/);
+  assert.match(native, /contentBase64/);
+  assert.match(native, /kMaxFileBytes = 32 \* 1024 \* 1024/);
+  const adapter = read('LomaTunes-app-for-Windows/src/adapters/hotUpdate.windows.js');
+  assert.match(adapter, /arrayBuffer\(\)/);
+  assert.match(adapter, /contentBase64: base64Encode\(bytes\)/);
+});
+
+test('infra: version counting, collision and rollback decisions', async () => {
+  const {computeHotVersion, validateHotConfig} = await import(
+    '../scripts/hotupdate-manifest.mjs');
+  // The documented arithmetic at HEAD: 0.4.30 + 10 commits.
+  assert.equal(
+    computeHotVersion({versionDisplay: '0.4.30Testing'}, 10),
+    '0.4.40Testing');
+  assert.throws(() => validateHotConfig({
+    versionDisplay: '0.4.30Testing', versionNumeric: '0.4.29',
+    versionBaseCommit: 'c'.repeat(40)}), /does not match/);
+  assert.throws(() => validateHotConfig({
+    versionDisplay: '0.4.30Testing', versionNumeric: '0.4.30',
+    versionBaseCommit: 'short'}), /full SHA/);
+  // Equal-numbered payload from a different commit (count reused
+  // after a rewrite) still applies when files differ: the diff
+  // is by hash, so the collision cannot strand old code.
+  const local = manifest(baseFiles, {versionDisplay: '0.1.8Testing'});
+  const reused = manifest(
+    {...baseFiles, 'python-app/ytdlp/main.py': 'main-v2'},
+    {versionDisplay: '0.1.8Testing', sourceCommit: '1234567abcdef'});
+  const collision = core.decideUpdate({
+    identity, localManifest: local, remoteManifest: reused});
+  assert.equal(collision.kind, 'update');
+  assert.deepEqual(collision.changed.map((f) => f.path),
+    ['python-app/ytdlp/main.py']);
+  // Rollback/downgrade: an older-numbered payload never applies
+  // over a newer applied one; local rollback uses previous/.
+  const older = manifest(baseFiles, {versionDisplay: '0.1.7Testing'});
+  assert.equal(core.decideUpdate({
+    identity, localManifest: local, remoteManifest: older}).kind,
+    'up-to-date');
+  // Payload at exactly the installer base version is not newer.
+  const atBase = manifest(baseFiles, {versionDisplay: '0.1.7Testing'});
+  assert.equal(core.decideUpdate({
+    identity, localManifest: null, remoteManifest: atBase}).kind,
+    'up-to-date');
+});
+
+test('infra: fingerprint covers codegen/config, ignores version churn', async () => {
+  const os = require('node:os');
+  const {nativeFingerprint} = await import(
+    '../scripts/hotupdate-manifest.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-fp-'));
+  try {
+    const win = path.join(tmp, 'LomaTunes-app-for-Windows');
+    const write = (rel, content) => {
+      const full = path.join(tmp, rel);
+      fs.mkdirSync(path.dirname(full), {recursive: true});
+      fs.writeFileSync(full, content);
+    };
+    const pkg = (version, codegenDir) => JSON.stringify({
+      name: 'lomatunes-windows', version,
+      dependencies: {react: '19.2.3'}, devDependencies: {},
+      codegenConfig: {name: 'Spec', jsSrcsDir: codegenDir},
+      scripts: {'bundle:windows': 'bundle', postinstall: 'patch-package'},
+    });
+    write('LomaTunes-app-for-Windows/package.json', pkg('0.7.2', 'src/specs'));
+    write('LomaTunes-app-for-Windows/package-lock.json', JSON.stringify({
+      name: 'lomatunes-windows', version: '0.7.2',
+      packages: {'': {name: 'lomatunes-windows', version: '0.7.2'}},
+    }));
+    write('LomaTunes-app-for-Windows/hotupdate.json', JSON.stringify({
+      branch: 'feature/x', payloadBranch: 'hotupdate-testing',
+      versionDisplay: '0.4.30Testing', versionNumeric: '0.4.30',
+      versionBaseCommit: 'c'.repeat(40)}));
+    write('LomaTunes-app-for-Windows/windows/LomaTunesWindows/codegen/Spec.g.h',
+      'generated v1');
+    write('LomaTunes-app-for-Windows/src/specs/Spec.ts', 'spec v1');
+    const base = nativeFingerprint(tmp);
+    // Version-only churn: same fingerprint.
+    write('LomaTunes-app-for-Windows/package.json', pkg('0.7.3', 'src/specs'));
+    write('LomaTunes-app-for-Windows/hotupdate.json', JSON.stringify({
+      branch: 'feature/x', payloadBranch: 'hotupdate-testing',
+      versionDisplay: '0.4.31Testing', versionNumeric: '0.4.31',
+      versionBaseCommit: 'd'.repeat(40)}));
+    assert.equal(nativeFingerprint(tmp), base);
+    // Codegen output change: fingerprint changes.
+    write('LomaTunes-app-for-Windows/windows/LomaTunesWindows/codegen/Spec.g.h',
+      'generated v2');
+    assert.notEqual(nativeFingerprint(tmp), base);
+    // codegenConfig change: fingerprint changes.
+    const afterCodegen = nativeFingerprint(tmp);
+    write('LomaTunes-app-for-Windows/package.json', pkg('0.7.3', 'src/other'));
+    assert.notEqual(nativeFingerprint(tmp), afterCodegen);
+  } finally {
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('infra: hot workflow triggers, patches and payload verification', () => {
+  const workflow = read('.github/workflows/lomatunes-testing-hotupdate.yml');
+  for (const trigger of [
+    'metro.config.js', 'metro-resolver.cjs', 'babel.config.js',
+    'package.json', 'package-lock.json', 'patches/**',
+    'native/**', 'windows/**', 'installer/**', 'shared/native/**',
+  ]) {
+    assert.ok(workflow.includes(trigger), `hot trigger must cover ${trigger}`);
+  }
+  // npm ci --ignore-scripts skips postinstall patch-package;
+  // the workflow applies and verifies patches explicitly.
+  assert.match(workflow, /patch-package\.cmd/);
+  assert.match(workflow, /WindowsAppSDKVerifyTransitiveDependencies/);
+  assert.ok(workflow.indexOf('patch-package.cmd') <
+            workflow.indexOf('npm test'),
+    'patches must apply before tests/bundle');
+  assert.match(workflow, /Payload verified/);
 });

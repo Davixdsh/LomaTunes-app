@@ -259,7 +259,7 @@ await test('playing the next track joins its pending prefetch without running yt
  const playing=media.playAudio(track);
  await tick();
  assert.equal(calls,1);
- finish({success:true,url:'https://media.test/ready',ext:'m4a'});
+ finish({success:true,url:'https://media.test/ready',ext:'m4a',video_id:'abcdefghijk'});
  assert.ok((await preparing).success);
  const result=await playing;
  assert.equal(result.success,true);

@@ -30,14 +30,17 @@ def search_youtube(query: str, max_results: int = 15, search_type: str = "music"
         cleaned.append(track)
     return cleaned
 
-def extract_info(url: str) -> Dict:
-    info = innertube._clean_track_artist_fields(innertube.extract_info(url))
+def extract_info(url: str, expected_video_id: str = "") -> Dict:
+    info = innertube._clean_track_artist_fields(
+        innertube.extract_info(url, expected_video_id=expected_video_id))
     info["duration"] = format_duration(info.get("duration"))
     return info
 
-def _format_rows(url: str, audio: bool) -> List[Dict]:
+def _format_rows(url: str, audio: bool,
+                 expected_video_id: str = "") -> List[Dict]:
     rows = []
-    for fmt in innertube.list_formats(url):
+    for fmt in innertube.list_formats(
+            url, expected_video_id=expected_video_id):
         mime = str(fmt.get("mimeType") or "")
         is_audio = mime.startswith("audio/")
         if is_audio != audio:
@@ -60,11 +63,11 @@ def _format_rows(url: str, audio: bool) -> List[Dict]:
     rows.sort(key=lambda item: item["abr"] if audio else item["height"], reverse=True)
     return rows
 
-def get_audio_formats(url: str) -> List[Dict]:
-    return _format_rows(url, True)
+def get_audio_formats(url: str, expected_video_id: str = "") -> List[Dict]:
+    return _format_rows(url, True, expected_video_id=expected_video_id)
 
-def get_video_formats(url: str) -> List[Dict]:
-    return _format_rows(url, False)
+def get_video_formats(url: str, expected_video_id: str = "") -> List[Dict]:
+    return _format_rows(url, False, expected_video_id=expected_video_id)
 
 def get_stream_url(url: str, format_id: Optional[str] = None) -> Optional[str]:
     from .stream import get_stream_url as extract_stream_url

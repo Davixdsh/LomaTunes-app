@@ -119,10 +119,13 @@ test('LomaMix Windows adapter: shared hook, layers, same progress', () => {
 });
 
 test('Metro resolves PlayerAudioView to the Windows adapter', () => {
-  const config = require('../metro.config.js');
+  // Execute the resolver directly: metro.config.js needs
+  // node_modules, metro-resolver.cjs is the same code path.
+  const {createResolveRequest} = require('../metro-resolver.cjs');
+  const resolveRequest = createResolveRequest(path.join(__dirname, '..'));
   const ctx = {resolveRequest: (c, m) => ({type: 'fallback', moduleName: m})};
   for (const name of ['./player/PlayerAudioView', './player/PlayerAudioView.js']) {
-    const resolved = config.resolver.resolveRequest(ctx, name, 'windows');
+    const resolved = resolveRequest(ctx, name, 'windows');
     assert.equal(resolved.type, 'sourceFile');
     assert.ok(resolved.filePath.endsWith(
       path.join('src', 'adapters', 'PlayerAudioView.windows.js')), resolved.filePath);
@@ -526,14 +529,14 @@ test('manual list: rapid skips leave no stuck outgoing layer', () => {
   assert.equal(h.outgoingLog[3], null); // only current clears
 });
 
-test('manual list: local queue on, About version 0.4.30Testing', () => {
+test('manual list: local queue on, About version 0.4.41Testing', () => {
   const service = read(A + 'src/services/recommendationService.js');
   assert.match(service, /LOCAL_QUEUE_ENABLED = true/);
   // Testing version lives in hotupdate.json (single source); versions
   // always end in Testing.
   const hotConfig = JSON.parse(read('LomaTunes-app-for-Windows/hotupdate.json'));
-  assert.equal(hotConfig.versionDisplay, '0.4.30Testing');
-  assert.equal(hotConfig.versionNumeric, '0.4.30');
+  assert.equal(hotConfig.versionDisplay, '0.4.41Testing');
+  assert.equal(hotConfig.versionNumeric, '0.4.41');
   assert.match(read('.github/workflows/lomatunes-windows.yml'), /hotupdate\.json/);
   // CI enters the Player and screenshots it with colour evidence.
   const ui = read('LomaTunes-app-for-Windows/scripts/check-ui.ps1');

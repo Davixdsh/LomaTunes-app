@@ -114,7 +114,7 @@ await test('cancelling a prefetch releases preparing states so the next window c
 await test('player ignores a prefetched URL for a different recording and exposes the track actually played',async()=>{
  const e=environment();let extracted;
  e.h.mocks['./prefetchService']={getPrefetchedStream:()=>({mediaUrl:studio.uri,url:'https://media.test/wrong'})};
- e.h.bridge.getAudioStream=async uri=>{extracted=uri;return {success:true,url:'https://media.test/chosen',ext:'m4a'};};
+ e.h.bridge.getAudioStream=async uri=>{extracted=uri;return {success:true,url:'https://media.test/chosen',ext:'m4a',video_id:(String(uri).match(/[?&]v=([A-Za-z0-9_-]{11})/)||[])[1]};};
  const media=e.h.load('src/services/mediaService.js'), track={...song(),resultType:'song'};
  await e.prefs.approveStudioVersion(song(),studio);
  assert.equal((await media.playAudio(track)).success,true);

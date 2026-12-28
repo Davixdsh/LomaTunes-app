@@ -145,7 +145,14 @@ export default function NowPlayingBar({ navigation, routeName, bottomOffset = 0 
     ? layout.navHeight + insets.bottom : insets.bottom + bottomOffset;
 
   const openPlayer = () => {
-    navigation?.navigate?.('Player', { reattachTrackUri: track?.uri || null });
+    // navigate() MERGES params into the existing Player route:
+    // without explicitly clearing them, the stale seed track/queue
+    // from the selection that started the session survived, and
+    // the Player's route-params effect reloaded that old track
+    // instead of reattaching to the one now playing (which the
+    // queue may have advanced far past). A reattach carries no
+    // selection at all.
+    navigation?.navigate?.('Player', { reattachTrackUri: track?.uri || null, track: null, queue: null });
   };
   const seekToFraction = (fraction) => {
     if (duration <= 0) return;

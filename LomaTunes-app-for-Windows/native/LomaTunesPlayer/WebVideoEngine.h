@@ -28,6 +28,8 @@
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.Web.WebView2.Core.h>
 
+#include "WebVideoPolicy.h"
+
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -55,6 +57,22 @@ struct WebVideoState {
   std::string error;
   std::string errorCode;
   int httpStatus = 0;
+  // Surface ack (audit 125): JS/the status bridge can tell "the
+  // Fabric surface never mounted" from "mounted, core creating"
+  // from "page ready" instead of inferring it from a load
+  // timeout. schemaVersion versions this contract (audit 127).
+  int schemaVersion = 1;
+  bool surfaceMounted = false;
+  bool coreReady = false;
+  bool pageReady = false;
+  bool surfaceVisible = false;
+  // Mouse activity over the clip page (steady ms, 0 = none yet)
+  // and the recorded cursor-hidden state: the window's cursor
+  // idle timer reads these so movement inside the WebView2
+  // (another process, invisible to the window subclass) counts
+  // as activity and restores the cursor.
+  int64_t lastMouseActivityMs = 0;
+  bool cursorHidden = false;
 };
 
 class WebVideoEngine {
@@ -90,8 +108,10 @@ class WebVideoEngine {
               winrt::Microsoft::UI::Dispatching::DispatcherQueue const&
                   dispatcher,
               uint64_t surfaceGeneration,
-              std::function<void(bool)> setSurfaceVisible);
-  void Detach(winrt::Microsoft::Web::WebView2::Core::
+              std::function<bool(bool)> setSurfaceVisible);
+  // Returns false when this core is not the attached one (the
+  // view then settles its generation via SurfaceTornDown).
+  bool Detach(winrt::Microsoft::Web::WebView2::Core::
                   CoreWebView2 const& core);
   // Environment/core creation failed in the view before
   // any Attach: settle a waiting Load as an error and make the
@@ -100,7 +120,25 @@ class WebVideoEngine {
   // when a valid core is already attached (the failure
   // belongs to another/stale surface attempt) or when a newer
   // surface generation is already pending.
-  void MarkCoreFailed(uint64_t surfaceGeneration);
+  void MarkCoreFailed(uint64_t surfaceGeneration,
+                      std::string code = "WEBVIEW2_RUNTIME_MISSING",
+                      std::string message =
+                          "O componente WebView2 nao abriu o videoclipe.");
+  // True while this surface generation is the pending or
+  // attached one (async core creation revalidates with it).
+  bool IsSurfaceCurrent(uint64_t surfaceGeneration);
+  // active=false prop / minimize / occlusion: pause the page and
+  // hide, instead of decoding and sounding hidden. Resume only
+  // restores what suspension itself paused.
+  void SetSurfaceActive(bool active, uint64_t surfaceGeneration);
+  void SetWindowOccluded(bool occluded);
+  // Mouse moved over the window/clip (HUD wake + cursor idle).
+  void ReportMouseActivity();
+  void SetCursorHidden(bool hidden);
+  // Window-side mouse activity sink: page mousemove reaches the
+  // engine only, so the window registers here to update its
+  // cursor idle tick and restore the native cursor immediately.
+  void SetMouseActivityCallback(std::function<void()> callback);
   // The view tore down before its async core creation
   // finished, so Detach will never run for it: settle a
   // waiting Load immediately as an error (JS restores audio)
@@ -109,7 +147,7 @@ class WebVideoEngine {
   // not poison the next Load: a remounted surface may still
   // serve it through the normal queued-load path.
   void SurfaceTornDown(uint64_t surfaceGeneration);
-  void SetResizeMode(std::string mode);
+  void SetResizeMode(std::string mode, uint64_t surfaceGeneration = 0);
 
   // Blocking load (worker thread, like PlayerEngine::LoadAsync):
   // posts the load to the page and waits for canplay/error with a
@@ -135,6 +173,12 @@ class WebVideoEngine {
   // its toggle here and returns true when it consumed the key
   // (F11 always, Esc only in full screen).
   void SetFullscreenKeyCallback(std::function<bool(bool escape)> callback);
+  // F11/Esc key-up from the clip page: releases the window's
+  // dedupe mark into a tombstone, so a same-source fast second
+  // tap queues while a late duplicate report of the first press
+  // from another path is still deduped.
+  void SetFullscreenKeyReleaseCallback(
+      std::function<void(bool escape)> callback);
   void Play();
   void Pause();
   void Stop();
@@ -152,7 +196,7 @@ class WebVideoEngine {
   // the local page (UI STA, from Attach).
   void StartCore(winrt::Microsoft::Web::WebView2::Core::
                      CoreWebView2 const& core);
-  void ConfigureCore(
+  bool ConfigureCore(
       winrt::Microsoft::Web::WebView2::Core::CoreWebView2 const& core);
   void OnPageMessage(std::string json);
   void Fail(std::string code, std::string message, int httpStatus = 0);
@@ -164,8 +208,30 @@ class WebVideoEngine {
   uint64_t FailLocked(std::string code, std::string message,
                       int httpStatus = 0);
   void NotifyFailure(uint64_t generation);
-  void PostCommand(std::string json);
-  void SetSurfaceVisible(bool visible);
+  // Command delivery with per-type queue policy (WebVideoPolicy):
+  // commands issued before page-ready queue instead of dropping,
+  // TryEnqueue failure requeues, and a command never runs inline
+  // off the dispatcher STA.
+  void PostCommand(std::string json,
+                   web_video::CommandKind kind =
+                       web_video::CommandKind::kOther,
+                   uint64_t generation = 0);
+  void FlushCommandQueue();
+  // Reveal/hide with ack + bounded retry: the recorded desired
+  // state is re-applied until the view confirms the opacity, so
+  // one lost dispatch cannot leave the surface at opacity 0 (or
+  // grey-visible) forever. Generation-guarded when nonzero.
+  // Re-applying the same desired state does not refill the
+  // bounded retry budget from status/watchdog ticks (refill is
+  // time-gated in the .cpp).
+  void SetSurfaceVisible(bool visible, uint64_t generation = 0);
+  void ApplySurfaceVisible();
+  void StartWatchdogLocked();
+  void WatchdogTick();
+  void UpdateSuspension(bool active, bool occluded,
+                        uint64_t surfaceGeneration);
+  void FailForGeneration(uint64_t generation, std::string code,
+                         std::string message, int httpStatus = 0);
   void Notify(bool ended = false);
   // Proxy evidence for error specificity: the page only sees a
   // media-element error, so a 403/410 from the CDN is recorded
@@ -180,13 +246,68 @@ class WebVideoEngine {
   winrt::Microsoft::Web::WebView2::Core::
       CoreWebView2 m_core{nullptr};
   winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
-  std::function<void(bool)> m_setSurfaceVisible;
+  std::function<bool(bool)> m_setSurfaceVisible;
   // Recorded surface visibility. False from Attach and every
   // Load start; true only after the first-frame status reveals
   // the surface. Load/Fail/Unload can run before async
   // core creation finishes, so the flag is recorded
   // under the lock and Attach forces invisible regardless.
   bool m_surfaceVisible = false;
+  bool m_surfaceVisibleAcked = false;
+  // Visibility sequence + attempts: an ack/retry only counts
+  // for the exact desired-state request that issued it, and
+  // the total tries per request are bounded (the watchdog
+  // piggyback and status reveal must not refill the budget).
+  uint64_t m_surfaceVisibleSeq = 0;
+  int m_surfaceVisibleAttempts = 0;
+  int64_t m_surfaceVisibleResetMs = 0;
+  web_video::CommandQueue m_commandQueue;
+  // Flush reentrancy guard: PostCommand flushes queued older
+  // commands before posting a newer one, and the flush itself
+  // posts through PostCommand.
+  bool m_flushingCommandQueue = false;
+  // Per-stage watchdog timestamps (steady ms, 0 = not entered).
+  int64_t m_attachMs = 0;
+  int64_t m_loadPostedMs = 0;
+  int64_t m_seekStartedMs = 0;
+  int64_t m_loadedMs = 0;
+  int64_t m_lastProgressMs = 0;
+  double m_lastProgressPositionMs = -1;
+  bool m_expectingPageReady = false;
+  bool m_handshakeRetryUsed = false;
+  bool m_pageErrorRecoveryUsed = false;
+  bool m_recoveryInProgress = false;
+  int m_recoveriesInWindow = 0;
+  int64_t m_recoveryWindowStartMs = 0;
+  bool m_configuredCoreValid = false;
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2
+      m_configuredCore{nullptr};
+  // Resource filters already added to a core (ConfigureCore
+  // retry after a partial failure must not accumulate duplicate
+  // filters, which would invoke the request handler repeatedly).
+  winrt::Microsoft::Web::WebView2::Core::CoreWebView2
+      m_filterCore{nullptr};
+  int m_resourceFilterCount = 0;
+  bool m_surfaceActive = true;
+  bool m_windowOccluded = false;
+  bool m_suspendedPlaying = false;
+  // Surface generation that recorded the current surfaceActive
+  // state: a suspension from a previous surface is stale for a
+  // newly attached one and is revalidated at Attach/ApplyProps.
+  uint64_t m_suspensionSurfaceGeneration = 0;
+  int64_t m_lastMouseActivityMs = 0;
+  bool m_cursorHidden = false;
+  std::function<void()> m_onMouseActivity;
+  int64_t m_lastStatusNotifyMs = 0;
+  winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer
+      m_watchdogTimer{nullptr};
+  // Dispatcher the watchdog timer is bound to: a timer created
+  // on a dead surface's dispatcher never ticks again, so a
+  // dispatcher change (or Detach) resets it.
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue
+      m_watchdogDispatcher{nullptr};
+  winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer::Tick_revoker
+      m_watchdogTick;
   bool m_coreReady = false;
   bool m_pageReady = false;
   bool m_coreFailed = false;
@@ -208,6 +329,7 @@ class WebVideoEngine {
   // served with the new load's headers, nor vice versa.
   std::string m_proxyUri;
   std::function<bool(bool)> m_onFullscreenKey;
+  std::function<void(bool)> m_onFullscreenKeyRelease;
   bool m_processRecoveryAttempted = false;
   std::string m_resizeMode = "contain";
   std::vector<std::pair<std::wstring, std::wstring>> m_headers;

@@ -34,7 +34,8 @@ test('queue accepts all 50 account tracks, grid is account, no local fill', () =
 
 test('videoclip failure: native stage in diagnostics, audio restored, no advance', () => {
   const gate = read(A + 'src/utils/videoLoadGate.js');
-  assert.match(gate, /timeoutMs = 50000/);
+  assert.match(gate, /VIDEO_LOAD_TIMEOUT_MS = 50000/);
+  assert.match(gate, /VIDEO_FIRST_FRAME_TIMEOUT_MS = 20000/);
   const playback = read(A + 'src/screens/player/usePlayerPlayback.js');
   assert.match(playback, /nativeLog: String\(err\.nativeLog/);
   assert.match(playback, /video-failed-audio-restored/);

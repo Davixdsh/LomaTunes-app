@@ -53,10 +53,8 @@ constexpr int kAutoDetectRetryMs = 5000;
 void WriteLog(const std::string& line) {
   // Stage/HRESULT only — never cookies, headers or URLs with tokens.
   try {
-    wchar_t localAppData[MAX_PATH]{};
-    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
-      return;
-    }
+    std::wstring localAppData = lomatunes_identity::LocalAppDataDir();
+    if (localAppData.empty()) return;
     const auto dir = std::filesystem::path(localAppData) / lomatunes_identity::DataFolderName() /
                      L"logs";
     std::error_code error;
@@ -188,8 +186,7 @@ bool IsPostLoginHost(const std::wstring& host) {
 }
 
 std::filesystem::path TempProfileFolder(const std::string& profileId) {
-  wchar_t localAppData[MAX_PATH]{};
-  GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+  std::wstring localAppData = lomatunes_identity::LocalAppDataDir();
   std::string safe;
   for (char c : profileId) {
     safe += (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')

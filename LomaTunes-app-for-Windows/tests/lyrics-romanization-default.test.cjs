@@ -52,7 +52,7 @@ test('prefetched audio URL reused on advance despite URI spelling/title drift', 
   // Identity is profile+type+videoId key; exact title/artist text no
   // longer discards a ready URL. Audio tasks precede clip tasks.
   assert.doesNotMatch(prefetch, /cleanArtistName\(state\.sourceArtist\) ===/);
-  assert.match(prefetch, /Clip tasks after every audio task/);
+  assert.match(prefetch, /priority: mediaType === mode/);
   const media = read('LomaTunes-app-for-Android/src/services/mediaService.js');
   assert.match(media, /sameVideoUri\(prefetched\.mediaUrl, effectiveUri\)/);
 });

@@ -14,15 +14,15 @@ PLAYER = {
     "playabilityStatus": {"status": "OK"},
     "videoDetails": {"title": "Song", "lengthSeconds": "200", "author": "Artist"},
     "streamingData": {
-        "formats": [{"itag": 18, "url": "https://cdn.example/v18",
+        "formats": [{"itag": 18, "url": "https://rr1---sn-test.googlevideo.com/v18",
                      "mimeType": 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
                      "height": 360, "width": 640, "bitrate": 500000}],
         "adaptiveFormats": [
-            {"itag": 140, "url": "https://cdn.example/a140",
+            {"itag": 140, "url": "https://rr1---sn-test.googlevideo.com/a140",
              "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "bitrate": 131000},
-            {"itag": 251, "url": "https://cdn.example/a251",
+            {"itag": 251, "url": "https://rr1---sn-test.googlevideo.com/a251",
              "mimeType": 'audio/webm; codecs="opus"', "bitrate": 160000},
-            {"itag": 137, "url": "https://cdn.example/v137",
+            {"itag": 137, "url": "https://rr1---sn-test.googlevideo.com/v137",
              "mimeType": 'video/mp4; codecs="avc1.640028"', "height": 1080,
              "bitrate": 4000000},
         ],
@@ -52,14 +52,16 @@ def _music_item(video_id, title, subtitle, video_type="MUSIC_VIDEO_TYPE_ATV"):
 
 class InnerTubeTest(unittest.TestCase):
     def test_audio_prefers_aac(self):
-        with patch.object(innertube, "_player", return_value=PLAYER):
+        with patch.object(innertube, "_player", return_value=PLAYER), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)):
             result = innertube.get_stream("https://youtu.be/abcdefghijk", "audio", "high")
         self.assertEqual(result["format_id"], "140")
         self.assertEqual(result["ext"], "m4a")
         self.assertEqual(result["provider"], "innertube")
 
     def test_video_never_returns_video_only(self):
-        with patch.object(innertube, "_player", return_value=PLAYER):
+        with patch.object(innertube, "_player", return_value=PLAYER), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)):
             result = innertube.get_stream("abcdefghijk", "video", "1080p")
         self.assertEqual(result["format_id"], "18")
         self.assertNotEqual(result["acodec"], "none")
@@ -70,7 +72,7 @@ class InnerTubeTest(unittest.TestCase):
         hls_only = {"playabilityStatus": {"status": "OK"},
                     "videoDetails": {"title": "Song", "lengthSeconds": "200"},
                     "streamingData": {"formats": [], "adaptiveFormats": [],
-                                      "hlsManifestUrl": "https://cdn.example/hls.m3u8"}}
+                                      "hlsManifestUrl": "https://rr1---sn-test.googlevideo.com/hls.m3u8"}}
         with patch.object(innertube, "_player",
                           side_effect=[hls_only, PLAYER]), \
                 patch.object(innertube, "_url_status", return_value=(True, 200)), \
@@ -137,7 +139,7 @@ class InnerTubeTest(unittest.TestCase):
                  "alternateClient": True}))
         video.assert_called_once_with(
             "https://youtu.be/abcdefghijk", "720p", alternate_client=True,
-            purpose="playback")
+            purpose="playback", expected_video_id="")
 
     def test_python_error_keeps_code_category_and_attempts(self):
         # A classified extraction failure crossing main.request keeps
@@ -882,10 +884,10 @@ class AnonymousExtractionTest(unittest.TestCase):
         self.assertEqual(result["format_id"], "140")
         self.assertIn(True, calls)
 
-    def test_prefetch_is_single_anonymous_pass_only(self):
-        # Prefetch never spends the account and never runs the
-        # second pass, even with a connected account available:
-        # the account checks are not even consulted.
+    def test_prefetch_second_anonymous_pass_no_account(self):
+        # Prefetch never spends the account, even with a connected
+        # account available, but does get the second anonymous
+        # pass inside its deadline.
         blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in to confirm you're not a bot"}}
         calls = []
@@ -902,8 +904,9 @@ class AnonymousExtractionTest(unittest.TestCase):
             with self.assertRaises(innertube.InnerTubeError):
                 innertube.get_stream("abcdefghijk", "audio", "high",
                                      purpose="prefetch")
-        self.assertEqual(len(calls), 4)
-        self.assertTrue(all(not fresh for _c, fresh in calls))
+        self.assertEqual(len(calls), 8)
+        self.assertEqual([fresh for _c, fresh in calls],
+                         [False] * 4 + [True] * 4)
         account.assert_not_called()
         token.assert_not_called()
         snapshot.assert_not_called()
@@ -940,7 +943,7 @@ class AnonymousExtractionTest(unittest.TestCase):
                     "streamingData": {"formats": [],
                                       "adaptiveFormats": [],
                                       "hlsManifestUrl":
-                                          "https://cdn.example/h.m3u8"}}
+                                          "https://rr1---sn-test.googlevideo.com/h.m3u8"}}
         blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in to confirm you're not a bot"}}
         calls = []
@@ -1259,6 +1262,7 @@ class TokenAuditTest(unittest.TestCase):
 
     def test_get_stream_by_format_no_undefined_names(self):
         with patch.object(innertube, "_player", return_value=PLAYER), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream_by_format("abcdefghijk", 140)
@@ -1653,7 +1657,7 @@ class VisionosPlayerHostTest(unittest.TestCase):
     VISITOR = {"responseContext": {"visitorData": "Cgt" + "x" * 40}}
     OK_HLS = {"playabilityStatus": {"status": "OK"},
               "streamingData": {"adaptiveFormats": [],
-                                "hlsManifestUrl": "https://cdn.example/h.m3u8"}}
+                                "hlsManifestUrl": "https://rr1---sn-test.googlevideo.com/h.m3u8"}}
     REFUSED = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                      "reason": "Sign in to confirm"}}
 
@@ -1704,7 +1708,7 @@ class VisionosPlayerHostTest(unittest.TestCase):
         hls_only = {"playabilityStatus": {"status": "OK"},
                     "videoDetails": {"title": "Song", "lengthSeconds": "200"},
                     "streamingData": {"formats": [], "adaptiveFormats": [],
-                                      "hlsManifestUrl": "https://cdn.example/h.m3u8"}}
+                                      "hlsManifestUrl": "https://rr1---sn-test.googlevideo.com/h.m3u8"}}
         blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in"}}
         with patch.object(innertube, "_player",

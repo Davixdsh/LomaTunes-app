@@ -14,7 +14,7 @@ import { cleanTrackArtistFields } from './artistService';
 
 const snapshots = new Map();
 
-export function savePlayerQueueSession({ profileId, queue, queueIndex, seedKey, seedTrack, isPlaylistQueue, radioSource } = {}) {
+export function savePlayerQueueSession({ profileId, queue, queueIndex, seedKey, seedTrack, isPlaylistQueue, radioSource, mediaType } = {}) {
   if (!Array.isArray(queue) || !queue.length) return;
   const id = String(profileId || 'principal');
   snapshots.set(id, {
@@ -26,6 +26,9 @@ export function savePlayerQueueSession({ profileId, queue, queueIndex, seedKey, 
     seedTrack: seedTrack ? cleanTrackArtistFields(seedTrack) : null,
     isPlaylistQueue: isPlaylistQueue === true,
     radioSource: radioSource || '',
+    // Sticky mode intent (audit item 73): presentation outside
+    // the Player is audio, the intent may still be video.
+    mediaType: mediaType === 'video' ? 'video' : 'audio',
   });
 }
 

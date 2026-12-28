@@ -63,7 +63,7 @@ test('navigation is JS-only with react-navigation contracts preserved', () => {
   assert.match(home, /navigation\.navigate\('Artist', \{ artist: \{ name: artist\.artist/);
   const search = readAndroid('src/screens/Search.js');
   assert.match(search, /useFocusEffect/);
-  assert.match(search, /navigation\.navigate\('Player', \{ track \}\)/);
+  assert.match(search, /navigation\.navigate\('Player', \{\s*track,\s*initialMediaType:/);
   assert.match(search, /navigation\.setParams/);
   const auth = readAndroid('src/screens/AuthScreen.js');
   assert.match(auth, /navigation\.goBack\(\)/);
@@ -97,7 +97,7 @@ test('keyboard shell has no remote focus and keeps text editing', () => {
 });
 
 test('metro keeps single source of truth and windows adapters', () => {
-  const metro = read('metro.config.js');
+  const metro = read('metro.config.js') + read('metro-resolver.cjs');
   assert.match(metro, /watchFolders: \[sharedRoot\]/);
   assert.match(metro, /react-native-safe-area-context/);
   for (const adapter of ['YtDlpBridge.windows.js', 'streamMetadata.windows.js',

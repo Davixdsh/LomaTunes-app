@@ -30,6 +30,7 @@ import {
   officialAudioCounterpart,
   audioClipSegmentMap,
 } from '../utils/counterpartSync';
+import { isDirectClipTrack } from '../utils/playbackMode';
 
 const validId = (value) => /^[A-Za-z0-9_-]{11}$/.test(value || '');
 const watchUri = (videoId) => `https://www.youtube.com/watch?v=${videoId}`;
@@ -113,6 +114,27 @@ export function getOfficialCounterpartVideoSource(track) {
   }
   const audio = officialAudioCounterpart(track);
   const ownId = getVideoId(track);
+  if (!audio && validId(ownId) && isDirectClipTrack(track)) {
+    // OMV/clip identity without a delivered counterpart: the
+    // track itself is the clip. Requiring a pair here made a
+    // selected videoclip unresolvable as itself and the load
+    // diverted to the audio version.
+    return {
+      uri: watchUri(ownId),
+      videoId: ownId,
+      title: track.title || '',
+      artist: displayArtist(track),
+      channel: cleanArtistName(track.channel),
+      confidence: 100,
+      score: 100,
+      kind: 'direct-clip',
+      sourceType: 'Videoclipe selecionado',
+      verifiedOrigin: true,
+      fallback: false,
+      counterpart: null,
+      segmentMap: null,
+    };
+  }
   if (audio && validId(ownId)) {
     return {
       uri: watchUri(ownId),

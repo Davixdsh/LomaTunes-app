@@ -126,8 +126,8 @@ test('adapter: no 250ms polling, loading first, timeout, timers stop', () => {
 });
 
 test('metro redirects streamMetadata to the windows adapter', () => {
-  const metro = read('metro.config.js');
-  assert.ok(metro.includes('utils\\/streamMetadata'));
+  const metro = read('metro-resolver.cjs');
+  assert.ok(metro.includes('src/utils/streamMetadata.js'));
   assert.ok(metro.includes('streamMetadata.windows.js'));
 });
 

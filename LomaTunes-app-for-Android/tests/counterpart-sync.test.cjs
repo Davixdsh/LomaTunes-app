@@ -176,7 +176,7 @@ test('wiring: flip translation, seed merge and lyrics clock', () => {
   assert.match(session, /cleanTrackArtistFields\(track\)/);
 });
 
-test('clip availability: counterpart only, no button without it', () => {
+test('clip availability: counterpart or own OMV identity, else no button', () => {
   // ATV slot with OMV counterpart: button shows.
   assert.equal(sync.clipAvailability(TRACK), 'available');
   assert.equal(sync.showMediaToggle(TRACK, 'audio'), true);
@@ -188,6 +188,10 @@ test('clip availability: counterpart only, no button without it', () => {
   };
   assert.equal(sync.clipAvailability(omvSlot), 'available');
   assert.equal(sync.showMediaToggle(omvSlot, 'audio'), true);
+  // OMV slot without a delivered counterpart is its own clip.
+  assert.equal(sync.clipAvailability(
+    { videoId: 'eeeeeeeeeee', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' }),
+  'available');
   // No counterpart delivered -- authoritative absence, no session,
   // playlist or plain search alike: no button, nothing searched.
   for (const track of [
@@ -195,7 +199,6 @@ test('clip availability: counterpart only, no button without it', () => {
       counterpartAbsentAuthoritative: true },
     { videoId: 'ccccccccccc', counterpartAbsent: true },
     { videoId: 'ddddddddddd' },
-    { videoId: 'eeeeeeeeeee', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' },
     null,
   ]) {
     assert.equal(sync.clipAvailability(track), 'unavailable');

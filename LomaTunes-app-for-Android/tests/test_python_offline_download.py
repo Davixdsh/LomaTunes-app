@@ -265,17 +265,17 @@ class AudioFileDownloadTest(unittest.TestCase):
             end = min(len(payload) - 1, start + 1499)
             return Response(payload[start:end + 1],
                             f"bytes {start}-{end}/{len(payload)}")
-        original_open = urllib.request.urlopen
-        urllib.request.urlopen = fake_open
+        original_open = stream_api.innertube.googlevideo_urlopen
+        stream_api.innertube.googlevideo_urlopen = fake_open
         try:
             path = os.path.join(self.offline, "abc123.m4a")
             percents = []
             stream_api._download_direct(
-                {"url": "https://cdn.example/a.m4a", "filesize": len(payload),
+                {"url": "https://rr1---sn-test.googlevideo.com/a.m4a", "filesize": len(payload),
                  "http_headers": {"User-Agent": "test"}},
                 path, progress=lambda d, t: percents.append((d, t)))
         finally:
-            urllib.request.urlopen = original_open
+            stream_api.innertube.googlevideo_urlopen = original_open
         self.assertTrue(stream_api.valid_audio_file(path))
         self.assertEqual(os.path.getsize(path), len(payload))
         self.assertEqual(percents[-1], (len(payload), len(payload)))
@@ -286,7 +286,7 @@ class AudioFileDownloadTest(unittest.TestCase):
         with open(cached, "wb") as handle:
             handle.write(b"tiny")
         stream_api.get_audio_stream_url = lambda url, quality, alternate_client=False, **_kwargs: {
-            "success": True, "url": "https://cdn.example/a.m4a", "ext": "m4a"}
+            "success": True, "url": "https://rr1---sn-test.googlevideo.com/a.m4a", "ext": "m4a"}
 
         def fake_download(stream, path, progress=None, cancelled=None, **_kwargs):
             with open(path, "wb") as handle:
@@ -305,7 +305,7 @@ class AudioFileDownloadTest(unittest.TestCase):
 
         def fake_stream(url, quality, alternate_client=False, **_kwargs):
             attempts.append(alternate_client)
-            return {"success": True, "url": "https://cdn.example/a.m4a",
+            return {"success": True, "url": "https://rr1---sn-test.googlevideo.com/a.m4a",
                     "ext": "m4a"}
         stream_api.get_audio_stream_url = fake_stream
         calls = {"n": 0}
@@ -364,18 +364,18 @@ class AudioFileDownloadTest(unittest.TestCase):
             finally:
                 with lock:
                     active["now"] -= 1
-        original_open = urllib.request.urlopen
-        urllib.request.urlopen = fake_open
+        original_open = stream_api.innertube.googlevideo_urlopen
+        stream_api.innertube.googlevideo_urlopen = fake_open
         try:
             path = os.path.join(self.offline, "parallel.m4a")
             started = time.monotonic()
             stream_api._download_direct(
-                {"url": "https://cdn.example/a.m4a",
+                {"url": "https://rr1---sn-test.googlevideo.com/a.m4a",
                  "filesize": len(payload),
                  "http_headers": {"User-Agent": "test"}}, path)
             elapsed = time.monotonic() - started
         finally:
-            urllib.request.urlopen = original_open
+            stream_api.innertube.googlevideo_urlopen = original_open
         self.assertTrue(stream_api.valid_audio_file(path))
         self.assertEqual(os.path.getsize(path), len(payload))
         self.assertGreaterEqual(active["peak"], 3)
@@ -408,7 +408,7 @@ class AudioValidationTest(unittest.TestCase):
             path = os.path.join(tmp, "song.m4a")
             with self.assertRaises(Exception):
                 stream_api._download_direct(
-                    {"url": "https://cdn.example/a.m4a",
+                    {"url": "https://rr1---sn-test.googlevideo.com/a.m4a",
                      "filesize": len(payload)}, path, max_bytes=1024)
             attempts = {"n": 0}
 
@@ -434,16 +434,16 @@ class AudioValidationTest(unittest.TestCase):
                         {"Retry-After": "0"}, None)
                 return Response()
 
-            original = urllib.request.urlopen
-            urllib.request.urlopen = flaky
+            original = stream_api.innertube.googlevideo_urlopen
+            stream_api.innertube.googlevideo_urlopen = flaky
             try:
                 started = time.monotonic()
                 stream_api._download_direct(
-                    {"url": "https://cdn.example/a.m4a",
+                    {"url": "https://rr1---sn-test.googlevideo.com/a.m4a",
                      "filesize": len(payload)}, path)
                 elapsed = time.monotonic() - started
             finally:
-                urllib.request.urlopen = original
+                stream_api.innertube.googlevideo_urlopen = original
             self.assertEqual(attempts["n"], 2)
             self.assertGreaterEqual(elapsed, 0.35)
             self.assertTrue(stream_api.valid_audio_file(path))

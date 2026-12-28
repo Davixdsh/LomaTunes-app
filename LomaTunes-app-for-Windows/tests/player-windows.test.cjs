@@ -59,8 +59,8 @@ test('controls auto-hide only on real advancing playback', () => {
   assert.match(hook, /hudOpacity\.setValue\(1\)/);
   assert.match(hook, /lyricsVisible/);
   assert.match(hook, /showAddToPlaylist/);
-  const metro = read('metro.config.js');
-  assert.match(metro, /player\\\/usePlayerControls/);
+  const metro = read('metro-resolver.cjs');
+  assert.match(metro, /src\/screens\/player\/usePlayerControls\.js/);
   assert.match(metro, /usePlayerControls\.windows\.js/);
 });
 
@@ -174,7 +174,7 @@ test('player audio view layers backdrop behind full-height content on Windows', 
   const fs = require('node:fs');
   const path = require('node:path');
   const view = fs.readFileSync(path.join(__dirname, '..', 'src/adapters/PlayerAudioView.windows.js'), 'utf8');
-  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro.config.js'), 'utf8');
+  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro-resolver.cjs'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'src/App.js'), 'utf8');
   const checkUi = fs.readFileSync(path.join(__dirname, '..', 'scripts/check-ui.ps1'), 'utf8');
   // Same Android components/styles, explicit RNW stacking.
@@ -209,7 +209,7 @@ test('player video view layers HUD above the native surface on Windows', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const view = fs.readFileSync(path.join(__dirname, '..', 'src/adapters/PlayerVideoView.windows.js'), 'utf8');
-  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro.config.js'), 'utf8');
+  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro-resolver.cjs'), 'utf8');
   // Same Android components/styles, explicit RNW stacking.
   assert.match(view, /PlayerControls/);
   assert.match(view, /surface: \{\s*position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%',\s*zIndex: 0,/);

@@ -12,6 +12,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -20,6 +21,27 @@ namespace winrt::LomaTunesWindows {
 REACT_TURBO_MODULE(LomaTunesPlayerModule, L"LomaTunesPlayer")
 struct LomaTunesPlayerModule {
   using ModuleSpec = ::LomaTunesWindows::LomaTunesPlayerSpec;
+
+  // Callback lifetime: PlayerEngine is a process singleton and
+  // keeps the callbacks registered here; capturing raw `this`
+  // dangled when RNW destroyed/recreated the module (instance
+  // reload). Callbacks capture this shared guard instead and
+  // hold its mutex while dereferencing the module, so the
+  // destructor either runs first (alive=false, callbacks no-op)
+  // or waits for the in-flight event call to finish.
+  struct CallbackLifetime {
+    std::mutex mutex;
+    bool alive = true;
+    LomaTunesPlayerModule* self = nullptr;
+  };
+  std::shared_ptr<CallbackLifetime> m_lifetime =
+      std::make_shared<CallbackLifetime>();
+  LomaTunesPlayerModule() { m_lifetime->self = this; }
+  ~LomaTunesPlayerModule() {
+    std::lock_guard lock(m_lifetime->mutex);
+    m_lifetime->alive = false;
+    m_lifetime->self = nullptr;
+  }
 
   REACT_INIT(Initialize)
   void Initialize(
@@ -31,33 +53,29 @@ struct LomaTunesPlayerModule {
     // the previous registration must not fire into the new context.
     auto generationCounter = m_callbackGeneration;
     uint64_t generation = ++(*generationCounter);
+    auto lifetime = m_lifetime;
+    auto emit = [lifetime, jsDispatcher, generationCounter,
+                 generation](std::string payload, int which) {
+      jsDispatcher.Post([lifetime, generationCounter, generation,
+                         payload = std::move(payload), which]() mutable {
+        if (generationCounter->load() != generation) return;
+        std::lock_guard lock(lifetime->mutex);
+        if (!lifetime->alive || !lifetime->self) return;
+        auto* self = lifetime->self;
+        if (which == 0 && self->onPlaybackStatus) {
+          self->onPlaybackStatus(std::move(payload));
+        } else if (which == 1 && self->onMediaButton) {
+          self->onMediaButton(std::move(payload));
+        } else if (which == 2 && self->onTransition) {
+          self->onTransition(std::move(payload));
+        }
+      });
+    };
     lomatunes::PlayerEngine::Instance().SetCallbacks(
-        [this, jsDispatcher, generationCounter, generation](
-            std::string status) {
-          jsDispatcher.Post(
-              [this, generationCounter, generation,
-               status = std::move(status)]() mutable {
-                if (generationCounter->load() != generation) return;
-                if (onPlaybackStatus) onPlaybackStatus(std::move(status));
-              });
-        },
-        [this, jsDispatcher, generationCounter, generation](
-            std::string button) {
-          jsDispatcher.Post(
-              [this, generationCounter, generation,
-               button = std::move(button)]() mutable {
-                if (generationCounter->load() != generation) return;
-                if (onMediaButton) onMediaButton(std::move(button));
-              });
-        },
-        [this, jsDispatcher, generationCounter, generation](
-            std::string transition) {
-          jsDispatcher.Post(
-              [this, generationCounter, generation,
-               transition = std::move(transition)]() mutable {
-                if (generationCounter->load() != generation) return;
-                if (onTransition) onTransition(std::move(transition));
-              });
+        [emit](std::string status) { emit(std::move(status), 0); },
+        [emit](std::string button) { emit(std::move(button), 1); },
+        [emit](std::string transition) {
+          emit(std::move(transition), 2);
         });
   }
 

@@ -12,7 +12,20 @@
 ; missing -- Windows App SDK Runtime 1.8 from the official aka.ms
 ; link (Authenticode verified) and the embedded-Python payload from
 ; Davixdsh/LomaTunes-Python-dependances (SHA-256 pinned, verified).
-; Offline build: runtime installer embedded, Python in distribution.
+; Offline build: Python in distribution and the Microsoft
+; prerequisite installers embedded -- but the WebView2 one is
+; Microsoft's Evergreen bootstrapper, which downloads the runtime
+; itself when it is missing/unhealthy, so "offline" is only fully
+; offline when a healthy WebView2 runtime is already present.
+; The prerequisites phase runs before anything is overwritten
+; and says so plainly when that download fails.
+;
+; Install is staged and recoverable: the distribution is
+; extracted to a sibling staging folder, hash-verified against
+; distribution-manifest.json, user files from the previous
+; install are carried over (obsolete app files are not), then
+; staging and the previous install are swapped by rename. Any
+; failure after the swap renames the previous install back.
 ; FFmpeg (minimal static LGPL build from pinned source, see
 ; ffmpeg-payload.json and tools/build-ffmpeg.ps1) rides in the
 ; distribution's ffmpeg subfolder in both variants, with its
@@ -112,10 +125,16 @@ SetCompressor /SOLID lzma
 !else
   !error "Distribution is missing python-app\ytdlp\innertube.py"
 !endif
+!if /FileExists "${DISTDIR}\distribution-manifest.json"
+!else
+  !error "Distribution is missing distribution-manifest.json (run scripts/distribution-manifest.mjs write)"
+!endif
 
 !include MUI2.nsh
 !include FileFunc.nsh
 !include LogicLib.nsh
+!include x64.nsh
+!include WinVer.nsh
 
 Name "${PRODUCTNAME}"
 BrandingText "${PUBLISHER}"
@@ -148,6 +167,7 @@ VIAddVersionKey "ProductVersion" "${VERSIONDISPLAY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
 
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateInstallDirPage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -240,6 +260,42 @@ LangString uninstallFailed ${LANG_KOREAN} "제거를 완료할 수 없습니다.
 LangString uninstallFailed ${LANG_SIMPCHINESE} "无法完成卸载。请关闭应用后重试。"
 
 Var DesktopIcon
+Var StagingDir
+Var BackupDir
+Var HelperDir
+Var FailText
+Var Swapped
+Var HadPreviousInstall
+Var HotupdateAside
+Var RegistryTouched
+Var VersionMarkerTouched
+Var ShortcutsTouched
+Var OldRegExists
+Var OldDisplayName
+Var OldDisplayVersion
+Var OldPublisher
+Var OldInstallLocation
+Var OldDisplayIcon
+Var OldUninstallString
+Var OldInstallerLanguage
+Var OldNoModify
+Var OldNoRepair
+Var OldEstimatedSize
+Var OldVersionMarkerExists
+Var OldVersionMarker
+Var DesktopShortcutExisted
+Var StartMenuShortcutExisted
+Var CanonInput
+Var CanonOutput
+Var CanonPrefix
+Var CanonRemainder
+Var ProtLocal
+Var ProtPrograms
+Var ProtAppData
+Var ProtProfile
+Var ProtWinDir
+Var ProtProgramFiles
+Var ProtProgramFiles64
 
 Function CreateDesktopShortcut
   CreateShortCut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"
@@ -271,6 +327,356 @@ Function MapInstallerLanguage
     StrCpy $R7 ${LANG_SIMPCHINESE}
   ${ElseIf} $R9 == 9
     StrCpy $R7 ${LANG_ENGLISH}
+  ${EndIf}
+FunctionEnd
+
+; Resolve $CanonInput to its final on-disk path in $CanonOutput
+; (empty on failure): the longest existing ancestor is opened
+; and GetFinalPathNameByHandle expands 8.3 short names
+; (PROGRA~1, DAVI~1), junctions, symlinks and subst drives to
+; the real folder, then the not-yet-existing remainder is
+; appended verbatim. Lexical comparison alone let
+; "$PROGRAMFILES\.." shapes, 8.3 aliases and a junction
+; pointing into a protected folder walk straight past
+; CheckInstallDirSafe, and the staged swap then renamed (or
+; the uninstaller cleaned) the protected target.
+Function CanonicalizeInstallPath
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $CanonOutput ""
+  StrCpy $CanonPrefix $CanonInput
+  StrCpy $CanonRemainder ""
+  canonLoop:
+    System::Call 'kernel32::GetFileAttributes(t "$CanonPrefix") i .r0'
+    IntCmp $0 -1 canonStrip canonStrip canonExists
+  canonExists:
+    IntOp $1 $0 & 16
+    IntCmp $1 0 canonFail
+    Goto canonResolve
+  canonStrip:
+    ; Strip the last segment into the remainder and retry with
+    ; the parent; running out of segments means no existing
+    ; ancestor (missing drive/share) and fails closed.
+    StrLen $1 $CanonPrefix
+    canonFindSlash:
+      IntOp $1 $1 - 1
+      IntCmp $1 0 canonFail canonFail canonSlashBody
+    canonSlashBody:
+      StrCpy $2 $CanonPrefix 1 $1
+      StrCmp $2 "\" canonSlashFound
+      Goto canonFindSlash
+    canonSlashFound:
+      IntOp $3 $1 + 1
+      StrCpy $2 $CanonPrefix "" $3
+      StrCmp $2 "" canonFail
+      StrCmp $CanonRemainder "" canonRemainderFirst
+      StrCpy $CanonRemainder "$2\$CanonRemainder"
+      Goto canonParent
+    canonRemainderFirst:
+      StrCpy $CanonRemainder $2
+    canonParent:
+      StrCpy $CanonPrefix $CanonPrefix $1
+      ; A bare "\" parent is a stripped UNC server, not a
+      ; folder that exists: fail instead of resolving the
+      ; current drive's root under the remainder.
+      StrCmp $CanonPrefix "\" canonFail
+      StrCmp $CanonPrefix "\\" canonFail
+      StrLen $3 $CanonPrefix
+      IntCmp $3 2 canonDriveRoot canonLoop canonLoop
+    canonDriveRoot:
+      StrCpy $2 $CanonPrefix 1 1
+      StrCmp $2 ":" 0 canonLoop
+      StrCpy $CanonPrefix "$CanonPrefix\"
+      Goto canonLoop
+  canonResolve:
+    ; FILE_FLAG_BACKUP_SEMANTICS opens a directory handle;
+    ; access 0 + full sharing never blocks another process.
+    System::Call 'kernel32::CreateFile(t "$CanonPrefix", i 0, i 7, i 0, i 3, i 33554432, i 0) i .r0'
+    IntCmp $0 -1 canonFail
+    System::Call 'kernel32::GetFinalPathNameByHandle(i r0, t .r1, i 1024, i 0) i .r2'
+    System::Call 'kernel32::CloseHandle(i r0)'
+    IntCmp $2 0 canonFail canonFail canonLengthOk
+  canonLengthOk:
+    IntCmp $2 1024 canonFail canonStripPrefix canonFail
+  canonStripPrefix:
+    StrCpy $3 $1 8
+    StrCmp $3 "\\?\UNC\" canonUncPrefix
+    StrCpy $3 $1 4
+    StrCmp $3 "\\?\" canonDosPrefix
+    StrCpy $CanonOutput $1
+    Goto canonTrim
+  canonUncPrefix:
+    StrCpy $2 $1 "" 8
+    StrCpy $CanonOutput "\\$2"
+    Goto canonTrim
+  canonDosPrefix:
+    StrCpy $CanonOutput $1 "" 4
+  canonTrim:
+    StrLen $3 $CanonOutput
+    IntCmp $3 3 canonAppend canonAppend canonTrimBody
+  canonTrimBody:
+    IntOp $3 $3 - 1
+    StrCpy $2 $CanonOutput 1 $3
+    StrCmp $2 "\" 0 canonAppend
+    StrCpy $CanonOutput $CanonOutput $3
+  canonAppend:
+    StrCmp $CanonRemainder "" canonDone
+    StrLen $3 $CanonOutput
+    IntOp $3 $3 - 1
+    StrCpy $2 $CanonOutput 1 $3
+    StrCmp $2 "\" canonAppendDirect
+    StrCpy $CanonOutput "$CanonOutput\$CanonRemainder"
+    Goto canonDone
+  canonAppendDirect:
+    StrCpy $CanonOutput "$CanonOutput$CanonRemainder"
+  canonDone:
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+    Return
+  canonFail:
+    StrCpy $CanonOutput ""
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
+FunctionEnd
+
+!macro CanonProtected input output
+  StrCpy $CanonInput ${input}
+  Call CanonicalizeInstallPath
+  StrCpy ${output} $CanonOutput
+  StrCmp ${output} "" 0 +2
+    StrCpy ${output} ${input}
+!macroend
+
+; Reject $R5 when it is a DESCENDANT of a protected folder
+; (the swap would rename e.g. $WINDIR\System32 or
+; $PROFILE\Documents itself). The one allowed descent is the
+; per-user Programs tree, where the default install lives.
+!macro RejectProtectedDescendant protected suffix allowPrograms
+  StrLen $R0 ${protected}
+  IntOp $R0 $R0 + 1
+  StrCpy $R2 $R5 $R0
+  StrCmp $R2 "${protected}\" 0 descendantDone_${suffix}
+!if ${allowPrograms} == 1
+  StrLen $R0 $ProtPrograms
+  IntOp $R0 $R0 + 1
+  StrCpy $R2 $R5 $R0
+  StrCmp $R2 "$ProtPrograms\" descendantDone_${suffix}
+!endif
+  Goto unsafeDir
+  descendantDone_${suffix}:
+!macroend
+
+; The staged swap renames $INSTDIR itself, and the uninstaller
+; deletes app files inside it: both are only safe for a real
+; app folder, never a drive root or a shared system/profile
+; folder the user picked by mistake. Returns 1 in $R7 when safe.
+; The path is NORMALIZED first (forward slashes, trailing
+; slash, "." and ".." segments, trailing dots/spaces Windows
+; strips): "$LOCALAPPDATA\" and
+; "$LOCALAPPDATA\Programs\..\.." used to bypass the exact
+; comparisons below, and a trailing slash also turned the
+; sibling staging path "$INSTDIR.lomatunes-staging" into a
+; folder INSIDE the install dir. On success $INSTDIR itself
+; is rewritten to the normalized form every later step uses.
+Function CheckInstallDirSafe
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R8
+  Push $R9
+  StrCpy $R7 0
+  StrCpy $R6 $INSTDIR
+  ; Forward slashes become backslashes.
+  StrLen $R0 $R6
+  StrCpy $R1 0
+  slashLoop:
+    IntCmp $R1 $R0 slashDone slashBody slashDone
+  slashBody:
+    StrCpy $R2 $R6 1 $R1
+    StrCmp $R2 "/" 0 slashNext
+      StrCpy $R3 $R6 $R1
+      IntOp $R4 $R1 + 1
+      StrCpy $R5 $R6 "" $R4
+      StrCpy $R6 "$R3\$R5"
+    slashNext:
+    IntOp $R1 $R1 + 1
+    Goto slashLoop
+  slashDone:
+  ; Only drive-rooted (C:\...) or UNC (\\server\share\...) paths
+  ; are install folders; relative and drive-relative (C:foo)
+  ; forms depend on a working directory nobody controls here.
+  ; $R5 = normalized path built so far, $R9 = its segment
+  ; count, $R4 = protected segments ".." may never pop
+  ; (the drive, or the UNC server+share).
+  StrCpy $R2 $R6 2
+  StrCmp $R2 "\\" uncPath
+  StrCpy $R2 $R6 1 1
+  StrCmp $R2 ":" 0 unsafeDir
+  StrCpy $R2 $R6 1 2
+  StrCmp $R2 "\" drivePath
+  StrCmp $R2 "" drivePath
+  Goto unsafeDir
+  drivePath:
+    StrCpy $R5 $R6 2
+    StrCpy $R9 1
+    StrCpy $R4 1
+    StrCpy $R1 2
+    Goto segLoop
+  uncPath:
+    StrCpy $R5 "\\"
+    StrCpy $R9 0
+    StrCpy $R4 2
+    StrCpy $R1 2
+  segLoop:
+    StrLen $R0 $R6
+    IntCmp $R1 $R0 segDone segBody segDone
+  segBody:
+    StrCpy $R2 $R1
+    findSegEnd:
+      IntCmp $R2 $R0 foundSeg findSegBody foundSeg
+    findSegBody:
+      StrCpy $R3 $R6 1 $R2
+      StrCmp $R3 "\" foundSeg
+      IntOp $R2 $R2 + 1
+      Goto findSegEnd
+    foundSeg:
+      IntOp $R3 $R2 - $R1
+      StrCpy $R8 $R6 $R3 $R1
+      IntOp $R1 $R2 + 1
+      StrCmp $R8 "" segLoop
+      StrCmp $R8 "." segLoop
+      StrCmp $R8 ".." popSeg
+      ; Windows strips trailing dots/spaces from a segment
+      ; ("Programs." is Programs): strip them here too, or
+      ; the protected-folder comparisons below are bypassed.
+      trimSeg:
+        StrLen $R3 $R8
+        IntCmp $R3 0 segLoop segLoop trimSegBody
+      trimSegBody:
+        IntOp $R3 $R3 - 1
+        StrCpy $R2 $R8 1 $R3
+        StrCmp $R2 "." trimSegCut
+        StrCmp $R2 " " trimSegCut
+        Goto appendSeg
+      trimSegCut:
+        StrCpy $R8 $R8 $R3
+        Goto trimSeg
+      appendSeg:
+        StrLen $R3 $R5
+        IntOp $R3 $R3 - 1
+        StrCpy $R2 $R5 1 $R3
+        StrCmp $R2 "\" appendDirect
+        StrCpy $R5 "$R5\$R8"
+        Goto appendedSeg
+      appendDirect:
+        StrCpy $R5 "$R5$R8"
+      appendedSeg:
+        IntOp $R9 $R9 + 1
+        Goto segLoop
+    popSeg:
+      IntCmp $R9 $R4 segLoop segLoop popSegBody
+    popSegBody:
+      StrLen $R2 $R5
+      findLastSlash:
+        IntOp $R2 $R2 - 1
+        StrCpy $R8 $R5 1 $R2
+        StrCmp $R8 "\" lastSlashFound
+        IntCmp $R2 0 lastSlashFound findLastSlash findLastSlash
+      lastSlashFound:
+        StrCpy $R5 $R5 $R2
+        IntOp $R9 $R9 - 1
+        Goto segLoop
+  segDone:
+  ; Root/share only, or a protected shared folder: unsafe.
+  IntCmp $R9 $R4 unsafeDir unsafeDir checkProtected
+  checkProtected:
+  ; Canonicalize before comparing: 8.3 aliases, junctions,
+  ; symlinks and subst drives resolve to the real folder, for
+  ; the candidate and for every protected folder (a redirected
+  ; profile/AppData compares by its real target too). A
+  ; candidate with no existing ancestor fails closed.
+  StrCpy $CanonInput $R5
+  Call CanonicalizeInstallPath
+  StrCmp $CanonOutput "" unsafeDir
+  StrCpy $R5 $CanonOutput
+  !insertmacro CanonProtected $LOCALAPPDATA $ProtLocal
+  !insertmacro CanonProtected "$LOCALAPPDATA\Programs" $ProtPrograms
+  !insertmacro CanonProtected $APPDATA $ProtAppData
+  !insertmacro CanonProtected $PROFILE $ProtProfile
+  !insertmacro CanonProtected $WINDIR $ProtWinDir
+  !insertmacro CanonProtected $PROGRAMFILES $ProtProgramFiles
+  !insertmacro CanonProtected $PROGRAMFILES64 $ProtProgramFiles64
+  StrLen $R0 $R5
+  ${If} $R0 <= 3
+    Goto unsafeDir
+  ${EndIf}
+  ${If} $R5 == $ProtLocal
+  ${OrIf} $R5 == $ProtPrograms
+  ${OrIf} $R5 == $ProtAppData
+  ${OrIf} $R5 == $ProtProfile
+  ${OrIf} $R5 == $ProtWinDir
+  ${OrIf} $R5 == $ProtProgramFiles
+  ${OrIf} $R5 == $ProtProgramFiles64
+    Goto unsafeDir
+  ${EndIf}
+  ; A DESCENDANT of a protected folder is unsafe too: the
+  ; swap renames the chosen folder itself, so picking
+  ; $WINDIR\System32, $PROGRAMFILES\Common Files,
+  ; $PROFILE\Documents or $LOCALAPPDATA\Microsoft would
+  ; rename a shared system/profile folder. Only the per-user
+  ; Programs tree (the default) may be descended into.
+  !insertmacro RejectProtectedDescendant $ProtWinDir windir 0
+  !insertmacro RejectProtectedDescendant $ProtProgramFiles programfiles 0
+  !insertmacro RejectProtectedDescendant $ProtProgramFiles64 programfiles64 0
+  !insertmacro RejectProtectedDescendant $ProtAppData appdata 0
+  !insertmacro RejectProtectedDescendant $ProtLocal localappdata 1
+  !insertmacro RejectProtectedDescendant $ProtProfile profile 1
+  ; An ANCESTOR of a protected folder is just as unsafe: the
+  ; swap would rename C:\Users or ...\AppData itself, which
+  ; is exactly where ".." segments can land the path.
+  StrLen $R0 $R5
+  IntOp $R0 $R0 + 1
+  StrCpy $R2 $ProtProfile $R0
+  StrCmp $R2 "$R5\" unsafeDir
+  StrCpy $R2 $ProtLocal $R0
+  StrCmp $R2 "$R5\" unsafeDir
+  StrCpy $R2 $ProtAppData $R0
+  StrCmp $R2 "$R5\" unsafeDir
+  StrCpy $R2 $ProtWinDir $R0
+  StrCmp $R2 "$R5\" unsafeDir
+  StrCpy $R2 $ProtProgramFiles $R0
+  StrCmp $R2 "$R5\" unsafeDir
+  StrCpy $R2 $ProtProgramFiles64 $R0
+  StrCmp $R2 "$R5\" unsafeDir
+  StrCpy $INSTDIR $R5
+  StrCpy $R7 1
+  unsafeDir:
+  Pop $R9
+  Pop $R8
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+Function ValidateInstallDirPage
+  Call CheckInstallDirSafe
+  ${If} $R7 != 1
+    DetailPrint "Refusing unsafe install folder: $INSTDIR"
+    Abort "$(installFailed)"
   ${EndIf}
 FunctionEnd
 
@@ -311,10 +717,34 @@ Function .onInit
   ${IfNot} ${Errors}
     StrCpy $DesktopIcon $R2
   ${EndIf}
+  ; Platform gate: x64 Windows 10 1809 (build 17763) or later,
+  ; matching the release notes. The distribution is x64-only
+  ; (exe, CPython, FFmpeg, WebView2); on ARM64/x86 or an older
+  ; Windows the old behaviour was a half-installed app that
+  ; could not start. Fail before anything is touched.
+  ${IfNot} ${RunningX64}
+    DetailPrint "LomaTunes requires 64-bit Windows (x64)."
+    Abort "$(installFailed)"
+  ${EndIf}
+  ${IfNot} ${AtLeastWin10}
+    DetailPrint "LomaTunes requires Windows 10 version 1809 (build 17763) or later."
+    Abort "$(installFailed)"
+  ${EndIf}
+  ReadRegStr $R0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "CurrentBuildNumber"
+  ${If} $R0 == ""
+  ${OrIf} $R0 < 17763
+    DetailPrint "LomaTunes requires Windows 10 version 1809 (build 17763) or later; this system reports build $R0."
+    Abort "$(installFailed)"
+  ${EndIf}
   ; Update in place over a previous installation.
   ReadRegStr $R0 HKCU "${UNINSTKEY}" "InstallLocation"
   ${If} $R0 != ""
     StrCpy $INSTDIR $R0
+  ${EndIf}
+  Call CheckInstallDirSafe
+  ${If} $R7 != 1
+    DetailPrint "Ignoring unsafe recorded install folder: $INSTDIR"
+    StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${INSTALLDIRNAME}"
   ${EndIf}
 FunctionEnd
 
@@ -396,16 +826,142 @@ Function VerifyFFmpegPayload
   ffmpegPayloadOk:
 FunctionEnd
 
+; Hot update rename-aside / restore / commit. The applied hot
+; bundle is RENAMED aside (never deleted) once the new install
+; verifies, and only deleted at the commit point after the
+; registry/version marker land: a failure in between rolls the
+; previous app back WITH its hot update, instead of restoring
+; the old binary over a hotupdate folder already wiped.
+!macro HotupdateAsideDir name
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback\*.*" 0 asideClean_${name}
+    Goto installFail
+  asideClean_${name}:
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}\*.*" 0 asideDone_${name}
+    ClearErrors
+    Rename "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}" "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback"
+    IfErrors installFail
+    IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback\*.*" 0 installFail
+    IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}\*.*" 0 asideDone_${name}
+      Goto installFail
+  asideDone_${name}:
+!macroend
+!macro HotupdateRestoreDir name
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback\*.*" 0 restoreDone_${name}
+    RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}"
+    ClearErrors
+    Rename "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback" "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}"
+    IfErrors 0 restoreDone_${name}
+      DetailPrint "Hot update preserved at $LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback (could not be restored)"
+  restoreDone_${name}:
+!macroend
+!macro HotupdateCommitDir name
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback\*.*" 0 commitAsideDone_${name}
+    DetailPrint "Previous hot update copy left at $LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}.lomatunes-rollback (could not be removed)"
+  commitAsideDone_${name}:
+  ; Empty leftover folder the rename-aside did not move.
+  RMDir "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\${name}"
+!macroend
+
 Section "Install"
+  ; Silent installs skip the directory page and /D= can carry
+  ; any path: re-validate (and normalize) here, before the
+  ; staging/backup sibling names are derived from $INSTDIR.
+  Call CheckInstallDirSafe
+  ${If} $R7 != 1
+    DetailPrint "Refusing unsafe install folder: $INSTDIR"
+    Abort "$(installFailed)"
+  ${EndIf}
+  StrCpy $Swapped "0"
+  StrCpy $FailText "$(installFailed)"
+  StrCpy $HadPreviousInstall "0"
+  StrCpy $HotupdateAside "0"
+  StrCpy $RegistryTouched "0"
+  StrCpy $VersionMarkerTouched "0"
+  StrCpy $ShortcutsTouched "0"
+  ; Snapshot everything a rollback must put back exactly as it
+  ; was: uninstall registry entry, installed-version marker
+  ; and shortcut existence. Writing the new values before the
+  ; commit point is only recoverable because these are saved.
+  StrCpy $OldRegExists "0"
+  ReadRegStr $OldDisplayName HKCU "${UNINSTKEY}" "DisplayName"
+  ReadRegStr $OldDisplayVersion HKCU "${UNINSTKEY}" "DisplayVersion"
+  ReadRegStr $OldPublisher HKCU "${UNINSTKEY}" "Publisher"
+  ReadRegStr $OldInstallLocation HKCU "${UNINSTKEY}" "InstallLocation"
+  ReadRegStr $OldDisplayIcon HKCU "${UNINSTKEY}" "DisplayIcon"
+  ReadRegStr $OldUninstallString HKCU "${UNINSTKEY}" "UninstallString"
+  ReadRegStr $OldInstallerLanguage HKCU "${UNINSTKEY}" "Installer Language"
+  ReadRegDWORD $OldNoModify HKCU "${UNINSTKEY}" "NoModify"
+  ReadRegDWORD $OldNoRepair HKCU "${UNINSTKEY}" "NoRepair"
+  ReadRegDWORD $OldEstimatedSize HKCU "${UNINSTKEY}" "EstimatedSize"
+  ${If} $OldDisplayName != ""
+  ${OrIf} $OldInstallLocation != ""
+    StrCpy $OldRegExists "1"
+  ${EndIf}
+  StrCpy $OldVersionMarkerExists "0"
+  StrCpy $OldVersionMarker ""
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" 0 snapshotMarkerDone
+    ClearErrors
+    FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" r
+    IfErrors snapshotMarkerDone
+    FileRead $0 $OldVersionMarker
+    FileClose $0
+    StrCpy $OldVersionMarkerExists "1"
+  snapshotMarkerDone:
+  StrCpy $DesktopShortcutExisted "0"
+  IfFileExists "$DESKTOP\${PRODUCTNAME}.lnk" 0 snapshotDesktopDone
+    StrCpy $DesktopShortcutExisted "1"
+  snapshotDesktopDone:
+  StrCpy $StartMenuShortcutExisted "0"
+  IfFileExists "$SMPROGRAMS\${PRODUCTNAME}.lnk" 0 snapshotStartMenuDone
+    StrCpy $StartMenuShortcutExisted "1"
+  snapshotStartMenuDone:
+  ClearErrors
   Call VerifyFFmpegPayload
-  ; Kill any running copy and CONFIRM it is gone before
-  ; overwriting: an ignored taskkill left a partial overwrite
-  ; (new bundle, old exe/fingerprint) and the old JS kept
-  ; running over the new install (Davi 2026-12-26). The check
-  ; fails CLOSED: findstr exit 1 (no match) is the only proof
-  ; the process is gone; exit 0 means still running, and any
-  ; other result (tasklist/findstr/cmd failure) is unknown --
-  ; retry, then abort, never treat unknown as gone.
+  ; Helper scripts + prerequisite installers go to a unique temp
+  ; folder, never into the install folder being replaced.
+  StrCpy $HelperDir ""
+  System::Call 'kernel32::GetTempFileName(t "$TEMP", t "lth", i 0, t .R6) i .R7'
+  StrCmp $R7 "0" helperDirFailed
+  Delete "$R6"
+  StrCpy $HelperDir $R6
+  SetOutPath "$HelperDir"
+  File "install-prerequisites.ps1"
+  File "distribution-files.ps1"
+!ifndef ONLINE
+  File /oname=windowsappruntimeinstall-x64.exe "prereqs\windowsappruntimeinstall-x64.exe"
+  File /oname=MicrosoftEdgeWebview2Setup.exe "prereqs\MicrosoftEdgeWebview2Setup.exe"
+!endif
+  IfErrors helperDirFailed helperDirOk
+  helperDirFailed:
+    Abort "$(installFailed)"
+  helperDirOk:
+  ; Prerequisites FIRST (Windows App SDK + WebView2 version/
+  ; health), before the app is closed or any file overwritten:
+  ; a missing runtime or failed download aborts with the
+  ; previous installation and hot update completely untouched.
+  ; The Python payload phase runs after the staged swap.
+!ifdef ONLINE
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Prerequisites -Destination "$INSTDIR" -PythonUrl "${PYTHON_URL}" -PythonSha256 "${PYTHON_SHA256}"'
+!else
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Prerequisites -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
+!endif
+  Pop $0
+  Pop $2
+  DetailPrint "$2"
+  ${If} $0 != 0
+    RMDir /r "$HelperDir"
+    Abort "$(componentsFailed)"
+  ${EndIf}
+  ; Kill any running copy and CONFIRM it is gone before the swap:
+  ; an ignored taskkill left a partial overwrite (new bundle,
+  ; old exe/fingerprint) and the old JS kept running over the
+  ; new install (Davi 2026-12-26). The check fails CLOSED:
+  ; findstr exit 1 (no match) is the only proof the process is
+  ; gone; exit 0 means still running, and any other result
+  ; (tasklist/findstr/cmd failure) is unknown -- retry, then
+  ; abort, never treat unknown as gone.
   StrCpy $R3 0
   killLoop:
     nsExec::ExecToLog 'taskkill /IM "${EXENAME}" /F'
@@ -417,142 +973,232 @@ Section "Install"
     IntOp $R3 $R3 + 1
     IntCmp $R3 20 killFailed killLoop killLoop
     killFailed:
+      RMDir /r "$HelperDir"
       Abort "$(closeAppFailed)"
     notRunning:
   Call KillOrphanFFmpeg
-  ; Testing hot update: an installer is authoritative. Drop any
-  ; applied hot bundle BEFORE overwriting, so no abort later in
-  ; the install can leave it shadowing a partial overwrite;
-  ; re-pulling from GitHub is cheap and the version counts up
-  ; again from this base. Main has no hotupdate folder. Every
-  ; removal is verified: a hot bundle that could not be
-  ; deleted aborts the install before anything is overwritten.
+  ; Staging + backup are siblings of the install folder (same
+  ; volume, so the swap is a rename, never a copy). Leftovers
+  ; from a crashed installer are reconciled first: staging was
+  ; never committed, and a backup with no install folder is
+  ; the previous install to restore; a backup beside a present
+  ; install folder means the swap had completed.
+  StrCpy $StagingDir "$INSTDIR.lomatunes-staging"
+  StrCpy $BackupDir "$INSTDIR.lomatunes-backup"
+  RMDir /r "$StagingDir"
+  IfFileExists "$StagingDir\*.*" 0 stagingClean
+    Goto installFail
+  stagingClean:
+  IfFileExists "$BackupDir\*.*" 0 backupClean
+  IfFileExists "$INSTDIR\*.*" backupBesideInstall
+    Rename "$BackupDir" "$INSTDIR"
+    IfErrors installFail backupClean
+  backupBesideInstall:
+    RMDir /r "$BackupDir"
+    IfFileExists "$BackupDir\*.*" 0 backupClean
+      Goto installFail
+  backupClean:
   ClearErrors
-  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\current"
-  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\current\*.*" 0 +2
-    Abort "$(installFailed)"
-  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\previous"
-  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\previous\*.*" 0 +2
-    Abort "$(installFailed)"
-  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\staging"
-  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\staging\*.*" 0 +2
-    Abort "$(installFailed)"
-  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\trash"
-  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\trash\*.*" 0 +2
-    Abort "$(installFailed)"
-  Delete "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json"
-  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json" 0 +2
-    Abort "$(installFailed)"
-  ClearErrors
-  SetOutPath "$INSTDIR"
+  SetOutPath "$StagingDir"
   File /r "${DISTDIR}\*.*"
-  IfErrors fileFailed fileOk
-  fileFailed:
-    Abort "$(installFailed)"
-  fileOk:
-  ; Post-overwrite verification: the exe and bundle that just
-  ; landed are this installer's, and (Testing) the installed
-  ; identity file carries exactly this version and its base
-  ; commit. A locked/partial overwrite that File somehow did
-  ; not flag must not be registered as a successful install.
-  IfFileExists "$INSTDIR\${EXENAME}" +2
-    Abort "$(installFailed)"
-  IfFileExists "$INSTDIR\Bundle\index.windows.bundle" +2
-    Abort "$(installFailed)"
+  IfErrors installFail
+  ; Verify the staged copy byte-for-byte against the manifest
+  ; the workflow generated after the last packaging mutation.
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$StagingDir"'
+  Pop $0
+  Pop $2
+  DetailPrint "$2"
+  ${If} $0 != 0
+    Goto installFail
+  ${EndIf}
+  IfFileExists "$StagingDir\${EXENAME}" +2
+    Goto installFail
+  IfFileExists "$StagingDir\Bundle\index.windows.bundle" +2
+    Goto installFail
 !ifdef TESTING
-  IfFileExists "$INSTDIR\native-fingerprint.json" +2
-    Abort "$(installFailed)"
-  nsExec::ExecToStack 'cmd /c findstr /C:"versionDisplay" "$INSTDIR\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
+  IfFileExists "$StagingDir\native-fingerprint.json" +2
+    Goto installFail
+  nsExec::ExecToStack 'cmd /c findstr /C:"versionDisplay" "$StagingDir\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
   Pop $R4
   Pop $R5
-  StrCmp $R4 "0" versionOk
-    Abort "$(installFailed)"
-  versionOk:
-  nsExec::ExecToStack 'cmd /c findstr /C:"baseVersionDisplay" "$INSTDIR\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
+  StrCmp $R4 "0" stagedVersionOk
+    Goto installFail
+  stagedVersionOk:
+  nsExec::ExecToStack 'cmd /c findstr /C:"baseVersionDisplay" "$StagingDir\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
   Pop $R4
   Pop $R5
-  StrCmp $R4 "0" baseVersionOk
-    Abort "$(installFailed)"
-  baseVersionOk:
-  nsExec::ExecToStack 'cmd /c findstr /C:"baseCommit" "$INSTDIR\native-fingerprint.json"'
+  StrCmp $R4 "0" stagedBaseVersionOk
+    Goto installFail
+  stagedBaseVersionOk:
+  nsExec::ExecToStack 'cmd /c findstr /C:"baseCommit" "$StagingDir\native-fingerprint.json"'
   Pop $R4
   Pop $R5
-  StrCmp $R4 "0" baseCommitOk
-    Abort "$(installFailed)"
-  baseCommitOk:
+  StrCmp $R4 "0" stagedBaseCommitOk
+    Goto installFail
+  stagedBaseCommitOk:
 !endif
-
-  ; Prerequisites + Python payload (online download or offline).
-  ClearErrors
-  SetOutPath "$TEMP"
-  File "install-prerequisites.ps1"
+  ; Carry user files over; obsolete app files from the previous
+  ; manifest are reconciled away by the swap (never copied).
+  IfFileExists "$INSTDIR\*.*" 0 preserveDone
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Preserve -Root "$INSTDIR" -Staging "$StagingDir"'
+    Pop $0
+    Pop $2
+    DetailPrint "$2"
+    ${If} $0 != 0
+      Goto installFail
+    ${EndIf}
 !ifdef ONLINE
-  IfErrors prereqFileFailed prereqFileOk
-  prereqFileFailed:
-    Abort "$(installFailed)"
-  prereqFileOk:
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\install-prerequisites.ps1" -Mode online -Destination "$INSTDIR" -PythonUrl "${PYTHON_URL}" -PythonSha256 "${PYTHON_SHA256}"'
+    ; The online distribution has no python\ tree: carry the
+    ; installed one (and the root Python DLLs) into staging so
+    ; the swap does not force a payload re-download, and a
+    ; rollback still has the untouched original in the backup.
+    System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_OLD_INSTDIR", t "$INSTDIR")'
+    System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_STAGING", t "$StagingDir")'
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$old = $$env:LOMATUNES_OLD_INSTDIR; $$stage = $$env:LOMATUNES_STAGING; if ((Test-Path (Join-Path $$old $\'python$\')) -and -not (Test-Path (Join-Path $$stage $\'python$\'))) { Copy-Item (Join-Path $$old $\'python$\') (Join-Path $$stage $\'python$\') -Recurse -Force }; foreach ($$dll in @($\'python312.dll$\', $\'vcruntime140.dll$\', $\'vcruntime140_1.dll$\', $\'msvcp140.dll$\')) { $$src = Join-Path $$old $$dll; $$dst = Join-Path $$stage $$dll; if ((Test-Path $$src) -and -not (Test-Path $$dst)) { Copy-Item $$src $$dst -Force } }"'
+    Pop $0
+    Pop $2
+    DetailPrint "$2"
+    ${If} $0 != 0
+      Goto installFail
+    ${EndIf}
+!endif
+  preserveDone:
+  ClearErrors
+  WriteUninstaller "$StagingDir\uninstall.exe"
+  IfErrors installFail
+  ; Sentinel in the staged tree: after every rename the
+  ; sentinel's location proves WHICH tree is where, instead
+  ; of trusting Rename's error flag or a "\*.*" existence
+  ; probe (an empty folder fails that probe). The backup
+  ; tree gets its own sentinel before it is renamed aside.
+  ClearErrors
+  FileOpen $0 "$StagingDir\.lomatunes-new-install" w
+  IfErrors installFail
+  FileWrite $0 "${VERSIONDISPLAY}"
+  FileClose $0
+  ; The swap: previous install -> backup, staging -> install.
+  ; Either rename failing restores the previous install, and
+  ; every rename is verified by its sentinel arriving.
+  ClearErrors
+  RMDir "$INSTDIR"
+  IfFileExists "$INSTDIR\*.*" 0 swapStaging
+    StrCpy $HadPreviousInstall "1"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\.lomatunes-backup" w
+    IfErrors installFail
+    FileWrite $0 "${VERSIONDISPLAY}"
+    FileClose $0
+    ClearErrors
+    Rename "$INSTDIR" "$BackupDir"
+    IfErrors installFail
+    IfFileExists "$BackupDir\.lomatunes-backup" 0 installFail
+    IfFileExists "$INSTDIR\*.*" 0 swapStaging
+      Goto installFail
+  swapStaging:
+  ClearErrors
+  Rename "$StagingDir" "$INSTDIR"
+  IfErrors swapFailed
+  IfFileExists "$INSTDIR\.lomatunes-new-install" 0 swapFailed
+  Goto swapDone
+  swapFailed:
+    ; Restore the previous install and verify by sentinel.
+    ; If that rename fails the backup is PRESERVED untouched
+    ; (installFail before the swap only drops staging), so
+    ; the next installer run can still restore it.
+    IfFileExists "$BackupDir\.lomatunes-backup" 0 installFail
+      ClearErrors
+      Rename "$BackupDir" "$INSTDIR"
+      IfErrors installFail
+      IfFileExists "$INSTDIR\.lomatunes-backup" 0 installFail
+      Delete "$INSTDIR\.lomatunes-backup"
+      Goto installFail
+  swapDone:
+  StrCpy $Swapped "1"
+  ; Post-copy hash verify on the installed tree itself.
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$INSTDIR"'
+  Pop $0
+  Pop $2
+  DetailPrint "$2"
+  ${If} $0 != 0
+    Goto installFail
+  ${EndIf}
+  IfFileExists "$INSTDIR\${EXENAME}" +2
+    Goto installFail
+  IfFileExists "$INSTDIR\Bundle\index.windows.bundle" +2
+    Goto installFail
+  ; Python payload phase (online download/repair or offline
+  ; verification). Failure rolls the whole install back.
+!ifdef ONLINE
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Python -Destination "$INSTDIR" -PythonUrl "${PYTHON_URL}" -PythonSha256 "${PYTHON_SHA256}"'
 !else
-  File /oname=windowsappruntimeinstall-x64.exe "prereqs\windowsappruntimeinstall-x64.exe"
-  File /oname=MicrosoftEdgeWebview2Setup.exe "prereqs\MicrosoftEdgeWebview2Setup.exe"
-  IfErrors prereqFileFailed prereqFileOk
-  prereqFileFailed:
-    Abort "$(installFailed)"
-  prereqFileOk:
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$TEMP\install-prerequisites.ps1" -Mode offline -Destination "$INSTDIR" -OfflineRuntimeInstaller "$TEMP\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$TEMP\MicrosoftEdgeWebview2Setup.exe"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Python -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
 !endif
   Pop $0
   Pop $2
   DetailPrint "$2"
   ${If} $0 != 0
-    Abort "$(componentsFailed)"
+    StrCpy $FailText "$(componentsFailed)"
+    Goto installFail
   ${EndIf}
-  IfFileExists "$INSTDIR\python\python312.dll" +2
-    Abort "$(pythonIncomplete)"
+  IfFileExists "$INSTDIR\python\python312.dll" +3
+    StrCpy $FailText "$(pythonIncomplete)"
+    Goto installFail
   ; Bundled FFmpeg + its license must have landed with the
   ; distribution (both variants); never install a clip-less app
   ; silently.
-  IfFileExists "$INSTDIR\ffmpeg\ffmpeg.exe" +2
-    Abort "$(ffmpegIncomplete)"
-  IfFileExists "$INSTDIR\ffmpeg\LICENSE.txt" +2
-    Abort "$(ffmpegIncomplete)"
-  IfFileExists "$INSTDIR\ffmpeg\FFMPEG-NOTICE.txt" +2
-    Abort "$(ffmpegIncomplete)"
-  IfFileExists "$INSTDIR\ffmpeg\ffmpeg.exe.sha256" +2
-    Abort "$(ffmpegIncomplete)"
-  ; The lazily-imported videoclip module must have landed too; a
-  ; partial overwrite that kept an older python-app would only
-  ; fail when a clip was opened.
-  IfFileExists "$INSTDIR\python-app\ytdlp\windows_video.py" +2
-    Abort "$(pythonIncomplete)"
-
+  IfFileExists "$INSTDIR\ffmpeg\ffmpeg.exe" +3
+    StrCpy $FailText "$(ffmpegIncomplete)"
+    Goto installFail
+  IfFileExists "$INSTDIR\ffmpeg\LICENSE.txt" +3
+    StrCpy $FailText "$(ffmpegIncomplete)"
+    Goto installFail
+  IfFileExists "$INSTDIR\ffmpeg\FFMPEG-NOTICE.txt" +3
+    StrCpy $FailText "$(ffmpegIncomplete)"
+    Goto installFail
+  IfFileExists "$INSTDIR\ffmpeg\ffmpeg.exe.sha256" +3
+    StrCpy $FailText "$(ffmpegIncomplete)"
+    Goto installFail
+  IfFileExists "$INSTDIR\python-app\ytdlp\windows_video.py" +3
+    StrCpy $FailText "$(pythonIncomplete)"
+    Goto installFail
+  ; Testing hot update: an installer is authoritative. The
+  ; applied hot bundle is RENAMED aside only now that the new
+  ; install verified, and deleted at the commit point below:
+  ; a failure in the shortcut/registry/version steps rolls
+  ; the previous app back WITH its hot update intact (the old
+  ; delete-here order restored the old binary over a wiped
+  ; hotupdate folder). Re-pulling from GitHub is cheap and
+  ; the version counts up again from this base. Main has no
+  ; hotupdate folder. Every rename is verified.
+  StrCpy $HotupdateAside "1"
+  !insertmacro HotupdateAsideDir current
+  !insertmacro HotupdateAsideDir previous
+  !insertmacro HotupdateAsideDir staging
+  !insertmacro HotupdateAsideDir trash
+  Delete "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json" 0 hotupdateStateAsideDone
+    ClearErrors
+    Rename "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json" "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback"
+    IfErrors installFail
+    IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback" 0 installFail
+  hotupdateStateAsideDone:
+  ClearErrors
+  StrCpy $ShortcutsTouched "1"
   CreateDirectory "$SMPROGRAMS"
   ClearErrors
   CreateShortCut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"
-  IfErrors shortcutFailed shortcutOk
-  shortcutFailed:
-    Abort "$(installFailed)"
-  shortcutOk:
+  IfErrors installFail
   ${If} $DesktopIcon == "1"
     ClearErrors
     Call CreateDesktopShortcut
-    IfErrors desktopShortcutFailed desktopShortcutOk
-    desktopShortcutFailed:
-      Abort "$(installFailed)"
-    desktopShortcutOk:
+    IfErrors installFail
   ${Else}
     ; Deleting an absent shortcut sets the error flag; that
     ; is the desired end state, not a failure.
     Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ClearErrors
   ${EndIf}
-
-  ClearErrors
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-  IfErrors uninstallerFailed uninstallerOk
-  uninstallerFailed:
-    Abort "$(installFailed)"
-  uninstallerOk:
+  StrCpy $RegistryTouched "1"
   ClearErrors
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSIONDISPLAY}"
@@ -564,18 +1210,14 @@ Section "Install"
   WriteRegStr HKCU "${UNINSTKEY}" "Installer Language" "$LANGUAGE"
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
-  IfErrors registryFailed registryOk
-  registryFailed:
-    Abort "$(installFailed)"
-  registryOk:
+  IfErrors installFail
   ; The registered version must read back as this installer's.
   ReadRegStr $R6 HKCU "${UNINSTKEY}" "DisplayVersion"
   StrCmp $R6 "${VERSIONDISPLAY}" registryVersionOk
-    Abort "$(installFailed)"
+    Goto installFail
   registryVersionOk:
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
   WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" $0
-
   ; Disposable caches only; user data preserved. A cache folder
   ; that cannot be removed is reported in the log (the app's
   ; own post-install cache clear retries), never silent.
@@ -589,31 +1231,159 @@ Section "Install"
   IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\cache\*.*" 0 +2
     DetailPrint "cache could not be cleared; the app will retry"
   RMDir /r "$INSTDIR\python-app\ytdlp\__pycache__"
+  StrCpy $VersionMarkerTouched "1"
   CreateDirectory "$LOCALAPPDATA\${DATADIRNAME}"
   ClearErrors
   FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" w
-  IfErrors versionMarkerFailed versionMarkerOk
-  versionMarkerFailed:
-    Abort "$(installFailed)"
-  versionMarkerOk:
+  IfErrors installFail
   FileWrite $0 "${VERSIONDISPLAY}"
   FileClose $0
   ; The version marker must read back as this installer's.
   ClearErrors
   FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" r
-  IfErrors versionReadFailed versionReadOk
-  versionReadFailed:
-    Abort "$(installFailed)"
-  versionReadOk:
+  IfErrors installFail
   FileRead $0 $R6
   FileClose $0
   StrCmp $R6 "${VERSIONDISPLAY}" versionMarkerReadOk
-    Abort "$(installFailed)"
+    Goto installFail
   versionMarkerReadOk:
+  ; Commit point: everything recoverable has verified
+  ; (installed tree, Python, FFmpeg, shortcuts, registry
+  ; readback, version marker). Only now are the renamed-aside
+  ; hot update, the staging sentinel and the previous install
+  ; copy deleted; failures here are reported, never fatal,
+  ; and nothing after this point jumps to installFail.
+  !insertmacro HotupdateCommitDir current
+  !insertmacro HotupdateCommitDir previous
+  !insertmacro HotupdateCommitDir staging
+  !insertmacro HotupdateCommitDir trash
+  RMDir /r "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\current"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\current\*.*" 0 +2
+    DetailPrint "hotupdate current could not be cleared"
+  Delete "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json"
+  IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json" 0 +2
+    DetailPrint "hotupdate state could not be cleared"
+  Delete "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback"
+  Delete "$INSTDIR\.lomatunes-new-install"
+  IfFileExists "$INSTDIR\.lomatunes-new-install" 0 +2
+    DetailPrint "Install sentinel left at $INSTDIR\.lomatunes-new-install (could not be removed)"
+  RMDir /r "$BackupDir"
+  IfFileExists "$BackupDir\*.*" 0 backupRemoved
+    DetailPrint "Previous install copy left at $BackupDir (could not be removed)"
+  backupRemoved:
+  RMDir /r "$HelperDir"
+  Goto installDone
+  installFail:
+    ; Recoverable failure: before the swap only staging exists;
+    ; after it, rename the new tree back to staging and the
+    ; previous install back into place. Every rename is
+    ; verified by its sentinel, and staging is dropped only
+    ; after the previous install is verified back in place:
+    ; the old unchecked renames plus unconditional staging
+    ; deletion could turn one locked file into no app at all.
+    DetailPrint "Installation failed; restoring the previous installation."
+    StrCmp $Swapped "1" rollbackSwap
+      RMDir /r "$StagingDir"
+      Goto rollbackRestoreState
+    rollbackSwap:
+      ClearErrors
+      Rename "$INSTDIR" "$StagingDir"
+      IfErrors rollbackPreserveBackup
+      IfFileExists "$StagingDir\.lomatunes-new-install" 0 rollbackPreserveBackup
+      IfFileExists "$INSTDIR\*.*" 0 rollbackRestoreBackup
+        Goto rollbackPreserveBackup
+      rollbackRestoreBackup:
+      StrCmp $HadPreviousInstall "1" 0 rollbackNoBackup
+        IfFileExists "$BackupDir\.lomatunes-backup" 0 rollbackPreserveBackup
+        ClearErrors
+        Rename "$BackupDir" "$INSTDIR"
+        IfErrors rollbackPreserveBackup
+        IfFileExists "$INSTDIR\.lomatunes-backup" 0 rollbackPreserveBackup
+        Delete "$INSTDIR\.lomatunes-backup"
+        RMDir /r "$StagingDir"
+        Goto rollbackRestoreState
+      rollbackNoBackup:
+        RMDir /r "$StagingDir"
+        Goto rollbackRestoreState
+      rollbackPreserveBackup:
+        ; A rename could not be verified: delete NEITHER tree.
+        ; The previous install stays preserved in $BackupDir
+        ; (sentinel-verified) for the next installer run or
+        ; manual recovery, and the new tree stays in staging
+        ; or $INSTDIR, instead of the rollback destroying the
+        ; only copy it was meant to restore.
+        DetailPrint "Rollback could not complete; previous installation preserved at $BackupDir"
+    rollbackRestoreState:
+      ; Hot update, registry, version marker and shortcuts go
+      ; back exactly as snapshotted, for whichever of them
+      ; this install had already touched.
+      StrCmp $HotupdateAside "1" 0 rollbackHotupdateDone
+        !insertmacro HotupdateRestoreDir current
+        !insertmacro HotupdateRestoreDir previous
+        !insertmacro HotupdateRestoreDir staging
+        !insertmacro HotupdateRestoreDir trash
+        IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback" 0 rollbackHotupdateDone
+          Delete "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json"
+          ClearErrors
+          Rename "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback" "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json"
+          IfErrors 0 rollbackHotupdateDone
+            DetailPrint "Hot update state preserved at $LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback (could not be restored)"
+      rollbackHotupdateDone:
+      StrCmp $RegistryTouched "1" 0 rollbackRegistryDone
+        StrCmp $OldRegExists "1" rollbackRegistryValues
+          DeleteRegKey HKCU "${UNINSTKEY}"
+          Goto rollbackRegistryDone
+        rollbackRegistryValues:
+          WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "$OldDisplayName"
+          WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "$OldDisplayVersion"
+          WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "$OldPublisher"
+          WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$OldInstallLocation"
+          WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$OldDisplayIcon"
+          WriteRegStr HKCU "${UNINSTKEY}" "UninstallString" "$OldUninstallString"
+          WriteRegStr HKCU "${UNINSTKEY}" "Installer Language" "$OldInstallerLanguage"
+          WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" $OldNoModify
+          WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" $OldNoRepair
+          WriteRegDWORD HKCU "${UNINSTKEY}" "EstimatedSize" $OldEstimatedSize
+      rollbackRegistryDone:
+      StrCmp $VersionMarkerTouched "1" 0 rollbackMarkerDone
+        StrCmp $OldVersionMarkerExists "1" rollbackMarkerValue
+          Delete "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt"
+          Goto rollbackMarkerDone
+        rollbackMarkerValue:
+          CreateDirectory "$LOCALAPPDATA\${DATADIRNAME}"
+          ClearErrors
+          FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" w
+          IfErrors rollbackMarkerDone
+          FileWrite $0 "$OldVersionMarker"
+          FileClose $0
+      rollbackMarkerDone:
+      StrCmp $ShortcutsTouched "1" 0 rollbackShortcutsDone
+        StrCmp $StartMenuShortcutExisted "1" 0 rollbackStartMenuDelete
+          CreateDirectory "$SMPROGRAMS"
+          CreateShortCut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"
+          Goto rollbackDesktopShortcut
+        rollbackStartMenuDelete:
+          Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+        rollbackDesktopShortcut:
+        StrCmp $DesktopShortcutExisted "1" 0 rollbackDesktopDelete
+          Call CreateDesktopShortcut
+          Goto rollbackShortcutsDone
+        rollbackDesktopDelete:
+          Delete "$DESKTOP\${PRODUCTNAME}.lnk"
+      rollbackShortcutsDone:
+      ClearErrors
+    rollbackDone:
+    RMDir /r "$HelperDir"
+    Abort "$FailText"
+  installDone:
 SectionEnd
 
 Function un.onInit
   !insertmacro MUI_UNGETLANGUAGE
+  Call CheckInstallDirSafe
+  ${If} $R7 != 1
+    Abort "$(uninstallFailed)"
+  ${EndIf}
 FunctionEnd
 
 Section "Uninstall"
@@ -635,10 +1405,36 @@ Section "Uninstall"
   Call un.KillOrphanFFmpeg
   Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
   Delete "$DESKTOP\${PRODUCTNAME}.lnk"
-  RMDir /r "$INSTDIR"
-  ; Verify before unregistering: a partial uninstall must not
-  ; be reported as success with files left behind.
-  IfFileExists "$INSTDIR\*.*" 0 +2
+  ; Delete only the app's own files (distribution manifest +
+  ; app-owned trees/bookkeeping), never the whole chosen
+  ; folder recursively: files the user placed in the install
+  ; folder stay. The helper is extracted to temp because the
+  ; install folder is what is being cleaned.
+  StrCpy $HelperDir ""
+  System::Call 'kernel32::GetTempFileName(t "$TEMP", t "ltu", i 0, t .R6) i .R7'
+  StrCmp $R7 "0" unHelperFailed
+  Delete "$R6"
+  StrCpy $HelperDir $R6
+  SetOutPath "$HelperDir"
+  File "distribution-files.ps1"
+  IfErrors unHelperFailed
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Uninstall -Root "$INSTDIR"'
+  Pop $0
+  Pop $2
+  DetailPrint "$2"
+  RMDir /r "$HelperDir"
+  ${If} $0 != 0
+    Abort "$(uninstallFailed)"
+  ${EndIf}
+  Goto unHelperOk
+  unHelperFailed:
+    Abort "$(uninstallFailed)"
+  unHelperOk:
+  ; The uninstaller itself, then the folder only if now empty
+  ; (RMDir without /r refuses a folder holding user files).
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  IfFileExists "$INSTDIR\${EXENAME}" 0 +2
     Abort "$(uninstallFailed)"
   DeleteRegKey HKCU "${UNINSTKEY}"
   ; User data kept by default; ask only when interactive.

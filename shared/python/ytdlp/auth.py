@@ -745,8 +745,12 @@ def auth_headers_with_proof(origin, client_name=None, purpose="oauth"):
 # app polls for tokens. No cookie copying, no password in the app.
 # Needs an OAuth client of type "TVs and Limited Input devices" created by
 # the project owner in Google Cloud; credentials come from the build
-# (oauth-client.json beside this package, generated from CI secrets, never
-# committed) or LOMATUNES_GOOGLE_CLIENT_ID/SECRET environment variables.
+# (oauth-client.json in the installed python-app/ytdlp, generated from CI
+# secrets, never committed and never published in a hot-update payload --
+# that payload carries only .py) or LOMATUNES_GOOGLE_CLIENT_ID/SECRET
+# environment variables. The lookup below also finds the installed copy
+# when this module itself was loaded from the hot-update override tree,
+# which deliberately does not contain the credential.
 import json as _json
 import urllib.error as _urlerr
 import urllib.parse as _urlparse
@@ -755,15 +759,95 @@ import urllib.request as _urlreq
 _SCOPE = "https://www.googleapis.com/auth/youtube"
 
 
+def _oauth_client_candidates():
+    """oauth-client.json locations, most explicit first.
+
+    The installed layout is <exe dir>/python-app/ytdlp/, but a
+    hot update loads this module from
+    <data>/hotupdate/current/python-app/ytdlp/ -- a tree that
+    must never carry the credential (the payload is public).
+    Beside-this-package alone therefore lost Google login after
+    every hot update.
+
+    Safe paths only: explicit env override, env exe/install dir,
+    the executable's own folder (embedded CPython reports the
+    host exe), sys.path entries INSIDE that exe folder (the
+    native loader puts the installed python-app there, behind
+    the hot override), and beside this package (installed/APK
+    layout). Never the working directory, arbitrary sys.path
+    entries, ancestors of this file, or the per-user data
+    folder: a planted oauth-client.json in any of those would
+    silently redirect the device flow to someone else's OAuth
+    client. Reading only: the credential is never copied.
+    """
+    candidates = []
+    seen = set()
+
+    def add(path):
+        if not path:
+            return
+        try:
+            normalized = os.path.normpath(os.path.abspath(path))
+        except Exception:
+            return
+        key = os.path.normcase(normalized)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(normalized)
+
+    def add_install_root(root):
+        if not root:
+            return
+        add(os.path.join(root, "python-app", "ytdlp",
+                         "oauth-client.json"))
+        add(os.path.join(root, "ytdlp", "oauth-client.json"))
+
+    exe_dir = ""
+    for raw in (getattr(sys, "executable", ""),
+                sys.argv[0] if getattr(sys, "argv", None) else ""):
+        raw = str(raw or "").strip()
+        if raw and os.path.dirname(raw):
+            exe_dir = os.path.dirname(os.path.abspath(raw))
+            break
+    override = os.environ.get(
+        "LOMATUNES_OAUTH_CLIENT_JSON", "").strip()
+    if override:
+        if os.path.isdir(override):
+            add(os.path.join(override, "oauth-client.json"))
+        elif os.path.isabs(override):
+            add(override)
+        elif exe_dir:
+            # Relative override resolves against the exe folder
+            # only, never the (arbitrary) working directory.
+            add(os.path.join(exe_dir, override))
+    for name in ("LOMATUNES_EXE_DIR", "LOMATUNES_INSTALL_DIR",
+                 "LOMATUNES_INSTDIR", "LOMATUNES_APP_DIR"):
+        add_install_root(os.environ.get(name, "").strip())
+    add_install_root(exe_dir)
+    if exe_dir:
+        exe_root = os.path.normcase(os.path.abspath(exe_dir))
+        for entry in list(getattr(sys, "path", []) or []):
+            entry = str(entry or "").strip()
+            if not entry or not os.path.isabs(entry):
+                continue
+            normalized = os.path.normcase(os.path.abspath(entry))
+            if normalized == exe_root or normalized.startswith(
+                    exe_root + os.sep):
+                add(os.path.join(entry, "ytdlp", "oauth-client.json"))
+                add(os.path.join(entry, "oauth-client.json"))
+    here = os.path.dirname(os.path.abspath(__file__))
+    add(os.path.join(here, "oauth-client.json"))
+    return candidates
+
+
 def _client_credentials():
     cid = os.environ.get("LOMATUNES_GOOGLE_CLIENT_ID", "").strip()
     secret = os.environ.get("LOMATUNES_GOOGLE_CLIENT_SECRET", "").strip()
     if cid and secret:
         return cid, secret
-    for folder in (os.path.dirname(os.path.abspath(__file__)),
-                   os.path.dirname(_path())):
+    for candidate in _oauth_client_candidates():
         try:
-            with open(os.path.join(folder, "oauth-client.json")) as fh:
+            with open(candidate) as fh:
                 data = _json.load(fh)
             cid = str(data.get("client_id", "")).strip()
             secret = str(data.get("client_secret", "")).strip()

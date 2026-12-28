@@ -15,8 +15,30 @@ on:
       - 'LomaTunes-app-for-Windows/src/**'
       - 'LomaTunes-app-for-Windows/index.js'
       - 'LomaTunes-app-for-Windows/hotupdate.json'
+      # Everything that shapes the bundle or the fingerprint
+      # must republish: a metro/babel/package/patches change
+      # that never triggered left the app reporting "updated"
+      # over a bundle built with the old configuration, and a
+      # native/spec change must publish a manifest whose
+      # fingerprint mismatch honestly says "needs a new build".
+      - 'LomaTunes-app-for-Windows/metro.config.js'
+      - 'LomaTunes-app-for-Windows/metro-resolver.cjs'
+      - 'LomaTunes-app-for-Windows/babel.config.js'
+      - 'LomaTunes-app-for-Windows/package.json'
+      - 'LomaTunes-app-for-Windows/package-lock.json'
+      - 'LomaTunes-app-for-Windows/patches/**'
+      - 'LomaTunes-app-for-Windows/app.json'
+      - 'LomaTunes-app-for-Windows/react-native.config.js'
+      - 'LomaTunes-app-for-Windows/NuGet.config'
+      - 'LomaTunes-app-for-Windows/native/**'
+      - 'LomaTunes-app-for-Windows/windows/**'
+      - 'LomaTunes-app-for-Windows/installer/**'
+      - 'LomaTunes-app-for-Windows/scripts/**'
+      - 'LomaTunes-app-for-Windows/tools/**'
       - 'shared/python/**'
+      - 'shared/native/**'
       - '.github/workflows/lomatunes-testing-hotupdate.yml'
+      - '.github/workflows/lomatunes-windows.yml'
   workflow_dispatch:
 
 permissions:
@@ -75,6 +97,25 @@ jobs:
       - name: Install JS dependencies
         run: npm ci --ignore-scripts
 
+      # postinstall is patch-package, and --ignore-scripts skips
+      # it: the hot bundle was built from an unpatched tree while
+      # the installer bundle (plain npm ci) was patched, so two
+      # bundles "from the same commit" differed. Apply the
+      # patches explicitly and verify one landed; never run
+      # arbitrary dependency install scripts to get there.
+      - name: Apply patches (postinstall equivalent)
+        run: |
+          $patchBin = 'node_modules\.bin\patch-package.cmd'
+          if (-not (Test-Path $patchBin)) { throw 'patch-package missing after npm ci' }
+          & $patchBin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $patched = 'node_modules\@react-native-async-storage\async-storage\windows\ReactNativeAsyncStorage\ReactNativeAsyncStorage.vcxproj'
+          if ((Test-Path 'patches\@react-native-async-storage+async-storage+3.1.1.patch') -and
+              -not (Select-String -LiteralPath $patched -Pattern 'WindowsAppSDKVerifyTransitiveDependencies' -Quiet)) {
+            throw 'async-storage patch did not apply'
+          }
+          Write-Host 'Patches applied and verified'
+
       - name: Tests
         run: npm test
 
@@ -94,6 +135,18 @@ jobs:
           $dist = Join-Path $env:RUNNER_TEMP 'hotupdate-dist'
           if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
           node scripts/hotupdate-manifest.mjs build $dist $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The builder already self-validates against the app's
+          # limits/allowlist; prove every manifest file is in the
+          # payload folder with the recorded hash before pushing.
+          $manifest = Get-Content (Join-Path $dist 'manifest.json') -Raw | ConvertFrom-Json
+          foreach ($file in $manifest.files) {
+            $full = Join-Path $dist ($file.path -replace '/', '\')
+            if (-not (Test-Path $full)) { throw "Payload missing $($file.path)" }
+            $hash = (Get-FileHash $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $file.sha256) { throw "Payload hash mismatch: $($file.path)" }
+          }
+          Write-Host "Payload verified: $($manifest.files.Count) files, $($manifest.totalBytes) bytes, version $($manifest.versionDisplay)"
           Get-Content (Join-Path $dist 'manifest.json')
 
       - name: Publish payload branch (single commit, force)

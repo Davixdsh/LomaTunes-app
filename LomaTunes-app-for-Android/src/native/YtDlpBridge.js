@@ -193,8 +193,38 @@ export async function getVideoFormats(url) {
   return result.success ? result : { ...result, formats: [] };
 }
 
-export async function getStreamUrl(url, formatId = '', type = 'audio') {
-  return call('getStreamUrl', url, formatId, type);
+// Stream identity: a successful extraction must prove it is
+// the requested video. The expected id is never stamped onto
+// an unproven result -- missing identity is a refusal the
+// recovery ladder can act on, not fabricated proof.
+export function expectedVideoIdFrom(url, options) {
+  const fromOptions = String(options?.expectedVideoId
+    || options?.videoId || '');
+  if (/^[A-Za-z0-9_-]{11}$/.test(fromOptions)) return fromOptions;
+  const text = String(url || '');
+  if (/^[A-Za-z0-9_-]{11}$/.test(text)) return text;
+  const match = text.match(/[?&]v=([A-Za-z0-9_-]{11})/)
+    || text.match(/youtu\.be\/([A-Za-z0-9_-]{11})/)
+    || text.match(/\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/);
+  return match ? match[1] : '';
+}
+
+export function verifyStreamIdentity(result, expectedVideoId) {
+  if (!result?.success || !expectedVideoId) return result;
+  const got = String(result.video_id || result.videoId || '');
+  if (got === expectedVideoId) return result;
+  return { success: false, code: 'IDENTITY_MISMATCH',
+    category: 'identity', stage: 'PYTHON', source: 'PYTHON',
+    extraction_attempts: result.extraction_attempts || [],
+    error: got ? 'Stream de outro vídeo recusado.'
+      : 'Stream sem identidade comprovada recusado.',
+    message: got ? 'Stream de outro vídeo recusado.'
+      : 'Stream sem identidade comprovada recusado.' };
+}
+
+export async function getStreamUrl(url, formatId = '', type = 'audio', options = {}) {
+  const result = await call('getStreamUrl', url, formatId, type);
+  return verifyStreamIdentity(result, expectedVideoIdFrom(url, options));
 }
 
 export async function getAudioStream(url, quality = 'high', options = {}) {
@@ -204,15 +234,19 @@ export async function getAudioStream(url, quality = 'high', options = {}) {
   // older ones fall back (purpose then only takes effect after
   // the next APK Davi builds).
   const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  const expectedVideoId = expectedVideoIdFrom(url, options);
   if (typeof YtDlpModule?.getAudioStreamWithPurpose === 'function') {
-    return call('getAudioStreamWithPurpose', url, quality,
-      options?.alternateClient === true, purpose);
+    return verifyStreamIdentity(await call(
+      'getAudioStreamWithPurpose', url, quality,
+      options?.alternateClient === true, purpose), expectedVideoId);
   }
   if (options?.alternateClient === true
       && typeof YtDlpModule?.getAudioStreamWithOptions === 'function') {
-    return call('getAudioStreamWithOptions', url, quality, true);
+    return verifyStreamIdentity(await call(
+      'getAudioStreamWithOptions', url, quality, true), expectedVideoId);
   }
-  return call('getAudioStream', url, quality);
+  return verifyStreamIdentity(
+    await call('getAudioStream', url, quality), expectedVideoId);
 }
 
 export async function getVideoStream(url, quality = '1080p', options = {}) {
@@ -221,15 +255,19 @@ export async function getVideoStream(url, quality = '1080p', options = {}) {
   // extraction anonymous-only; native builds without the method
   // fall back to a fresh normal extraction.
   const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  const expectedVideoId = expectedVideoIdFrom(url, options);
   if (typeof YtDlpModule?.getVideoStreamWithPurpose === 'function') {
-    return call('getVideoStreamWithPurpose', url, quality,
-      options?.alternateClient === true, purpose);
+    return verifyStreamIdentity(await call(
+      'getVideoStreamWithPurpose', url, quality,
+      options?.alternateClient === true, purpose), expectedVideoId);
   }
   if (options?.alternateClient === true
       && typeof YtDlpModule?.getVideoStreamWithOptions === 'function') {
-    return call('getVideoStreamWithOptions', url, quality, true);
+    return verifyStreamIdentity(await call(
+      'getVideoStreamWithOptions', url, quality, true), expectedVideoId);
   }
-  return call('getVideoStream', url, quality);
+  return verifyStreamIdentity(
+    await call('getVideoStream', url, quality), expectedVideoId);
 }
 
 export async function romanizeLyrics(lines, language = 'auto') {

@@ -192,6 +192,7 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
     // video-only/non-AVC stream look like unknown metadata.
     vcodec: codecOf(stream, format, 'vcodec'),
     acodec: codecOf(stream, format, 'acodec'),
+    codecs: String(stream.codecs || format.codecs || ''),
     width: Math.max(0, Number(stream.width || format.width) || 0),
     height: Math.max(0, Number(stream.height || format.height) || 0),
     fps: Math.max(0, Number(stream.fps || format.fps) || 0),
@@ -214,9 +215,20 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   if (artwork) source.artworkUrl = String(artwork);
   // Metadata duration for players that cannot probe it themselves
   // (LomaAudioEngine status); expo-av/MediaPlayer ignore it.
-  const durationMs = parseDurationMs(stream) || parseDurationMs(meta);
+  // The clip's duration is its own (audit item 85): never the
+  // audio version's, which clamped aligned flips. An explicit
+  // clip durationMs on the meta is the counterpart's.
+  const explicitMetaMs = Number(meta?.durationMs ?? meta?.durationMillis);
+  const durationMs = parseDurationMs(stream)
+    || (Number.isFinite(explicitMetaMs) && explicitMetaMs > 0
+      ? Math.round(explicitMetaMs) : 0)
+    || (mediaType === 'video' ? 0 : parseDurationMs(meta));
   if (durationMs > 0) source.durationMillis = durationMs;
-  const trackId = meta?.videoId || meta?.id;
+  // Identity of the version actually loaded (audit item 84):
+  // the clip id for video, never the audio slot id.
+  const trackId = mediaType === 'video'
+    ? (stream.videoId || meta?.clipVideoId || meta?.videoId || meta?.id)
+    : (meta?.videoId || meta?.id || stream.videoId);
   if (trackId) source.trackId = String(trackId);
   return source;
 }

@@ -71,7 +71,27 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   const extension = /m3u8|mpegurl|\/manifest\/hls/i.test(`${protocol} ${mime} ${path}`)
     ? 'm3u8' : /dash\+xml|\.mpd$/i.test(`${mime} ${path}`) ? 'mpd'
       : stream.playback_ext || format.playback_ext || stream.ext || format.ext || (mediaType === 'video' ? 'mp4' : 'm4a');
-  const source = { uri, overrideFileExtensionAndroid: extension };
+  const source = {
+    uri,
+    overrideFileExtensionAndroid: extension,
+    ext: extension,
+    mimeType: mime || '',
+    protocol: protocol || '',
+    mediaType,
+    // Preserve codec/dimension metadata (audit item 83): the
+    // downstream guard and the native surface key on these, and
+    // dropping them made a known video-only/non-AVC stream look
+    // like unknown metadata.
+    vcodec: String(format.vcodec || stream.vcodec || '').toLowerCase(),
+    acodec: String(format.acodec || stream.acodec || '').toLowerCase(),
+    codecs: String(stream.codecs || format.codecs || ''),
+    width: Math.max(0, Number(stream.width || format.width) || 0),
+    height: Math.max(0, Number(stream.height || format.height) || 0),
+    fps: Math.max(0, Number(stream.fps || format.fps) || 0),
+    quality: String(stream.quality || format.quality || ''),
+    formatId: String(stream.formatId || stream.format_id
+      || format.formatId || format.format_id || ''),
+  };
   const headers = normalizePlayerHeaders(stream.headers || stream.http_headers);
   if (headers) source.headers = headers;
   // Track identity rides along for the Windows SMTC flyout (volume menu):
@@ -88,9 +108,22 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   if (artwork) source.artworkUrl = String(artwork);
   // Metadata duration for players that cannot probe it themselves
   // (LomaAudioEngine status); expo-av/MediaPlayer ignore it.
-  const durationMs = parseDurationMs(stream) || parseDurationMs(meta);
+  // The clip's duration is its own (audit item 85): a video
+  // source never inherits the audio version's duration, which
+  // clamped aligned flips and misreported the timeline. An
+  // explicit clip durationMs on the meta is the counterpart's.
+  const explicitMetaMs = Number(meta?.durationMs ?? meta?.durationMillis);
+  const durationMs = parseDurationMs(stream)
+    || (Number.isFinite(explicitMetaMs) && explicitMetaMs > 0
+      ? Math.round(explicitMetaMs) : 0)
+    || (mediaType === 'video' ? 0 : parseDurationMs(meta));
   if (durationMs > 0) source.durationMillis = durationMs;
-  const trackId = meta?.videoId || meta?.id;
+  // Identity of the version actually loaded (audit item 84):
+  // the clip id for video, never the audio slot id, so native
+  // dedupe cannot see audio and clip as the same track.
+  const trackId = mediaType === 'video'
+    ? (stream.videoId || meta?.clipVideoId || meta?.videoId || meta?.id)
+    : (meta?.videoId || meta?.id || stream.videoId);
   if (trackId) source.trackId = String(trackId);
   return source;
 }

@@ -58,6 +58,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Testing needs history to prove versionBaseCommit is
+          # an ancestor of this build (hot version counting);
+          # main builds stay shallow.
+          fetch-depth: ${{ inputs.app_variant == 'testing' && 0 || 1 }}
 
       # Pin npm's cache to a known runner path (runner context is not
       # available in job env). The default Windows profile path did not
@@ -202,10 +206,34 @@ jobs:
           npx react-native autolink-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Show generated diffs (autolink/codegen)
+      # Codegen/autolink sync gate: committed generated headers
+      # must match the specs they were generated from. A spec
+      # edited without regenerating (or headers edited by hand)
+      # shifts event indices between JS and native; the build
+      # must fail here, not on Davi's PC. Line-ending-only
+      # differences are not drift.
+      - name: Codegen/autolink sync gate
         shell: pwsh
         working-directory: .
-        run: git diff --stat -- LomaTunes-app-for-Windows/windows
+        run: |
+          $paths = @(
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/codegen',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.cpp',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.h',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.props',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.targets')
+          git diff --stat --ignore-cr-at-eol -- @paths
+          git diff --exit-code --ignore-cr-at-eol -- @paths
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Codegen/autolink output is out of sync with the committed specs. Run npx react-native codegen-windows and npx react-native autolink-windows, then commit the generated files.'
+          }
+          $untracked = git status --porcelain -- @paths |
+            Where-Object { $_ -match '^\?\?' }
+          if ($untracked) {
+            $untracked | ForEach-Object { Write-Host $_ }
+            throw 'Codegen/autolink produced uncommitted generated files. Commit them with the spec change.'
+          }
+          Write-Host 'Codegen/autolink output in sync with committed specs'
 
       - name: Tests
         shell: pwsh
@@ -221,6 +249,11 @@ jobs:
             # not the main package.json version. Testing versions
             # ALWAYS end in "Testing" (permanent rule).
             $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
+            # Hot versions count commits since versionBaseCommit;
+            # a base that is not an ancestor of this build would
+            # miscount and could collide with a published number.
+            git -C .. merge-base --is-ancestor $hotConfig.versionBaseCommit HEAD
+            if ($LASTEXITCODE -ne 0) { throw "hotupdate.json versionBaseCommit $($hotConfig.versionBaseCommit) is not an ancestor of this build" }
             $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
             $identity = @{ testing = $true; versionDisplay = $hotConfig.versionDisplay; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
             Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
@@ -458,6 +491,30 @@ jobs:
             Write-Host "Installed native fingerprint file: $($fingerprint.Substring(0,12))"
             $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$versionDisplay",'/DTESTING=1')
           }
+          # Final distribution manifest over the exact tree being
+          # packaged (FFmpeg staged, Testing renamed, fingerprint
+          # written), verified before makensis: the installer
+          # stages, hash-verifies and reconciles against it, and
+          # the uninstaller deletes only what it lists.
+          node scripts/distribution-manifest.mjs write dist/LomaTunes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $verifyArgs = @('scripts/distribution-manifest.mjs', 'verify', 'dist/LomaTunes',
+            '--exe', $(if ($testing) { 'LomaTunesTesting.exe' } else { 'LomaTunes.exe' }),
+            '--require', 'Bundle/index.windows.bundle',
+            '--require', 'ffmpeg/ffmpeg.exe',
+            '--require', 'ffmpeg/LICENSE.txt',
+            '--require', 'ffmpeg/FFMPEG-NOTICE.txt',
+            '--require', 'python-app/ytdlp/main.py',
+            '--require', 'python-app/ytdlp/windows_video.py',
+            '--require', 'THIRD-PARTY-NOTICES.txt')
+          if ($testing) { $verifyArgs += @('--require', 'native-fingerprint.json') }
+          if ('${{ inputs.installer_variant }}' -eq 'online') {
+            $verifyArgs += @('--forbid', 'python')
+          } else {
+            $verifyArgs += @('--require', 'python/python312.dll')
+          }
+          node @verifyArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Final distribution verification failed' }
           # The installer verifies the carried FFmpeg payload
           # (hash/version/notice) before overwriting; it needs the
           # pinned version from ffmpeg-payload.json, never a copy.
@@ -501,6 +558,16 @@ jobs:
             Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
           }
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
+          # Seed a previous install: an obsolete app file listed
+          # in its manifest (must be reconciled away) and a user
+          # file not listed anywhere (must survive install and
+          # uninstall). The staged swap + Preserve logic decides.
+          $appDirSeed = "$env:LOCALAPPDATA\Programs\$appName"
+          New-Item -ItemType Directory -Force $appDirSeed | Out-Null
+          Set-Content (Join-Path $appDirSeed 'obsolete-app-file.dll') 'old'
+          Set-Content (Join-Path $appDirSeed 'user-keep.txt') 'mine'
+          $seedManifest = @{ format = 1; files = @(@{ path = 'obsolete-app-file.dll'; size = 3; sha256 = ('0' * 64) }) } | ConvertTo-Json -Depth 4
+          Set-Content (Join-Path $appDirSeed 'distribution-manifest.json') $seedManifest -Encoding utf8
           $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
           if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; $dlog = Join-Path $env:TEMP 'lomatunes-installer-diag.log'; if (Test-Path $dlog) { Get-Content $dlog }; throw "Setup failed: $($proc.ExitCode)" }
           $appDir = "$env:LOCALAPPDATA\Programs\$appName"
@@ -546,6 +613,9 @@ jobs:
           $installedVersion = Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw
           $packageVersion = $version
           if ($installedVersion.Trim() -ne $packageVersion) { throw "Installed version marker mismatch: $installedVersion vs $packageVersion" }
+          if (Test-Path (Join-Path $appDir 'obsolete-app-file.dll')) { throw 'Obsolete app file survived the staged install (reconciliation failed)' }
+          if (-not (Test-Path (Join-Path $appDir 'user-keep.txt'))) { throw 'User file in install folder was removed by the installer' }
+          if (-not (Test-Path (Join-Path $appDir 'distribution-manifest.json'))) { throw 'Installed app missing distribution-manifest.json' }
           Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
           .\scripts\workflow-timing.ps1 mark install_end
           if ($testing) {
@@ -561,6 +631,11 @@ jobs:
             New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
             Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
             Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
+            # Real hot payloads carry only .py (oauth-client.json is a
+            # credential and never rides the public payload); seed the
+            # same shape so CI cannot mask the installed-python-app
+            # credential lookup the hot copy depends on.
+            Remove-Item (Join-Path $hotCurrent 'python-app\ytdlp\oauth-client.json') -Force -ErrorAction SilentlyContinue
             $staleManifest = @{ format = 1; versionDisplay = $version; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = ('0' * 64); files = @() } | ConvertTo-Json -Compress
             Set-Content (Join-Path $hotCurrent 'manifest.json') $staleManifest -Encoding utf8
             Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":false,"attempts":0}' -Encoding utf8
@@ -591,6 +666,11 @@ jobs:
             New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
             Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
             Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
+            # Real hot payloads carry only .py (oauth-client.json is a
+            # credential and never rides the public payload); seed the
+            # same shape so CI cannot mask the installed-python-app
+            # credential lookup the hot copy depends on.
+            Remove-Item (Join-Path $hotCurrent 'python-app\ytdlp\oauth-client.json') -Force -ErrorAction SilentlyContinue
             $seedParts = $version -replace 'Testing$','' -split '\.'
             $seedVersion = "$($seedParts[0]).$($seedParts[1]).$([int]$seedParts[2] + 1)Testing"
             $seedManifest = @{ format = 1; versionDisplay = $seedVersion; baseVersionDisplay = $installedIdentity.baseVersionDisplay; baseCommit = $installedIdentity.baseCommit; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
@@ -656,6 +736,15 @@ jobs:
             if ($logText -notmatch 'Update cache clear: version=.*cleared=true') {
               throw 'First launch did not clear AsyncStorage cache for installed version'
             }
+            # Honesty: F11 is hard-gated in check-ui.ps1 via the
+            # presenter log lines; videoclip first-frame is NOT
+            # evidenced in CI (needs a logged-in counterpart and
+            # non-antibot extraction) and remains a manual test.
+            if ($logText -match 'fullscreen presenterAfter=fullscreen') {
+              Write-Host 'F11 fullscreen evidenced in startup.log (check-ui gate)'
+            }
+            Write-Host 'Videoclip diagnostic: NOT evidenced in CI - first frame needs a logged-in counterpart and non-antibot extraction on the runner; manual videoclip test required'
+            "Videoclip first-frame: NOT evidenced in CI (manual test required); F11: gated via check-ui presenter log" >> $env:GITHUB_STEP_SUMMARY
             Write-Host 'Embedded Python and search evidenced in startup.log'
           }
           Write-Host "Interface mounted: '$expected' found via UI Automation"
@@ -671,6 +760,9 @@ jobs:
           if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
           if (Test-Path (Join-Path $appDir $exeName)) { throw 'App executable remains after uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
+          if (-not (Test-Path (Join-Path $appDir 'user-keep.txt'))) { throw 'Uninstaller deleted a user file from the install folder' }
+          if (Test-Path (Join-Path $appDir 'Bundle\index.windows.bundle')) { throw 'Uninstaller left the app bundle behind' }
+          Write-Host 'Uninstaller removed only app files; user file in install folder preserved'
           .\scripts\workflow-timing.ps1 mark uninstall_end
           # Reinstall (update path) opting out of the desktop shortcut:
           # data must still be there, and
@@ -797,6 +889,7 @@ jobs:
           name: lomatunes-startup-log-${{ github.sha }}
           path: |
             ~\AppData\Local\LomaTunes\logs\startup.log
+            ~\AppData\Local\LomaTunes Testing\logs\startup.log
             LomaTunes-app-for-Windows/ui-screenshot*.png
           if-no-files-found: ignore
           retention-days: 14

@@ -11,14 +11,22 @@
  *
  *   node scripts/hotupdate-manifest.mjs build <distDir> <sourceCommit>
  *     Assemble the payload in <distDir>: Bundle/index.windows.bundle
- *     (from build/), python-app/ytdlp/*.py (from ../shared/python)
- *     and manifest.json with per-file SHA-256.
+ *     and Bundle/assets/** (from build/), python-app/ytdlp/**.py
+ *     (from ../shared/python) and manifest.json with per-file
+ *     SHA-256. The payload is validated against the exact limits
+ *     and allowlist the app enforces (hotUpdateCore.cjs) before
+ *     anything is published: a payload the app would reject fails
+ *     the publish instead of reaching Davi's PC.
  */
 import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
+import {createRequire} from 'node:module';
+
+const require = createRequire(import.meta.url);
+const hotUpdateCore = require('../src/services/hotUpdateCore.cjs');
 
 const windowsRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(windowsRoot, '..');
@@ -88,10 +96,10 @@ export function normalizeFingerprintBytes(data, relPath) {
 // file did not, and the native gate discarded the real hot
 // update as stale. Falls back to a directory walk outside a git
 // checkout.
-function trackedFiles(relDir) {
+function trackedFiles(relDir, root = repoRoot) {
   try {
     const out = execFileSync(
-      'git', ['-C', repoRoot, 'ls-files', '--', relDir],
+      'git', ['-C', root, 'ls-files', '--', relDir],
       {encoding: 'utf8'});
     const files = out.split('\n').map(s => s.trim()).filter(Boolean);
     return files.length ? files : null;
@@ -122,17 +130,17 @@ export function lockfileFingerprintBytes(data) {
   }
 }
 
-export function nativeFingerprint() {
+export function nativeFingerprint(root = repoRoot) {
   const hash = createHash('sha256');
   const add = (label, data) => { hash.update(label); hash.update('\0'); hash.update(data); hash.update('\0'); };
   const addTree = (relDir, filter = () => true) => {
-    const tracked = trackedFiles(relDir);
-    const rels = tracked ?? walk(path.join(repoRoot, relDir)).map(
-      file => path.relative(repoRoot, file).replace(/\\/g, '/'));
+    const tracked = trackedFiles(relDir, root);
+    const rels = tracked ?? walk(path.join(root, relDir)).map(
+      file => path.relative(root, file).replace(/\\/g, '/'));
     for (const rel of rels.sort()) {
       if (rel.split('/').some(part => OUTPUT_DIRS.has(part))) continue;
       if (!filter(rel)) continue;
-      const file = path.join(repoRoot, rel);
+      const file = path.join(root, rel);
       if (!fs.existsSync(file)) continue;
       add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));
     }
@@ -143,10 +151,17 @@ export function nativeFingerprint() {
   // hot bundle would pass the gate over a new binary.
   addTree('shared/native/loma-audio-engine',
     (rel) => !rel.includes('/tests/'));
+  // Committed codegen output is a native input: a spec change
+  // whose regenerated headers were not committed (or vice versa)
+  // must change the fingerprint, or a hot bundle built against
+  // the new spec would pass over a binary compiled with the old
+  // headers (event indices shift). Autolink .g.* files outside
+  // codegen/ are regenerated from the lockfile at build time and
+  // stay excluded; the CI codegen-sync gate proves they match.
   addTree('LomaTunes-app-for-Windows/windows/LomaTunesWindows',
-    (rel) => !rel.includes('/codegen/') && !rel.endsWith('.g.cpp') &&
-             !rel.endsWith('.g.h') && !rel.endsWith('.g.props') &&
-             !rel.endsWith('.g.targets'));
+    (rel) => rel.includes('/codegen/') ||
+             (!rel.endsWith('.g.cpp') && !rel.endsWith('.g.h') &&
+              !rel.endsWith('.g.props') && !rel.endsWith('.g.targets')));
   addTree('LomaTunes-app-for-Windows/installer',
     (rel) => !rel.includes('/Output/') && !rel.includes('/prereqs/'));
   // Only the Windows workflow decides how the native
@@ -162,11 +177,12 @@ export function nativeFingerprint() {
   addTree('LomaTunes-app-for-Windows/patches');
   // Bundled binary assets cannot hot-update either.
   addTree('LomaTunes-app-for-Android/src',
-    (rel) => /\.(png|jpe?g|gif|webp|ttf|otf|mp3|wav)$/i.test(rel));
+    (rel) => /\.(png|jpe?g|gif|webp|ttf|otf|mp3|wav|svg|ico)$/i.test(rel));
   addTree('LomaTunes-app-for-Windows/src',
-    (rel) => /\.(png|jpe?g|gif|webp|ttf|otf|mp3|wav)$/i.test(rel));
+    (rel) => /\.(png|jpe?g|gif|webp|ttf|otf|mp3|wav|svg|ico)$/i.test(rel));
   for (const rel of [
     'LomaTunes-app-for-Windows/metro.config.js',
+    'LomaTunes-app-for-Windows/metro-resolver.cjs',
     'LomaTunes-app-for-Windows/babel.config.js',
     'LomaTunes-app-for-Windows/react-native.config.js',
     'LomaTunes-app-for-Windows/NuGet.config',
@@ -185,6 +201,11 @@ export function nativeFingerprint() {
     // offline setup embeds) are native payload too.
     'LomaTunes-app-for-Windows/scripts/download-prereqs.ps1',
     'LomaTunes-app-for-Windows/scripts/hotupdate-manifest.mjs',
+    // Distribution assembly/verification decides what the
+    // installer carries and deletes; a hot update cannot
+    // replace any of it.
+    'LomaTunes-app-for-Windows/scripts/distribution-manifest.mjs',
+    'LomaTunes-app-for-Windows/tools/delta-update.cjs',
     // App identity config: app.json carries identity a hot
     // bundle cannot replace.
     'LomaTunes-app-for-Windows/app.json',
@@ -192,7 +213,7 @@ export function nativeFingerprint() {
     // the scoping note above).
     '.github/workflows/lomatunes-windows.yml',
   ]) {
-    const file = path.join(repoRoot, rel);
+    const file = path.join(root, rel);
     if (fs.existsSync(file)) add(rel, normalizeFingerprintBytes(fs.readFileSync(file), rel));
   }
   // Resolved dependency tree: package.json deps alone missed a
@@ -200,16 +221,39 @@ export function nativeFingerprint() {
   // bytes), but the lockfile root name/version are the app's
   // own identity and are stripped before hashing.
   const lockRel = 'LomaTunes-app-for-Windows/package-lock.json';
-  const lockFile = path.join(repoRoot, lockRel);
+  const lockFile = path.join(root, lockRel);
   if (fs.existsSync(lockFile)) {
     add(lockRel, lockfileFingerprintBytes(fs.readFileSync(lockFile)));
   }
   // Dependencies only (version bumps of the app itself are not native).
   const pkg = JSON.parse(fs.readFileSync(
-    path.join(windowsRoot, 'package.json'), 'utf8'));
-  add('package.json:deps', JSON.stringify({
-    dependencies: pkg.dependencies, devDependencies: pkg.devDependencies,
+    path.join(root, 'LomaTunes-app-for-Windows', 'package.json'), 'utf8'));
+  // Dependencies, codegen config (spec dir, generators, output),
+  // the RNW init identity and the bundle/patch scripts: all of
+  // them shape the native binary or the shipped bundle layout.
+  // The app version itself is deliberately excluded (see the
+  // lockfile note): a version-only bump must not invalidate a
+  // hot bundle over an identical native tree.
+  add('package.json:native-inputs', JSON.stringify({
+    dependencies: pkg.dependencies,
+    devDependencies: pkg.devDependencies,
+    codegenConfig: pkg.codegenConfig,
+    reactNativeWindows: pkg['react-native-windows'],
+    bundleScript: pkg.scripts && pkg.scripts['bundle:windows'],
+    postinstall: pkg.scripts && pkg.scripts.postinstall,
   }));
+  // Hot-update identity without version churn: which branch
+  // publishes and which branch carries the payload. The version
+  // fields change on every installer bump and are excluded for
+  // the same reason as the lockfile root version.
+  const hotConfigFile = path.join(
+    root, 'LomaTunes-app-for-Windows', 'hotupdate.json');
+  if (fs.existsSync(hotConfigFile)) {
+    const hotConfig = JSON.parse(fs.readFileSync(hotConfigFile, 'utf8'));
+    add('hotupdate.json:identity', JSON.stringify({
+      branch: hotConfig.branch, payloadBranch: hotConfig.payloadBranch,
+    }));
+  }
   return hash.digest('hex');
 }
 
@@ -217,8 +261,13 @@ export function nativeFingerprint() {
 // update publish (Davi 2026-12-24: the number must change to prove
 // the files changed, even without a build). Deterministic: base
 // version from hotupdate.json (the installer version) plus the
-// number of commits since versionBaseCommit. Rollback naturally
-// shows the previous manifest's number again.
+// number of commits since versionBaseCommit -- at HEAD 5338e6f
+// that is 0.4.30 + 10 = 0.4.40Testing. Rollback naturally shows
+// the previous manifest's number again (the previous/ copy), and
+// decideUpdate never downgrades: a republished older payload is
+// "not-newer", and an equal-numbered payload from a different
+// commit (force-push/rebase reusing a count) still applies when
+// its files differ, because the diff is by hash, not by number.
 export function computeHotVersion(config, commitCount) {
   const match = /^(\d+)\.(\d+)\.(\d+)Testing$/.exec(config.versionDisplay);
   if (!match || !Number.isInteger(commitCount) || commitCount < 0) {
@@ -227,40 +276,143 @@ export function computeHotVersion(config, commitCount) {
   return `${match[1]}.${match[2]}.${Number(match[3]) + commitCount}Testing`;
 }
 
-export function hotVersion() {
-  const config = JSON.parse(fs.readFileSync(
-    path.join(windowsRoot, 'hotupdate.json'), 'utf8'));
-  let count = 0;
+export function validateHotConfig(config) {
+  const match = /^(\d+\.\d+\.\d+)Testing$/.exec(
+    String(config && config.versionDisplay || ''));
+  if (!match) throw new Error('hotupdate.json: bad versionDisplay');
+  if (config.versionNumeric !== match[1]) {
+    throw new Error(
+      `hotupdate.json: versionNumeric ${config.versionNumeric} does not ` +
+      `match versionDisplay ${config.versionDisplay}`);
+  }
+  if (!/^[0-9a-f]{40}$/.test(String(config.versionBaseCommit || ''))) {
+    throw new Error('hotupdate.json: versionBaseCommit must be a full SHA');
+  }
+  return config;
+}
+
+export function hotVersion(root = repoRoot) {
+  const config = validateHotConfig(JSON.parse(fs.readFileSync(
+    path.join(root, 'LomaTunes-app-for-Windows', 'hotupdate.json'), 'utf8')));
+  // Fail closed: a base commit that is not an ancestor of HEAD
+  // (rewritten history, wrong branch) would miscount and could
+  // collide with a version already published for different code.
+  // The old silent count=0 published the installer number itself.
   try {
-    count = Number(execFileSync('git',
-      ['rev-list', '--count', `${config.versionBaseCommit}..HEAD`],
-      {cwd: repoRoot, encoding: 'utf8'}).trim()) || 0;
-  } catch (e) { count = 0; }
+    execFileSync('git',
+      ['merge-base', '--is-ancestor', config.versionBaseCommit, 'HEAD'],
+      {cwd: root, encoding: 'utf8'});
+  } catch (_) {
+    throw new Error(
+      `hotupdate.json: versionBaseCommit ${config.versionBaseCommit} ` +
+      'is not an ancestor of HEAD; refusing to compute a hot version');
+  }
+  const count = Number(execFileSync('git',
+    ['rev-list', '--count', `${config.versionBaseCommit}..HEAD`],
+    {cwd: root, encoding: 'utf8'}).trim());
+  if (!Number.isInteger(count) || count < 0) {
+    throw new Error('hotupdate: could not count commits since base');
+  }
   return computeHotVersion(config, count);
 }
 
-export function buildPayload(distDir, sourceCommit) {
-  const config = JSON.parse(fs.readFileSync(
-    path.join(windowsRoot, 'hotupdate.json'), 'utf8'));
+function walkFiles(dir, base = dir, out = []) {
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, {withFileTypes: true}).sort(
+    (a, b) => a.name.localeCompare(b.name))) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === '__pycache__') continue;
+      walkFiles(full, base, out);
+    } else if (entry.isFile()) {
+      out.push(path.relative(base, full).replace(/\\/g, '/'));
+    }
+  }
+  return out;
+}
+
+export function buildPayload(distDir, sourceCommit, options = {}) {
+  const root = options.root ?? repoRoot;
+  const winRoot = path.join(root, 'LomaTunes-app-for-Windows');
+  const config = validateHotConfig(JSON.parse(fs.readFileSync(
+    path.join(winRoot, 'hotupdate.json'), 'utf8')));
+  const bundleFile = options.bundleFile ??
+    path.join(winRoot, 'build', 'index.windows.bundle');
+  const assetsDir = options.assetsDir ?? path.join(winRoot, 'build', 'assets');
+  const pythonDir = options.pythonDir ??
+    path.join(root, 'shared', 'python', 'ytdlp');
+  if (!fs.existsSync(bundleFile)) {
+    throw new Error(`hotupdate payload: bundle missing: ${bundleFile}`);
+  }
+  const sources = [{source: bundleFile, relPath: 'Bundle/index.windows.bundle'}];
+  // Metro assets (--assets-dest build/assets): shipped in the
+  // installer as Bundle/assets and hot-updated the same way, or
+  // a bundle referencing a new asset would load over the old
+  // installer's asset tree.
+  for (const rel of walkFiles(assetsDir)) {
+    sources.push({
+      source: path.join(assetsDir, rel),
+      relPath: `Bundle/assets/${rel}`,
+    });
+  }
+  // Shared Python, including subpackages. Only .py: the
+  // oauth-client.json that may sit in the tree is a credential
+  // and must never ride the public payload branch.
+  for (const rel of walkFiles(pythonDir)) {
+    if (!rel.endsWith('.py')) continue;
+    sources.push({
+      source: path.join(pythonDir, rel),
+      relPath: `python-app/ytdlp/${rel}`,
+    });
+  }
+  const {HOTUPDATE_LIMITS, isAllowedHotUpdatePath, validateManifest} =
+    hotUpdateCore;
   const files = [];
-  const addFile = (source, relPath) => {
+  const seen = new Set();
+  let totalBytes = 0;
+  for (const {source, relPath} of sources) {
+    // Hard credential guard, independent of the .py filter
+    // above: the installed oauth-client.json is found by the
+    // app in the installed python-app, never published here.
+    if (path.basename(relPath).toLowerCase() === 'oauth-client.json'
+        || path.basename(source).toLowerCase() === 'oauth-client.json') {
+      throw new Error(
+        `hotupdate payload: credential must never be published: ${relPath}`);
+    }
+    if (!isAllowedHotUpdatePath(relPath)) {
+      throw new Error(
+        `hotupdate payload: path the app would reject: ${relPath}`);
+    }
+    if (seen.has(relPath)) {
+      throw new Error(`hotupdate payload: duplicate path: ${relPath}`);
+    }
+    seen.add(relPath);
     const data = normalizePayloadBytes(fs.readFileSync(source), relPath);
+    if (data.length === 0 || data.length > HOTUPDATE_LIMITS.maxFileBytes) {
+      throw new Error(
+        `hotupdate payload: ${relPath} is ${data.length} bytes, outside ` +
+        `the app limit (1..${HOTUPDATE_LIMITS.maxFileBytes})`);
+    }
+    totalBytes += data.length;
     const target = path.join(distDir, relPath);
     fs.mkdirSync(path.dirname(target), {recursive: true});
     fs.writeFileSync(target, data);
     files.push({path: relPath, sha256: sha256(data), size: data.length});
-  };
-  addFile(path.join(windowsRoot, 'build', 'index.windows.bundle'),
-          'Bundle/index.windows.bundle');
-  const pythonDir = path.join(repoRoot, 'shared', 'python', 'ytdlp');
-  for (const name of fs.readdirSync(pythonDir).sort()) {
-    if (name.endsWith('.py')) {
-      addFile(path.join(pythonDir, name), `python-app/ytdlp/${name}`);
-    }
   }
+  if (files.length > HOTUPDATE_LIMITS.maxFiles) {
+    throw new Error(
+      `hotupdate payload: ${files.length} files exceeds the app limit ` +
+      `of ${HOTUPDATE_LIMITS.maxFiles}; the app would reject this payload`);
+  }
+  if (totalBytes > HOTUPDATE_LIMITS.maxTotalBytes) {
+    throw new Error(
+      `hotupdate payload: ${totalBytes} bytes exceeds the app limit ` +
+      `of ${HOTUPDATE_LIMITS.maxTotalBytes}`);
+  }
+  files.sort((a, b) => a.path.localeCompare(b.path));
   const manifest = {
     format: 1,
-    versionDisplay: hotVersion(),
+    versionDisplay: options.versionDisplay ?? hotVersion(root),
     // Ancestry/base gate: this payload belongs to exactly this
     // installer base. An installer with a different base must
     // refuse it even when versionDisplay is higher (old-base JS
@@ -269,9 +421,16 @@ export function buildPayload(distDir, sourceCommit) {
     baseCommit: config.versionBaseCommit,
     sourceCommit,
     publishedAt: new Date().toISOString(),
-    nativeFingerprint: nativeFingerprint(),
+    nativeFingerprint: options.nativeFingerprint ?? nativeFingerprint(root),
+    totalBytes,
     files,
   };
+  // Self-validate with the app's own validator: publish must
+  // never produce a manifest decideUpdate would call invalid.
+  const valid = validateManifest(manifest);
+  if (!valid.ok) {
+    throw new Error(`hotupdate payload: manifest invalid: ${valid.error}`);
+  }
   fs.writeFileSync(path.join(distDir, '.gitattributes'), '* -text\n');
   fs.writeFileSync(path.join(distDir, 'manifest.json'),
                    JSON.stringify(manifest, null, 2) + '\n');

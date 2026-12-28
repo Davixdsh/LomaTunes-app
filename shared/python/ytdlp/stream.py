@@ -89,6 +89,45 @@ def _http_status_of(exception, message: str = "") -> int:
     return int(match.group(1)) if match else 0
 
 
+def _expected_id(url, expected_video_id=""):
+    return innertube._expected_video_id(url, expected_video_id or "")
+
+def _verify_identity(result, expected):
+    """A successful result for a different video is a failure,
+    never a playable stream (ATV/OMV identity included)."""
+    if not isinstance(result, dict) or not result.get("success"):
+        return result
+    got = str(result.get("video_id") or result.get("videoId") or "")
+    # expectedVideoId is part of the identity too: a cache-file
+    # result can carry it (from the plan that prepared the file)
+    # while video_id is absent or already overwritten, and a
+    # mismatch there means the file belongs to another video.
+    declared = str(result.get("expectedVideoId") or "")
+    if expected and ((got and got != expected)
+                     or (declared and declared != expected)):
+        return _error("Stream de outro vídeo recusado",
+                      innertube.InnerTubeError(
+                          "Stream de outro vídeo recusado",
+                          "IDENTITY_MISMATCH"))
+    if expected and not got:
+        result = dict(result)
+        result["video_id"] = expected
+        result["videoId"] = expected
+    if expected:
+        result = dict(result)
+        result.setdefault("expectedVideoId", expected)
+    return result
+
+def _quality_height(quality):
+    digits = "".join(ch for ch in str(quality or "") if ch.isdigit())
+    return int(digits) if digits else 1080
+
+def _is_disk_full(exc):
+    import errno as _errno
+    return (getattr(exc, "errno", None) == _errno.ENOSPC
+            or getattr(exc, "winerror", None) in (112, 39)
+            or getattr(exc, "code", "") == "DISK_FULL")
+
 def _detect_mime_type(ext: str, media_type: str) -> str:
     ext = (ext or "").lower().lstrip(".")
     if media_type == "audio":
@@ -102,21 +141,29 @@ def _acodec_for_ext(ext: str) -> str:
 
 def get_audio_stream_url(url: str, quality: str = "high", alternate_client: bool = False,
                          purpose: str = "playback", deadline=None,
-                         cancelled=None) -> Dict[str, Any]:
+                         cancelled=None, expected_video_id: str = "") -> Dict[str, Any]:
     try:
-        return innertube.get_stream(url, "audio", quality, alternate_first=alternate_client,
-                                    purpose=purpose, deadline=deadline,
-                                    cancelled=cancelled)
+        expected = _expected_id(url, expected_video_id)
+        return _verify_identity(innertube.get_stream(
+            url, "audio", quality, alternate_first=alternate_client,
+            purpose=purpose, deadline=deadline, cancelled=cancelled,
+            expected_video_id=expected), expected)
+    except KeyboardInterrupt:
+        return _error("Extração cancelada", innertube.InnerTubeError("Extração cancelada", "CANCELLED"))
     except Exception as exc:
         return _error(str(exc), exc)
 
 def get_video_stream_url(url: str, quality: str = "1080p", alternate_client: bool = False,
                          purpose: str = "playback", deadline=None,
-                         cancelled=None) -> Dict[str, Any]:
+                         cancelled=None, expected_video_id: str = "") -> Dict[str, Any]:
     try:
-        return innertube.get_stream(url, "video", quality, alternate_first=alternate_client,
-                                    purpose=purpose, deadline=deadline,
-                                    cancelled=cancelled)
+        expected = _expected_id(url, expected_video_id)
+        return _verify_identity(innertube.get_stream(
+            url, "video", quality, alternate_first=alternate_client,
+            purpose=purpose, deadline=deadline, cancelled=cancelled,
+            expected_video_id=expected), expected)
+    except KeyboardInterrupt:
+        return _error("Extração cancelada", innertube.InnerTubeError("Extração cancelada", "CANCELLED"))
     except Exception as exc:
         return _error(str(exc), exc)
 
@@ -127,39 +174,118 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
                                  progress=None, cancelled=None,
                                  cache_dir: Optional[str] = None,
                                  ffmpeg_path: Optional[str] = None,
-                                 deadline=None) -> Dict[str, Any]:
-    """Windows videoclip: progressive muxed MP4, or a locally
-    remuxed MP4 file. Never HLS/WebM/VP9/AV1; Android keeps
-    get_video_stream_url.
+                                 deadline=None,
+                                 expected_video_id: str = "") -> Dict[str, Any]:
+    """Windows videoclip: progressive muxed MP4, or locally remuxed MP4.
 
-    Recovery: a remux plan that cannot be prepared (ffmpeg
-    unavailable, a side refused mid-download, invalid output)
-    falls back to the plan's HEAD-validated muxed MP4 from the
-    same extraction, and failing that to one alternate extraction
-    (truly different candidate) whose progressive result -- or a
-    different remux plan -- is tried once. Cancellation never
-    recovers into more work, and the original error's code and
-    httpStatus survive when recovery also fails.
+    Recovery ladder (preserved and completed): validated fallback
+    muxed from the same extraction -> one alternate extraction at
+    the same quality (different source identity) -> one 720p
+    alternate extraction when the request was above 720p and the
+    failure is not cancellation/unavailable/identity/disk-full.
+    A remux with a validated fallback in hand gets a soft budget
+    (~60s) instead of the old 900s; without a fallback the hard
+    preparation budget is ~240s. Fallback URLs are revalidated
+    when expired/near expiry or after a long preparation.
+
+    Deadline coherence: the caller's deadline (JS sends 230 s
+    against its 240 s bridge timeout, the slack being return
+    time, not work time) bounds extraction + preparation +
+    fallback revalidation TOGETHER. Extraction is capped and
+    reserves preparation time, preparation reserves the
+    revalidation (or a slice for the alternate stage), and no
+    stage is granted a fresh 1 s once the deadline is spent --
+    the old per-stage max(1.0, remaining) plus a fixed 8 s
+    revalidation outside the deadline is how the ladder overran
+    both numbers.
     """
     started = time.monotonic()
-    deadline_at = (started + float(deadline)) if deadline else None
+    deadline_at = ((started + float(deadline))
+                   if deadline is not None else None)
+    try:
+        expected = _expected_id(url, expected_video_id)
+    except Exception as exc:
+        return _error(str(exc), exc)
+    requested_height = _quality_height(quality)
+    extraction_cap = 30.0 if purpose == "prefetch" else 75.0
+    revalidation_reserve = 8.0
+    preparation_reserve = 120.0 if allow_remux else 0.0
 
-    def _remaining_deadline():
+    def _remaining():
         if deadline_at is None:
             return None
-        return max(1.0, deadline_at - time.monotonic())
+        return deadline_at - time.monotonic()
 
-    def _extract(alternate):
-        return innertube.get_windows_video_stream(
-            url, quality, alternate_first=alternate, purpose=purpose,
-            deadline=_remaining_deadline(), cancelled=cancelled)
+    def _extract(alternate, extract_quality):
+        remaining = _remaining()
+        if remaining is None:
+            extract_deadline = None
+        elif remaining <= 0:
+            raise innertube.InnerTubeError(
+                "Extração excedeu o tempo limite", "INNERTUBE_TIMEOUT")
+        else:
+            # Reserve preparation + revalidation out of what
+            # remains; on a late stage where the reserve no
+            # longer fits, split what is left instead of letting
+            # extraction eat the whole remainder.
+            extract_deadline = min(
+                extraction_cap,
+                max(remaining * 0.4,
+                    remaining - preparation_reserve
+                    - revalidation_reserve))
+        plan = innertube.get_windows_video_stream(
+            url, extract_quality, alternate_first=alternate,
+            purpose=purpose, deadline=extract_deadline,
+            cancelled=cancelled, expected_video_id=expected)
+        checked = _verify_identity(plan, expected)
+        if isinstance(checked, dict) and not checked.get("success"):
+            raise innertube.InnerTubeError(
+                checked.get("error") or "Identidade divergente",
+                checked.get("code") or "IDENTITY_MISMATCH")
+        return plan
 
     def _progressive(plan):
-        # Defence in depth: the selection already rejects manifests.
         if plan.get("protocol") == "m3u8" or str(
                 plan.get("url", "")).split("?")[0].lower().endswith(".m3u8"):
             return None
-        return plan
+        if not innertube.is_googlevideo_url(str(plan.get("url") or "")):
+            return None
+        checked = _verify_identity(plan, expected)
+        return checked if checked.get("success") else None
+
+    def _fallback_usable(plan, prepared_for=0.0):
+        fallback = plan.get("fallback_muxed")
+        if not isinstance(fallback, dict):
+            return None
+        result = _progressive(fallback)
+        if result is None:
+            return None
+        expires = float(result.get("expiresAt") or 0)
+        now = time.time()
+        # Revalidate when expiry is near/past or preparation ran
+        # long enough that the probe proof is stale. The probe
+        # rides INSIDE the remaining deadline (preparation
+        # reserved it); with nothing left, a fallback whose
+        # expiry is still far is returned as-is rather than
+        # spending time the caller no longer has, and a
+        # near/past-expiry one is not handed out unproven.
+        if (expires and expires < now + 120) or prepared_for > 45:
+            remaining = _remaining()
+            if remaining is not None and remaining <= 0:
+                if expires and expires < now + 120:
+                    return None
+                return result
+            ua = str((result.get("http_headers") or {}).get("User-Agent") or "")
+            ok, _status = innertube._url_status(
+                result["url"], ua,
+                timeout=(8.0 if remaining is None
+                         else min(8.0, remaining)),
+                require_mp4=True)
+            if not ok:
+                return None
+            result = dict(result)
+            result["validated"] = True
+        return result
 
     def _no_mp4():
         return _error(
@@ -168,14 +294,55 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
                 "Nenhum MP4 compatível encontrado para o videoclipe",
                 "WINDOWS_MP4_NOT_FOUND"))
 
-    try:
-        plan = _extract(alternate_client)
-    except Exception as exc:
-        return _error(str(exc), exc)
-
     from . import windows_video
+    # Ladder stages: (alternate, quality). Prefetch never remuxes;
+    # a remux-only prefetch above 720p tries one 720p extraction
+    # for a progressive/fallback source instead of skipping cold.
+    stages = [(alternate_client, quality)]
+    if not alternate_client:
+        stages.append((True, quality))
+    if requested_height > 720:
+        stages.append((True, "720p"))
     recovery_error = None
-    for round_number in range(2):
+    seen_identities = set()
+    for stage_index, (alternate, stage_quality) in enumerate(stages):
+        if cancelled and cancelled():
+            return _error("Extração cancelada", innertube.InnerTubeError(
+                "Extração cancelada", "CANCELLED"))
+        remaining = _remaining()
+        if remaining is not None and remaining <= 0:
+            # Spent is spent: no fresh second for another stage.
+            if recovery_error is None:
+                recovery_error = _error(
+                    "Extração excedeu o tempo limite",
+                    innertube.InnerTubeError(
+                        "Extração excedeu o tempo limite",
+                        "INNERTUBE_TIMEOUT"))
+            break
+        try:
+            plan = _extract(alternate, stage_quality)
+        except KeyboardInterrupt:
+            return _error("Extração cancelada", innertube.InnerTubeError(
+                "Extração cancelada", "CANCELLED"))
+        except Exception as exc:
+            error = _error(str(exc), exc)
+            if recovery_error is not None and not error.get("httpStatus") \
+                    and recovery_error.get("httpStatus"):
+                error["httpStatus"] = recovery_error["httpStatus"]
+            if error.get("code") in ("CANCELLED", "IDENTITY_MISMATCH",
+                                     "INNERTUBE_VIDEO_UNAVAILABLE",
+                                     "DISK_FULL"):
+                return error
+            recovery_error = error
+            continue
+        identity = (str(plan.get("player_client") or ""),
+                    str(plan.get("format_id") or ""),
+                    str(plan.get("preparation") or ""))
+        if stage_index > 0 and identity in seen_identities:
+            # Same source again: not a recovery. Move to next stage
+            # (720p has a different format identity by construction).
+            continue
+        seen_identities.add(identity)
         if plan.get("preparation") == "progressive-mp4":
             result = _progressive(plan)
             if result is not None:
@@ -183,83 +350,84 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
                     result = dict(result)
                     result["recoveredFrom"] = recovery_error.get("code", "")
                     if recovery_error.get("httpStatus"):
-                        result["recoveryHttpStatus"] = \
-                            recovery_error["httpStatus"]
+                        result["recoveryHttpStatus"] = recovery_error["httpStatus"]
                 return result
-            return _no_mp4()
+            recovery_error = _no_mp4()
+            continue
         if plan.get("preparation") != "ffmpeg-remux":
-            return _no_mp4()
+            recovery_error = _no_mp4()
+            continue
         if not allow_remux:
-            # Prefetch: a separate-stream clip would need a whole
-            # download+remux during playback. Skip it; the flip
-            # itself extracts and remuxes on demand. The muxed
-            # fallback, when the plan carries one, is progressive
-            # and prefetch-safe, so it is used instead of skipping.
-            fallback = plan.get("fallback_muxed")
-            if isinstance(fallback, dict):
-                result = _progressive(fallback)
-                if result is not None:
-                    return result
+            result = _fallback_usable(plan)
+            if result is not None:
+                return result
+            if requested_height > 720 and stage_quality != "720p":
+                recovery_error = _error(
+                    "Videoclipe separado não é pré-carregado",
+                    innertube.InnerTubeError(
+                        "Videoclipe separado não é pré-carregado",
+                        "WINDOWS_MP4_PREFETCH_REMUX_SKIPPED"))
+                continue
             return _error(
                 "Videoclipe separado não é pré-carregado",
                 innertube.InnerTubeError(
                     "Videoclipe separado não é pré-carregado",
                     "WINDOWS_MP4_PREFETCH_REMUX_SKIPPED"))
+        fallback = plan.get("fallback_muxed") if isinstance(
+            plan.get("fallback_muxed"), dict) else None
+        prepare_started = time.monotonic()
+        # Soft budget with a validated fallback in hand; hard
+        # budget without. Inside the caller deadline, preparation
+        # also reserves what must run after it: the fallback
+        # revalidation probe, or a slice for the alternate
+        # extraction stage when there is no fallback to land on.
+        budget = 60.0 if fallback else 240.0
+        prepare_deadline = prepare_started + budget
+        if deadline_at is not None:
+            if fallback:
+                reserve_after = revalidation_reserve
+            elif stage_index + 1 < len(stages):
+                reserve_after = min(
+                    30.0, max(0.0, (deadline_at - prepare_started)
+                              * 0.2))
+            else:
+                reserve_after = 0.0
+            prepare_deadline = min(prepare_deadline,
+                                   deadline_at - reserve_after)
         try:
-            return windows_video.prepare_remux(
+            if prepare_deadline <= time.monotonic():
+                raise innertube.InnerTubeError(
+                    "Preparação do videoclipe excedeu o tempo limite",
+                    "INNERTUBE_TIMEOUT")
+            result = windows_video.prepare_remux(
                 plan, progress=progress, cancelled=cancelled,
                 cache_directory=cache_dir, ffmpeg_path=ffmpeg_path,
-                deadline=(deadline_at if deadline_at is not None
-                          else time.monotonic() + 900.0))
+                deadline=prepare_deadline)
+            return _verify_identity(result, expected)
+        except KeyboardInterrupt:
+            return _error("Preparação cancelada", innertube.InnerTubeError(
+                "Preparação cancelada", "CANCELLED"))
         except Exception as exc:
-            # Keep the per-client extraction diagnostics with the
-            # preparation failure; the plan's signed URLs never
-            # leave (fallback_muxed is a progressive result shape).
             if not getattr(exc, "attempts", None):
                 try:
-                    exc.attempts = list(
-                        plan.get("extraction_attempts") or [])
+                    exc.attempts = list(plan.get("extraction_attempts") or [])
                 except Exception:
                     pass
             error = _error(str(exc), exc)
-            if error.get("code") == "CANCELLED" or (
-                    cancelled and cancelled()):
+            if error.get("code") == "CANCELLED" or (cancelled and cancelled()):
                 return error
-            # Fallback muxed plan from the same extraction first:
-            # no new antibot surface, plays immediately.
-            fallback = plan.get("fallback_muxed")
-            if isinstance(fallback, dict):
-                result = _progressive(fallback)
-                if result is not None:
-                    result = dict(result)
-                    result["recoveredFrom"] = error.get("code", "")
-                    if error.get("httpStatus"):
-                        result["recoveryHttpStatus"] = error["httpStatus"]
-                    return result
-            if round_number == 1 or alternate_client \
-                    or purpose == "prefetch":
+            prepared_for = time.monotonic() - prepare_started
+            result = _fallback_usable(plan, prepared_for=prepared_for)
+            if result is not None:
+                result = dict(result)
+                result["recoveredFrom"] = error.get("code", "")
+                if error.get("httpStatus"):
+                    result["recoveryHttpStatus"] = error["httpStatus"]
+                return result
+            if error.get("code") in ("DISK_FULL", "IDENTITY_MISMATCH"):
                 return error
-            # One alternate extraction: a truly different candidate
-            # (innertube defers the exact failed identity). Its
-            # progressive result wins; a different remux plan is
-            # prepared in the next round; the same plan identity
-            # means recovery has nothing new to try.
             recovery_error = error
-            try:
-                alternate_plan = _extract(True)
-            except Exception as alt_exc:
-                alt_error = _error(str(alt_exc), alt_exc)
-                if not alt_error.get("httpStatus") and \
-                        error.get("httpStatus"):
-                    alt_error["httpStatus"] = error["httpStatus"]
-                return alt_error
-            if alternate_plan.get("preparation") == "ffmpeg-remux" \
-                    and alternate_plan.get("format_id") == \
-                    plan.get("format_id") \
-                    and alternate_plan.get("player_client") == \
-                    plan.get("player_client"):
-                return error
-            plan = alternate_plan
+            continue
     return recovery_error or _no_mp4()
 
 def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = "audio",
@@ -267,56 +435,62 @@ def get_stream_url(url: str, format_id: Optional[str] = None, media_type: str = 
                    quality: str = "1080p",
                    alternate_client: bool = False,
                    purpose: str = "playback", deadline=None,
-                   cancelled=None) -> Dict[str, Any]:
+                   cancelled=None, expected_video_id: str = "") -> Dict[str, Any]:
     try:
+        expected = _expected_id(url, expected_video_id)
         if platform == "windows" and media_type == "video":
             if not format_id:
                 return get_windows_video_stream_url(
                     url, quality, alternate_client=alternate_client,
                     purpose=purpose, deadline=deadline,
-                    cancelled=cancelled)
+                    cancelled=cancelled, expected_video_id=expected)
             # An exact-format request on Windows must still never
             # hand the Windows clip a manifest or an incompatible
             # codec/container: only a muxed AVC+AAC MP4 passes.
             result = innertube.get_stream_by_format(
                 url, format_id, media_type, purpose=purpose,
-                deadline=deadline, cancelled=cancelled)
+                deadline=deadline, cancelled=cancelled,
+                expected_video_id=expected)
+            codecs = str(result.get("codecs") or ",".join(
+                str(result.get(k) or "") for k in ("vcodec", "acodec")
+                if result.get(k)))
+            fake_fmt = {"mimeType": 'video/mp4; codecs="%s"' % codecs}
+            # Exact Windows format: same eligibility as selection.
+            # HE-AAC (aac_rank 1) is rejected here: an exact-format
+            # request must be the proven AVC + AAC-LC pair.
             if (result.get("protocol") == "m3u8"
                     or str(result.get("url", "")).split("?")[0]
                     .lower().endswith(".m3u8")
                     or result.get("ext") != "mp4"
-                    or not str(result.get("vcodec", "")).startswith(
-                        ("avc1", "avc3", "h264"))
-                    or not str(result.get("acodec", "")).startswith(
-                        ("aac", "mp4a"))
-                    # HE-AAC / High10 exact formats are not the
-                    # decodable AVC+AAC-LC pair Windows is promised.
-                    or str(result.get("acodec", "")) in (
-                        "mp4a.40.5", "mp4a.40.29")
-                    or any(codec in ("mp4a.40.5", "mp4a.40.29")
-                           for codec in str(
-                               result.get("codecs", "")).split(","))
-                    or str(result.get("vcodec", ""))[:7] in (
-                        "avc1.6e", "avc1.7a", "avc1.f4")):
+                    or not innertube.is_googlevideo_url(str(result.get("url") or ""))
+                    or innertube._avc_rank(fake_fmt) < 1
+                    or innertube._aac_rank(fake_fmt) < 4):
                 raise innertube.InnerTubeError(
                     "Formato incompatível com o videoclipe do Windows",
                     "WINDOWS_MP4_NOT_FOUND")
+            result = _verify_identity(result, expected)
+            if not result.get("success"):
+                return result
             result.update({"preparation": "progressive-mp4",
                            "protocol": "https", "playback_ext": "mp4",
                            "container": "mp4", "mime_type": "video/mp4"})
             return result
         if format_id:
-            return innertube.get_stream_by_format(
+            return _verify_identity(innertube.get_stream_by_format(
                 url, format_id, media_type, purpose=purpose,
-                deadline=deadline, cancelled=cancelled)
+                deadline=deadline, cancelled=cancelled,
+                expected_video_id=expected), expected)
         return (get_audio_stream_url(url, alternate_client=alternate_client,
                                      purpose=purpose, deadline=deadline,
-                                     cancelled=cancelled)
+                                     cancelled=cancelled,
+                                     expected_video_id=expected)
                 if media_type == "audio"
                 else get_video_stream_url(
                     url, quality, alternate_client=alternate_client,
                     purpose=purpose, deadline=deadline,
-                    cancelled=cancelled))
+                    cancelled=cancelled, expected_video_id=expected))
+    except KeyboardInterrupt:
+        return _error("Extração cancelada", innertube.InnerTubeError("Extração cancelada", "CANCELLED"))
     except Exception as exc:
         return _error(str(exc), exc)
 
@@ -483,6 +657,9 @@ def _download_direct(result: Dict[str, Any], path: str,
     if result.get("protocol") == "m3u8" or str(result.get("url", "")).split("?")[0].endswith(".m3u8"):
         raise innertube.InnerTubeError("Formato de stream não encontrado para download direto",
                                        "INNERTUBE_FORMAT_NOT_FOUND")
+    if not innertube.is_googlevideo_url(str(result.get("url") or "")):
+        raise innertube.InnerTubeError(
+            "Host de download recusado", "INNERTUBE_PROVIDER_BLOCKED")
     headers = {str(k): str(v) for k, v in (result.get("http_headers") or {}).items()}
     expected = 0
     for field in ("filesize", "fileSize", "contentLength"):
@@ -514,7 +691,10 @@ def _download_direct(result: Dict[str, Any], path: str,
     def _timeout():
         if deadline is None:
             return 20
-        return max(1.0, min(20.0, deadline - time.monotonic()))
+        # Exactly what remains; an expired deadline raises
+        # instead of granting each chunk a fresh second.
+        check_cancelled()
+        return min(20.0, deadline - time.monotonic())
 
     def _backoff(attempt, retry_after=None):
         delay = min(4.0, 0.4 * (2 ** attempt))
@@ -554,16 +734,23 @@ def _download_direct(result: Dict[str, Any], path: str,
                 request_headers["Range"] = f"bytes={start}-{end}"
                 request = urllib.request.Request(
                     result["url"], headers=request_headers)
-                with urllib.request.urlopen(request, timeout=_timeout()) as response:
+                with innertube.googlevideo_urlopen(request, timeout=_timeout()) as response:
                     status = int(getattr(response, "status", 200) or 200)
                     if status != 206:
                         raise innertube.InnerTubeError(
                             f"CDN recusou o download do áudio (HTTP {status})",
                             "NETWORK_ERROR", http_status=status)
+                    ctype = str(response.headers.get("Content-Type") or "").lower()
+                    # text/plain decided by the final container
+                    # signature check, not the header: a real MP4
+                    # body can arrive labelled text/plain.
+                    if ctype.startswith(("text/html", "application/json", "application/vnd.apple.mpegurl")):
+                        raise innertube.InnerTubeError(
+                            "CDN devolveu uma página de erro", "NETWORK_ERROR")
                     match = re.match(
                         r"bytes\s+(\d+)-(\d+)/(\d+|\*)",
                         str(response.headers.get("Content-Range") or ""))
-                    if not match or int(match.group(1)) != start:
+                    if not match or int(match.group(1)) != start or int(match.group(2)) > end:
                         raise innertube.InnerTubeError(
                             "CDN devolveu um trecho inválido do áudio",
                             "NETWORK_ERROR")
@@ -586,7 +773,10 @@ def _download_direct(result: Dict[str, Any], path: str,
                 last_error = innertube.InnerTubeError(
                     f"CDN recusou o download do áudio (HTTP {exc.code})",
                     code, http_status=int(exc.code or 0))
-                if exc.code in (400, 401, 403, 404, 410, 416):
+                if exc.code == 416:
+                    last_error.range_not_satisfiable = True
+                    raise last_error
+                if exc.code in (400, 401, 403, 404, 410):
                     raise last_error
                 if attempt < 2:
                     _backoff(attempt, _retry_after(exc))
@@ -608,6 +798,10 @@ def _download_direct(result: Dict[str, Any], path: str,
                 handle.seek(offset)
                 handle.write(data)
             except OSError as exc:
+                if _is_disk_full(exc):
+                    raise innertube.InnerTubeError(
+                        "Sem espaço em disco para o download",
+                        "DISK_FULL") from exc
                 raise innertube.InnerTubeError(
                     "Não foi possível gravar o áudio no disco",
                     "OFFLINE_WRITE_ERROR") from exc
@@ -628,7 +822,7 @@ def _download_direct(result: Dict[str, Any], path: str,
                 probe = urllib.request.Request(
                     result["url"], headers=probe_headers)
                 try:
-                    candidate = urllib.request.urlopen(
+                    candidate = innertube.googlevideo_urlopen(
                         probe, timeout=_timeout())
                 except urllib.error.HTTPError as exc:
                     code = ("INNERTUBE_PROVIDER_BLOCKED"
@@ -709,7 +903,6 @@ def _download_direct(result: Dict[str, Any], path: str,
                     report(len(data))
                     total = state["total"]
                     if total and len(data) < total:
-                        handle.truncate(total)
                         ranges = []
                         offset = len(data)
                         while offset < total:
@@ -747,8 +940,18 @@ def _download_direct(result: Dict[str, Any], path: str,
                                 raise innertube.InnerTubeError(
                                     "Download excede o tamanho máximo",
                                     "NETWORK_ERROR")
-                            data, _ = fetch_chunk(
-                                offset, offset + _RANGE_CHUNK - 1)
+                            try:
+                                data, _ = fetch_chunk(
+                                    offset, offset + _RANGE_CHUNK - 1)
+                            except innertube.InnerTubeError as exc:
+                                # Exact multiple of the chunk size
+                                # with unknown total: the next
+                                # range starts at EOF -> 416 is
+                                # completion, not failure.
+                                if getattr(exc, "range_not_satisfiable", False) and offset == state["downloaded"] and offset > 0:
+                                    data = b""
+                                    break
+                                raise
                             if offset + len(data) > max_bytes:
                                 raise innertube.InnerTubeError(
                                     "Download excede o tamanho máximo",
@@ -773,7 +976,30 @@ def _download_direct(result: Dict[str, Any], path: str,
             raise innertube.InnerTubeError(
                 "Download do áudio veio com tamanho diferente do esperado",
                 "NETWORK_ERROR")
-        os.replace(part, path)
+        # Body proof by extension: an HTML error page served with
+        # 200 must not be renamed into a downloaded track.
+        ext = os.path.splitext(path)[1].lower()
+        with open(part, "rb") as _handle:
+            head = _handle.read(16)
+        signature_ok = True
+        if ext in (".mp4", ".m4a", ".aac"):
+            signature_ok = head[4:8] == b"ftyp" or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xF6) == 0xF0)
+        elif ext in (".webm", ".opus"):
+            signature_ok = head[:4] in (b"\x1a\x45\xdf\xa3", b"OggS")
+        elif ext == ".mp3":
+            signature_ok = head[:3] == b"ID3" or (len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0)
+        if not signature_ok:
+            raise innertube.InnerTubeError(
+                "Download veio com conteúdo inválido", "NETWORK_ERROR")
+        try:
+            os.replace(part, path)
+        except OSError as exc:
+            if _is_disk_full(exc):
+                raise innertube.InnerTubeError(
+                    "Sem espaço em disco para o download", "DISK_FULL") from exc
+            raise innertube.InnerTubeError(
+                "Arquivo de destino em uso ou sem permissão",
+                "OFFLINE_WRITE_ERROR") from exc
         return path
     except (InterruptedError, innertube.InnerTubeError):
         try:
@@ -786,6 +1012,9 @@ def _download_direct(result: Dict[str, Any], path: str,
             os.remove(part)
         except OSError:
             pass
+        if _is_disk_full(exc):
+            raise innertube.InnerTubeError(
+                "Sem espaço em disco para o download", "DISK_FULL") from exc
         raise innertube.InnerTubeError(
             "Não foi possível gravar o áudio no disco",
             "OFFLINE_WRITE_ERROR") from exc
@@ -815,7 +1044,7 @@ def _file_result(path: str, media_type: str, from_cache: bool = False,
         "mime_type": _detect_mime_type(ext, media_type),
     }
     if stream:
-        for key in ("acodec", "vcodec", "abr", "height", "width", "fps", "format_id", "title", "duration"):
+        for key in ("acodec", "vcodec", "abr", "height", "width", "fps", "format_id", "title", "duration", "video_id", "videoId", "expectedVideoId", "codecs", "preparation", "player_client", "expiresAt", "validated", "bitrate", "audioIsDefault", "requestedHeight", "approxDurationMs", "extraction_attempts"):
             if key in stream:
                 result[key] = stream[key]
     if media_type == "audio":
@@ -824,9 +1053,28 @@ def _file_result(path: str, media_type: str, from_cache: bool = False,
 
 _AUDIO_EXTS = (".m4a", ".mp4", ".webm", ".opus", ".aac")
 
+def _cache_identity(url, expected_video_id=""):
+    """(expected_id, cache_base_id) for a cache-file lookup.
+
+    The expected identity is validated against the URL BEFORE
+    any cache file is served: a cached file named for the URL's
+    video must never satisfy a request expecting a different
+    video (ATV/OMV), and the result carries the identity so the
+    caller's expectedVideoId check has something to verify.
+    Raises InnerTubeError on a mismatch/invalid id.
+    """
+    expected = _expected_id(url, expected_video_id)
+    return expected, (expected or _video_id(url))
+
+def _identity_fields(expected):
+    if not expected:
+        return {}
+    return {"video_id": expected, "videoId": expected,
+            "expectedVideoId": expected}
+
 def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] = None,
                    cleanup: bool = True, progress=None, cancelled=None,
-                   deadline=None) -> Dict[str, Any]:
+                   deadline=None, expected_video_id: str = "") -> Dict[str, Any]:
     if not url.startswith(("https://", "http://")):
         return _error("Unsupported URL")
     download_dir = download_dir or os.path.expanduser("~")
@@ -841,12 +1089,18 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
         result["stage"] = "OFFLINE_DOWNLOAD"
         result["exceptionClass"] = type(exc).__name__
         return result
-    base = os.path.join(download_dir, _video_id(url))
+    try:
+        expected, base_id = _cache_identity(url, expected_video_id)
+    except Exception as exc:
+        return _error(str(exc), exc)
+    base = os.path.join(download_dir, base_id)
     for ext in _AUDIO_EXTS:
         cached = base + ext
         if os.path.isfile(cached):
             if valid_audio_file(cached):
-                result = _file_result(cached, "audio", from_cache=True)
+                result = _file_result(
+                    cached, "audio", from_cache=True,
+                    stream=_identity_fields(expected))
                 duration = mp4_duration(cached)
                 if duration:
                     result["duration"] = int(round(duration))
@@ -869,7 +1123,8 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
     # client can serve the same studio audio. Permanent refusals
     # (private/unavailable) and disk-write failures do not retry.
     last_result = None
-    deadline_at = (time.monotonic() + float(deadline)) if deadline else None
+    deadline_at = ((time.monotonic() + float(deadline))
+                   if deadline is not None else None)
     for attempt, alternate in enumerate((False, True)):
         if cancelled and cancelled():
             return {"success": False, "code": "CANCELLED", "cancelled": True,
@@ -883,7 +1138,10 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
         extract_started = time.monotonic()
         stream = get_audio_stream_url(
             url, quality, alternate_client=alternate,
-            deadline=(max(1.0, deadline_at - time.monotonic())
+            expected_video_id=expected_video_id,
+            # Exactly what remains of the shared deadline; a
+            # spent budget is not renewed per attempt.
+            deadline=((deadline_at - time.monotonic())
                       if deadline_at is not None else None),
             cancelled=cancelled)
         extraction_ms = int((time.monotonic() - extract_started) * 1000)
@@ -915,7 +1173,8 @@ def get_audio_file(url: str, quality: str = "high", download_dir: Optional[str] 
             last_result = error
             last_result["stage"] = "OFFLINE_DOWNLOAD"
             if last_result.get("code") in (
-                    "OFFLINE_WRITE_ERROR", "CANCELLED"):
+                    "OFFLINE_WRITE_ERROR", "CANCELLED", "DISK_FULL",
+                    "IDENTITY_MISMATCH"):
                 break
             continue
         # Duration identity: a complete-looking file of the wrong
@@ -971,7 +1230,8 @@ def _mp4_looks_complete(path: str, min_bytes: int = 256 * 1024,
 def get_video_file(url: str, quality: str = "720p",
                    download_dir: Optional[str] = None,
                    platform: Optional[str] = None,
-                   cancelled=None, deadline=None) -> Dict[str, Any]:
+                   cancelled=None, deadline=None,
+                   expected_video_id: str = "") -> Dict[str, Any]:
     # Android: muxed InnerTube source, no merge. Windows: the same
     # MP4-only selection as playback (progressive muxed download or
     # local AVC+AAC remux), never HLS/WebM.
@@ -982,18 +1242,27 @@ def get_video_file(url: str, quality: str = "720p",
     # code handed extraction the full duration and then started
     # a second full duration for the download, doubling the
     # bound the caller asked for.
-    deadline_at = (time.monotonic() + float(deadline)) if deadline else None
+    deadline_at = ((time.monotonic() + float(deadline))
+                   if deadline is not None else None)
 
     def _remaining():
         if deadline_at is None:
             return None
-        return max(1.0, deadline_at - time.monotonic())
+        # Exactly what remains; no fresh second per stage.
+        return deadline_at - time.monotonic()
 
+    # Expected identity validated before any cache file (or
+    # extraction) is served for this request.
+    try:
+        expected, base_id = _cache_identity(url, expected_video_id)
+    except Exception as exc:
+        return _error(str(exc), exc)
     if platform == "windows":
         if not url.startswith(("https://", "http://")):
             return _error("Unsupported URL")
         stream = get_windows_video_stream_url(
-            url, quality, cancelled=cancelled, deadline=_remaining())
+            url, quality, cancelled=cancelled, deadline=_remaining(),
+            expected_video_id=expected_video_id)
         if not stream.get("success"):
             return stream
         if stream.get("preparation") == "ffmpeg-remux":
@@ -1005,11 +1274,18 @@ def get_video_file(url: str, quality: str = "720p",
         # download, and _cache_matches proves duration/dimensions.
         from . import windows_video
         identity = dict(stream)
-        identity.setdefault("video_id", _video_id(url))
+        # The cache key is built from the expected identity, and
+        # a stream declaring a different one is refused by
+        # _verify_identity inside the extraction above.
+        for key, value in _identity_fields(expected).items():
+            identity.setdefault(key, value)
+        identity.setdefault("video_id", base_id)
+        identity.setdefault("requestedHeight", _quality_height(quality))
         path = os.path.join(
             download_dir, windows_video.cache_key(identity) + ".mp4")
         if os.path.isfile(path) and windows_video._cache_matches(
-                identity, path):
+                identity, path, require_faststart=False):
+            windows_video.mark_cache_in_use(path)
             return _file_result(path, "video", from_cache=True, stream=stream)
         try:
             _download_direct(
@@ -1019,7 +1295,7 @@ def get_video_file(url: str, quality: str = "720p",
                     "cancelled": True, "error": "Download cancelado."}
         except Exception as exc:
             return _error(str(exc), exc)
-        if not windows_video._cache_matches(identity, path):
+        if not windows_video._cache_matches(identity, path, require_faststart=False):
             try:
                 os.remove(path)
             except OSError:
@@ -1034,11 +1310,15 @@ def get_video_file(url: str, quality: str = "720p",
         return _error("Unsupported URL")
     download_dir = download_dir or os.path.expanduser("~")
     os.makedirs(download_dir, exist_ok=True)
-    base = os.path.join(download_dir, _video_id(url))
+    # Quality in the cache identity: a lower-quality prefetch
+    # file must not satisfy a higher-quality request.
+    base = os.path.join(download_dir, "%s-%dp" % (base_id, _quality_height(quality)))
     for ext in (".mp4", ".webm"):
         cached = base + ext
         if os.path.isfile(cached) and os.path.getsize(cached) > 0 and (ext != ".mp4" or _mp4_looks_complete(cached)):
-            return _file_result(cached, "video", from_cache=True)
+            return _file_result(
+                cached, "video", from_cache=True,
+                stream=_identity_fields(expected))
         if os.path.isfile(cached):
             try:
                 os.remove(cached)
@@ -1046,7 +1326,8 @@ def get_video_file(url: str, quality: str = "720p",
                 pass
     _cleanup_old(download_dir, base, (".mp4", ".webm"))
     stream = get_video_stream_url(url, quality, cancelled=cancelled,
-                                  deadline=_remaining())
+                                  deadline=_remaining(),
+                                  expected_video_id=expected_video_id)
     if not stream.get("success"):
         return stream
     path = base + "." + (stream.get("ext") or "mp4")
@@ -1072,11 +1353,12 @@ def get_video_file(url: str, quality: str = "720p",
                 "LOCAL_MP4_INVALID"))
     return _file_result(path, "video", stream=stream)
 
-def get_stream_info(url: str) -> Dict[str, Any]:
+def get_stream_info(url: str, expected_video_id: str = "") -> Dict[str, Any]:
     try:
-        info = innertube.extract_info(url)
+        expected = _expected_id(url, expected_video_id)
+        info = innertube.extract_info(url, expected_video_id=expected)
         audio_formats, video_formats = [], []
-        for fmt in innertube.list_formats(url):
+        for fmt in innertube.list_formats(url, expected_video_id=expected):
             mime = str(fmt.get("mimeType") or "")
             audio = mime.startswith("audio/")
             ext = innertube._ext_for(mime, "audio" if audio else "video")
@@ -1089,10 +1371,16 @@ def get_stream_info(url: str) -> Dict[str, Any]:
                 "height": int(fmt.get("height") or 0), "width": int(fmt.get("width") or 0),
                 "fps": int(fmt.get("fps") or 0),
                 "mime_type": mime.split(";")[0] or _detect_mime_type(ext, "audio" if audio else "video"),
+                "codecs": ",".join(innertube._codec_list(mime)),
+                "approxDurationMs": int(fmt.get("approxDurationMs") or 0),
+                "audioIsDefault": (fmt["audioTrack"].get("audioIsDefault") if isinstance(fmt.get("audioTrack"), dict) and "audioIsDefault" in fmt["audioTrack"] else None),
+                "bitrate": int(fmt.get("bitrate") or 0),
             }
             (audio_formats if audio else video_formats).append(item)
         return {
             "success": True, "title": info.get("title", ""), "duration": info.get("duration", 0),
+            "video_id": info.get("videoId") or expected, "videoId": info.get("videoId") or expected,
+            "expectedVideoId": expected,
             "thumbnail": info.get("thumbnail", ""), "audio_formats": audio_formats,
             "video_formats": video_formats, "audio_count": len(audio_formats),
             "video_count": len(video_formats),

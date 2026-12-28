@@ -411,6 +411,7 @@ function scheduleBreakerRetry(payload) {
 // every extraction, Davi 0.1.7Testing) but no longer start in
 // parallel with the extraction.
 function taskPriority(task) {
+  if (Number.isFinite(task.priority)) return task.priority;
   if (task.mediaType === 'video') return PRIORITY.LOW + 6 + task.offset;
   return PRIORITY.HIGH + (task.offset - 1) * 10;
 }
@@ -419,19 +420,47 @@ function lyricsPriority(offset) {
   return PRIORITY.HIGH + 5 + (offset - 1) * 10;
 }
 
+// Next lyrics are not extraction: the circuit breaker (a
+// provider-blocked InnerTube answer) must not starve them,
+// and a track whose audio is already ready still needs its
+// lyrics. Schedule them for the whole ahead window, breaker
+// or not; the scheduler dedupes repeats.
+function scheduleWindowLyrics(ahead, isStale) {
+  (ahead || []).forEach((track, index) => {
+    if (!track) return;
+    const offset = index + 1;
+    scheduleBackgroundWork({
+      label: `next-lyrics-${offset}`,
+      priority: lyricsPriority(offset),
+      key: `next-lyrics:${taskKey(track, 'audio')}`,
+      dedupe: true,
+      isStale,
+      run: () => prefetchLyricsForTrack(track),
+    }).catch(() => {});
+  });
+}
+
 async function runWindow(session, tasks, payload) {
   if (!tasks.length || !enabled) return;
   const windowStale = () => session !== activeSession || !enabled || Boolean(pendingWindow);
-  for (const task of tasks) {
-    if (task.mediaType !== 'audio') continue;
-    scheduleBackgroundWork({
-      label: `next-lyrics-${task.offset}`,
-      priority: lyricsPriority(task.offset),
-      key: `next-lyrics:${taskKey(task.track, 'audio')}`,
-      dedupe: true,
-      isStale: windowStale,
-      run: () => prefetchLyricsForTrack(task.track),
-    }).catch(() => {});
+  scheduleWindowLyrics(
+    (payload?.queue || []).slice(
+      payload.currentIndex + 1,
+      payload.currentIndex + 1 + MAX_AHEAD_TRACKS),
+    windowStale);
+  // Breaker open: the Next #1 audio probe must be REACHABLE.
+  // In video mode the plan orders clips first and the probe
+  // audio last, so the breaker check returned on the first
+  // clip task and the probe never ran. Probe first; success
+  // closes the breaker and the rest of the window proceeds,
+  // failure re-trips and the next task schedules the wake.
+  if (circuitBreakerRemainingMs() > 0) {
+    const probeAt = tasks.findIndex(
+      (task) => task.mediaType === 'audio' && task.offset === 1);
+    if (probeAt > 0) {
+      const [probe] = tasks.splice(probeAt, 1);
+      tasks.unshift(probe);
+    }
   }
   let cancelled = false;
   let hadError = false;
@@ -515,48 +544,26 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
   const seen = new Set(current
     ? [taskKey(current, 'audio'), taskKey(current, 'video')]
     : []);
-  for (let index = 0; index < ahead.length; index += 1) {
-    const track = ahead[index];
-    if (!track) continue;
-    // Audio for all three next tracks first, clip last: extracting
-    // Next #1's clip between the audios delayed Next #2/#3 audio
-    // (and a clip antibot refusal could trip the circuit breaker
-    // before those audios were ready), so advancing re-extracted
-    // audio that should have been prefetched.
-    const mediaTypes = ['audio'];
-    for (const mediaType of mediaTypes) {
-      const key = taskKey(track, mediaType);
-      let state = states.get(key);
-      if ((state?.status === 'ready' || state?.status === 'unavailable')
-          && !stateMatchesTrack(state, track)) {
-        states.delete(key);
-        state = null;
-      }
-      if (seen.has(key) || state?.status === 'downloading'
-        || state?.status === 'unavailable'
-        // Error backoff: a blocked/failed task is not re-extracted
-        // until its retryAfterAt, however often the window is
-        // rescheduled by queue/playback effects.
-        || (state?.status === 'error' && state.retryAfterAt > Date.now())
-        || (state?.status === 'ready' && !isStreamExpired(state))) continue;
-      seen.add(key);
-      tasks.push({
-        track,
-        mediaType,
-        offset: index + 1,
-        quality: null,
-      });
-    }
+  // Prefetch only the mode the advance will present (item 76):
+  // video intent prepares the next clips first plus ONE audio
+  // fallback; audio intent prepares the next audios plus one
+  // clip for an instant flip. Preparing both versions of all
+  // three burned antibot/bridge on media never presented.
+  const plan = [];
+  if (mode === 'video') {
+    ahead.forEach((track, index) => {
+      if (track) plan.push({ track, mediaType: 'video', offset: index + 1 });
+    });
+    if (ahead[0]) plan.push({ track: ahead[0], mediaType: 'audio', offset: 1 });
+  } else {
+    ahead.forEach((track, index) => {
+      if (track) plan.push({ track, mediaType: 'audio', offset: index + 1 });
+    });
+    if (ahead[0]) plan.push({ track: ahead[0], mediaType: 'video', offset: 1 });
   }
-  // Clip tasks after every audio task. Windows prefetch stays
-  // 720p muxed-ready as a fallback only: playback extracts 1080p
-  // first (Davi: clip quality is 1080p) and reuses prefetch
-  // directly only when it was extracted at the target quality.
-  const videoCount = mode === 'video' ? ahead.length : Math.min(1, ahead.length);
-  for (let index = 0; index < videoCount; index += 1) {
-    const track = ahead[index];
-    if (!track) continue;
-    const key = taskKey(track, 'video');
+  for (const planned of plan) {
+    const { track, mediaType, offset } = planned;
+    const key = taskKey(track, mediaType);
     let state = states.get(key);
     if ((state?.status === 'ready' || state?.status === 'unavailable')
         && !stateMatchesTrack(state, track)) {
@@ -565,14 +572,25 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
     }
     if (seen.has(key) || state?.status === 'downloading'
       || state?.status === 'unavailable'
+      // Error backoff: a blocked/failed task is not re-extracted
+      // until its retryAfterAt, however often the window is
+      // rescheduled by queue/playback effects.
       || (state?.status === 'error' && state.retryAfterAt > Date.now())
       || (state?.status === 'ready' && !isStreamExpired(state))) continue;
     seen.add(key);
     tasks.push({
       track,
-      mediaType: 'video',
-      offset: index + 1,
-      quality: mode !== 'video' || Platform.OS === 'windows' ? '720p' : null,
+      mediaType,
+      offset,
+      // Windows clip prefetch stays 720p muxed-ready as a
+      // reserve only: playback extracts 1080p first (Davi) and
+      // reuses prefetch directly only at the target quality.
+      quality: mediaType === 'video'
+        && (mode !== 'video' || Platform.OS === 'windows')
+        ? '720p' : null,
+      priority: mediaType === mode
+        ? PRIORITY.HIGH + (offset - 1) * 10
+        : PRIORITY.LOW + 6 + offset,
     });
   }
   return tasks;
@@ -610,6 +628,10 @@ export function schedulePrefetch({ queue = [], currentIndex = 0, mediaType = 'au
         && !(nextOne.retryAfterAt > Date.now()))
       || (nextOne.status === 'ready' && isStreamExpired(nextOne)));
     if (!probeDue) {
+      // Extraction waits, lyrics do not.
+      const sessionAtSchedule = activeSession;
+      scheduleWindowLyrics(ahead,
+        () => sessionAtSchedule !== activeSession || !enabled);
       scheduleBreakerRetry(payload);
       return;
     }

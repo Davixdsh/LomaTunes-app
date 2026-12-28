@@ -12,6 +12,7 @@ import TrackArtwork from '../../components/TrackArtwork';
 import { backdropArtworkUrl } from '../../utils/artworkUrl';
 import PlayerControls from '../../components/PlayerControls';
 import AddToPlaylistModal from '../../components/AddToPlaylistModal';
+import { trackForPlaylistSave } from '../../utils/playbackMode';
 import styles from './Player.styles';
 import ArtistNameLink from '../../components/ArtistNameLink';
 import useLomaMixTransition from './useLomaMixTransition';
@@ -242,7 +243,7 @@ export default function PlayerAudioView({
     {playerSettingsMenu}
     <AddToPlaylistModal
       visible={showAddToPlaylist}
-      track={currentTrack}
+      track={trackForPlaylistSave(currentTrack, mediaType)}
       onClose={closeAddToPlaylist}
     />
   </View>

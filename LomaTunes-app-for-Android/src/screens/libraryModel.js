@@ -23,15 +23,79 @@ function artworkOf(track) {
   return track?.artworkUrl || track?.thumbnail || null;
 }
 
-/** Local + YouTube history merged, newest first, no duplicates. */
+/**
+ * Local + YouTube history merged, newest first, no duplicates.
+ * The same slot can arrive as the audio id locally and the clip
+ * id from the account (or vice versa): those are one entry, and
+ * identity fields merge instead of the poorer local copy
+ * shadowing the account's type/counterpart/mode (audit item 3).
+ */
 function dedupeSongs(localHistory, youtubeHistory) {
-  const seen = new Set();
+  const byKey = new Map();
   const songs = [];
-  for (const track of [...(localHistory || []), ...(youtubeHistory || [])]) {
-    const key = trackKey(track);
-    if (!key || seen.has(key) || !track?.title) continue;
-    seen.add(key);
-    songs.push(track);
+  const pairKeys = (track) => [
+    trackKey(track),
+    String(track?.clipVideoId || ''),
+    String(track?.audioVideoId || ''),
+    String(track?.counterpart?.videoId || ''),
+  ].filter(Boolean);
+  const identityFields = ['musicVideoType', 'videoType', 'counterpart',
+    'playedMediaType', 'clipVideoId', 'audioVideoId', 'resultType'];
+  const fillMissing = (entry, track) => {
+    // Fill only what the more recent copy lacks; never
+    // overwrite a recorded mode/identity with an unrecorded
+    // or older one.
+    for (const field of identityFields) {
+      if (!entry[field] && track[field]) entry[field] = track[field];
+    }
+  };
+  // Recency order across BOTH lists: each list is newest
+  // first, so interleave by rank (local wins a tie) and let
+  // a real playedAt timestamp break rank order when both
+  // copies carry one. Concatenating local-then-account put
+  // every local entry ahead of a newer account play and let
+  // the older copy's mode win the merge.
+  const ranked = [];
+  const local = localHistory || [];
+  const account = youtubeHistory || [];
+  for (let i = 0; i < Math.max(local.length, account.length); i += 1) {
+    if (local[i]) ranked.push({ track: local[i], rank: i, source: 0 });
+    if (account[i]) ranked.push({ track: account[i], rank: i, source: 1 });
+  }
+  ranked.sort((a, b) => {
+    const aAt = Number(a.track?.playedAt) || 0;
+    const bAt = Number(b.track?.playedAt) || 0;
+    if (aAt && bAt && aAt !== bAt) return bAt - aAt;
+    return a.rank - b.rank || a.source - b.source;
+  });
+  for (const { track } of ranked) {
+    if (!track?.title) continue;
+    const keys = pairKeys(track);
+    if (!keys.length) continue;
+    // Bridge merge: one copy can link TWO existing entries
+    // (audio-id entry + clip-id entry, bridged by a copy
+    // carrying both ids). Merge every matched entry into the
+    // earliest (most recent) one and drop the rest, instead
+    // of leaving the second entry as a duplicate.
+    const matched = [...new Set(
+      keys.map((key) => byKey.get(key)).filter(Boolean))];
+    if (!matched.length) {
+      const entry = { ...track };
+      songs.push(entry);
+      keys.forEach((key) => byKey.set(key, entry));
+      continue;
+    }
+    const entry = matched[0];
+    for (const other of matched.slice(1)) {
+      fillMissing(entry, other);
+      const at = songs.indexOf(other);
+      if (at >= 0) songs.splice(at, 1);
+      for (const [key, value] of byKey) {
+        if (value === other) byKey.set(key, entry);
+      }
+    }
+    fillMissing(entry, track);
+    keys.forEach((key) => byKey.set(key, entry));
   }
   return songs;
 }

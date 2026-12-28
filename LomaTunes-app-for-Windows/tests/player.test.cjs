@@ -213,7 +213,7 @@ test('fabric video component registered and codegen present', () => {
   assert.ok(view.includes('Microsoft::UI::Xaml::Controls::WebView2'));
   assert.ok(!view.includes('CreateForSystemVisual'));
   assert.ok(view.includes('EnsureCoreWebView2Async(environment)'));
-  assert.match(view, /WebVideoEngine::Instance\(\)\.Attach\(\s*self->m_core, self->m_dispatcher, self->m_surfaceGeneration,/);
+  assert.match(view, /WebVideoEngine::Instance\(\)\.Attach\(\s*m_core, m_dispatcher, m_surfaceGeneration,/);
   assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
   assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');

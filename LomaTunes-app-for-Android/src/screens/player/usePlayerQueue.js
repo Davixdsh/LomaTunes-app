@@ -23,6 +23,10 @@ import { getActiveMediaFilePath } from '../../services/mediaService';
 import { personalizeQueue } from '../../services/musicPreferencesService';
 import { logEvent } from '../../services/diagnosticsService';
 import { savePlayerQueueSession } from '../../services/playerQueueSession';
+import { getStickyMediaType } from '../../utils/playbackMode';
+import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
+import { clearPrefetchState } from '../../services/prefetchService';
+import { isInstrumentalMode } from '../../services/instrumentalService';
 import { getActiveProfileId } from '../../services/profileService';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
 import { scheduleBackgroundWork, PRIORITY } from '../../services/backgroundWorkScheduler';
@@ -123,6 +127,46 @@ export default function usePlayerQueue({
   const queueExtendAttemptedRef = useRef(-1);
   const queueBrowseThroughRef = useRef(0);
   const counterpartAttemptedRef = useRef(new Set());
+  const [counterpartEpoch, setCounterpartEpoch] = useState(0);
+
+  // Counterpart re-fetch after login (item 79): anonymous next
+  // answers carry no counterpart wrappers, so a slot attempted
+  // signed-out must be asked again once a session exists --
+  // otherwise the videoclip button never appears this session.
+  const counterpartSignedInRef = useRef(false);
+  useEffect(() => onYouTubeAccountChange((account) => {
+    const signedIn = account?.signedIn === true
+      || account?.web?.signedIn === true
+      || account?.oauth?.signedIn === true;
+    // Only the signed-out -> signed-in transition re-asks:
+    // account announcements repeat (web + OAuth, status
+    // refreshes) and each one used to clear the attempted set
+    // and bump the epoch, re-fetching every slot again.
+    if (!signedIn) {
+      counterpartSignedInRef.current = false;
+      return;
+    }
+    if (counterpartSignedInRef.current) return;
+    counterpartSignedInRef.current = true;
+    counterpartAttemptedRef.current.clear();
+    queueRef.current.slice(
+      queueIndexRef.current, queueIndexRef.current + 4,
+    ).forEach((item) => {
+      if (item) clearPrefetchState(item, 'video');
+    });
+    setQueue((previous) => {
+      let changed = false;
+      const next = previous.map((item) => {
+        if (!item?.counterpartAbsentAuthoritative) return item;
+        changed = true;
+        const { counterpartAbsentAuthoritative, ...rest } = item;
+        return rest;
+      });
+      if (changed) queueRef.current = next;
+      return changed ? next : previous;
+    });
+    setCounterpartEpoch((epoch) => epoch + 1);
+  }), []);
 
   const scrollProps = useMemo(() => ({
     scrollRef: pageScrollRef,
@@ -144,6 +188,7 @@ export default function usePlayerQueue({
         seedTrack: queueMetaRef.current.seedTrack,
         isPlaylistQueue: playlistQueueRef.current,
         radioSource: queueMetaRef.current.radioSource || '',
+        mediaType: getStickyMediaType(),
       });
     }
   }, [queue, queueIndex]);
@@ -283,6 +328,7 @@ export default function usePlayerQueue({
       counterpartAttemptedRef.current.add(item.videoId || item.id);
     });
     let cancelled = false;
+    const completedIds = new Set();
     (async () => {
       for (const [targetOffset, target] of targets.entries()) {
         if (cancelled) return;
@@ -297,7 +343,11 @@ export default function usePlayerQueue({
         const build = await scheduleBackgroundWork({
           label: `counterpart-${targetOffset}`,
           priority: PRIORITY.HIGH + 8 + Math.min(targetOffset, 2) * 10,
-          key: `counterpart:${videoId}`,
+          // Epoch in the dedupe key: after login the re-ask
+          // must not join the still-pending anonymous fetch
+          // (whose answer carries no counterpart) and then
+          // mark the slot attempted on that empty answer.
+          key: `counterpart:${counterpartEpoch}:${videoId}`,
           dedupe: true,
           run: () => buildRelatedQueue(target, {
             userId: userIdRef.current,
@@ -310,6 +360,7 @@ export default function usePlayerQueue({
             recommendationSource: 'youtube-music',
           }),
         }).catch(() => null);
+        completedIds.add(videoId);
         if (!build) {
           // A failed metadata fetch proves nothing: allow a later
           // queue change to retry instead of hiding the videoclip
@@ -322,7 +373,10 @@ export default function usePlayerQueue({
           counterpartAttemptedRef.current.delete(videoId);
           continue;
         }
-        if (cancelled) continue;
+        // A queue-identity change mid-fetch does not invalidate
+        // the metadata: applying it to the same videoId slot is
+        // idempotent, and discarding it while the slot stayed
+        // marked attempted hid the button for the session.
         const byVideoId = new Map();
         (build.tracks || []).forEach((item) => {
           const id = item?.videoId || item?.id;
@@ -368,9 +422,20 @@ export default function usePlayerQueue({
         });
       }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      // Slots this run never completed are not attempted in
+      // truth: release them so the next effect run re-asks
+      // (the scheduler dedupes the still-pending job).
+      targets.forEach((item) => {
+        const id = item.videoId || item.id;
+        if (!completedIds.has(id)) {
+          counterpartAttemptedRef.current.delete(id);
+        }
+      });
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, queueIndex]);
+  }, [queue, queueIndex, counterpartEpoch]);
 
   // Generate new songs in the background when nearing the end of the queue.
   // Returns how many songs were added; with force=true it ignores the
@@ -508,7 +573,12 @@ export default function usePlayerQueue({
     schedulePrefetch({
       queue: queueRef.current,
       currentIndex: queueIndexRef.current,
-      mediaType: mediaTypeRef.current || 'audio',
+      // Prefetch the mode the advance will present (sticky
+      // intent), not a fallback presentation (item 76).
+      mediaType: isInstrumentalMode()
+        ? 'audio'
+        : (getStickyMediaType() === 'video'
+          ? 'video' : (mediaTypeRef.current || 'audio')),
     });
   }, []);
 

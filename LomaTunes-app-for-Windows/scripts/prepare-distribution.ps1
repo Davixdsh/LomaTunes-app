@@ -67,7 +67,52 @@ $bundleDest = Join-Path $DistributionDir 'Bundle\index.windows.bundle'
 if (-not (Test-Path $BundleFile)) { throw "JS bundle missing: $BundleFile" }
 New-Item -ItemType Directory -Force (Split-Path $bundleDest -Parent) | Out-Null
 Copy-Item $BundleFile $bundleDest -Force
-Write-Host "Bundle shipped: $BundleFile -> $bundleDest ($((Get-Item $bundleDest).Length) bytes)" 
+Write-Host "Bundle shipped: $BundleFile -> $bundleDest ($((Get-Item $bundleDest).Length) bytes)"
+# Bundle freshness: a stale bundle (older than the JS/config it
+# was built from) must never ship silently -- the installer
+# would carry last week's interface under this week's version.
+# CI bundles minutes before packaging; a local run that forgot
+# to rebundle after editing src fails here instead.
+$bundleTime = (Get-Item $BundleFile).LastWriteTimeUtc
+$newestInput = $null
+foreach ($inputRoot in @((Join-Path $root 'index.js'),
+    (Join-Path $root 'metro.config.js'),
+    (Join-Path $root 'metro-resolver.cjs'),
+    (Join-Path $root 'babel.config.js'),
+    (Join-Path $root 'src'),
+    (Join-Path $root '..\LomaTunes-app-for-Android\src'))) {
+  if (-not (Test-Path $inputRoot)) { continue }
+  $items = if ((Get-Item $inputRoot).PSIsContainer) {
+    Get-ChildItem $inputRoot -Recurse -File
+  } else { @(Get-Item $inputRoot) }
+  foreach ($item in $items) {
+    if (-not $newestInput -or
+        $item.LastWriteTimeUtc -gt $newestInput.LastWriteTimeUtc) {
+      $newestInput = $item
+    }
+  }
+}
+if ($newestInput -and
+    $bundleTime -lt $newestInput.LastWriteTimeUtc.AddSeconds(-2)) {
+  throw ("JS bundle is stale: $BundleFile ($bundleTime) is older than " +
+    "$($newestInput.FullName) ($($newestInput.LastWriteTimeUtc)). " +
+    'Re-run npm run bundle:windows.')
+}
+# Metro assets emitted beside the bundle (--assets-dest
+# build/assets) ship as Bundle\assets, replacing whatever the
+# MSBuild output carried: a bundle referencing a new asset over
+# an old asset tree is a broken install, and the hot update
+# payload carries the same Bundle/assets tree.
+$assetsSrc = Join-Path (Split-Path $BundleFile -Parent) 'assets'
+$assetsDest = Join-Path $DistributionDir 'Bundle\assets'
+if (Test-Path $assetsDest) { Remove-Item $assetsDest -Recurse -Force }
+if (Test-Path $assetsSrc) {
+  $assetFiles = @(Get-ChildItem $assetsSrc -Recurse -File)
+  if ($assetFiles.Count -gt 0) {
+    Copy-Item $assetsSrc $assetsDest -Recurse -Force
+    Write-Host "Bundle assets shipped: $($assetFiles.Count) file(s) -> $assetsDest"
+  }
+}
 
 # Embedded CPython + shared Python code, minus build-time-only parts.
 # Skipped for the online installer (payload downloaded at install).
@@ -167,10 +212,11 @@ $required = @(
 # lazily-imported module cannot silently go missing either.
 $sharedPython = Join-Path $root '..\shared\python\ytdlp'
 if (-not (Test-Path $sharedPython)) { throw "Shared Python source missing: $sharedPython" }
-foreach ($module in @(Get-ChildItem $sharedPython -Filter '*.py' -File)) {
-  $shipped = Join-Path $DistributionDir "python-app\ytdlp\$($module.Name)"
+foreach ($module in @(Get-ChildItem $sharedPython -Recurse -Filter '*.py' -File)) {
+  $relModule = $module.FullName.Substring($sharedPython.Length).TrimStart('\')
+  $shipped = Join-Path $DistributionDir "python-app\ytdlp\$relModule"
   if (-not (Test-Path $shipped) -or (Get-Item $shipped).Length -eq 0) {
-    throw "Distribution missing Python module: python-app\ytdlp\$($module.Name)"
+    throw "Distribution missing Python module: python-app\ytdlp\$relModule"
   }
 }
 if (-not $ExcludePython) {
@@ -202,8 +248,10 @@ $leaked = @(Get-ChildItem $DistributionDir -Recurse -File |
 if ($leaked.Count -gt 0) { throw "Build-only files leaked into distribution: $($leaked.FullName -join ', ')" }
 
 # PE dependency audit: every DLL LomaTunes.exe imports must be either in
-# the distribution folder or a Windows system DLL. Uses dumpbin from the
-# VS installation when available; absence is reported, not silently ok.
+# the distribution folder or a Windows system DLL. dumpbin is
+# REQUIRED: without it the audit cannot run, and shipping an
+# unaudited distribution is exactly how a missing DLL reached
+# users. Absence fails packaging, never a warning.
 $dumpbinCmd = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
 $dumpbin = if ($dumpbinCmd) { $dumpbinCmd.Source } else { $null }
 if (-not $dumpbin) {
@@ -236,8 +284,17 @@ if ($dumpbin) {
     Write-Host "  $dll -> $(if ($local) { 'distribution' } else { 'System32' })"
   }
 } else {
-  Write-Host '::warning::dumpbin.exe not found; PE dependency audit skipped'
+  throw 'dumpbin.exe not found; PE dependency audit cannot run. Install the Visual Studio C++ tools or run from a VS developer environment.'
 }
+
+# Preliminary distribution manifest (hash of every shipped
+# file). The workflow regenerates it after FFmpeg staging and
+# the Testing rename/fingerprint, then verifies the final tree
+# before makensis; this copy keeps a manual packaging run from
+# producing an installer without one.
+$manifestTool = Join-Path $PSScriptRoot 'distribution-manifest.mjs'
+& node $manifestTool write $DistributionDir
+if ($LASTEXITCODE -ne 0) { throw 'distribution-manifest generation failed' }
 
 $files = Get-ChildItem $DistributionDir -Recurse -File
 $total = ($files | Measure-Object Length -Sum).Sum

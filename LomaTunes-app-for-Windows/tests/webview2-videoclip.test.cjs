@@ -39,7 +39,7 @@ test('clip surface is WinUI WebView2 in XamlIsland with RNW XamlSupport', () => 
   assert.doesNotMatch(src, /CreateForSystemVisual|RootVisualTarget|CompositionController/);
   assert.doesNotMatch(src, /MediaPlayerElement|SetMediaPlayer/);
   assert.match(src, /EnsureCoreWebView2Async\(environment\)/);
-  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(\s*self->m_core, self->m_dispatcher, self->m_surfaceGeneration,/);
+  assert.match(src, /WebVideoEngine::Instance\(\)\.Attach\(\s*m_core, m_dispatcher, m_surfaceGeneration,/);
   assert.match(src, /Detach\(m_core\)/);
   assert.match(src, /m_element\.Close\(\)/);
   assert.match(src, /m_island\.Close\(\)/);
@@ -136,7 +136,7 @@ test('page handshake: virtual host, ready releases one queued load', () => {
   assert.match(src, /pendingLoad = m_pendingLoadJson;\s*m_pendingLoadJson\.clear\(\);/);
   assert.match(src, /if \(notify \|\| settled\) m_cv\.notify_all\(\);/);
   // Detach settles and notifies too.
-  const detach = src.slice(src.indexOf('void WebVideoEngine::Detach'),
+  const detach = src.slice(src.indexOf('bool WebVideoEngine::Detach'),
     src.indexOf('void WebVideoEngine::SetResizeMode'));
   assert.match(detach, /m_loadSettled = true;/);
   assert.match(detach, /m_cv\.notify_all\(\);/);
@@ -180,11 +180,11 @@ test('teardown during async creation settles Load; stale failure keeps attached 
   // The view claims a surface generation up front and carries
   // it through attach/failure/teardown.
   assert.match(viewSrc, /m_surfaceGeneration =\s*lomatunes::WebVideoEngine::Instance\(\)\.BeginSurfaceCreation\(\);/);
-  const teardown = viewSrc.slice(viewSrc.indexOf('::Teardown()'),
-    viewSrc.indexOf('::ApplyFrameSize'));
+  const teardown = viewSrc.slice(viewSrc.indexOf('::Teardown() noexcept'),
+    viewSrc.indexOf('void LomaTunesVideoViewComponentView::ApplyFrameSize'));
   // Attached controller: Detach. Still creating: SurfaceTornDown
   // (Detach would never run, leaving Load parked to timeout).
-  assert.match(teardown, /if \(m_core\)[\s\S]*Detach\(m_core\)[\s\S]*else[\s\S]*SurfaceTornDown\(m_surfaceGeneration\)/);
+  assert.match(teardown, /if \(m_core\)[\s\S]*Detach\(m_core\)[\s\S]*else[\s\S]*SurfaceTornDown\(\s*m_surfaceGeneration\)/);
   const tornDown = src.slice(
     src.indexOf('void WebVideoEngine::SurfaceTornDown'),
     src.indexOf('void WebVideoEngine::SetResizeMode'));
@@ -214,13 +214,13 @@ test('teardown during async creation settles Load; stale failure keeps attached 
   // FailLocked is the single settle mutation; NotifyFailure
   // wakes the waiter and hides/emits outside the lock.
   assert.match(src, /uint64_t WebVideoEngine::FailLocked/);
-  assert.match(src, /void WebVideoEngine::NotifyFailure[\s\S]*m_cv\.notify_all\(\);[\s\S]*SetSurfaceVisible\(false\);[\s\S]*Notify\(false\);/);
+  assert.match(src, /void WebVideoEngine::NotifyFailure[\s\S]*m_cv\.notify_all\(\);[\s\S]*SetSurfaceVisible\(false, generation\);[\s\S]*Notify\(false\);/);
 });
 
 test('stale Attach generation never replaces the newer surface', () => {
   const src = web();
   const attach = src.slice(src.indexOf('void WebVideoEngine::Attach'),
-    src.indexOf('void WebVideoEngine::Detach'));
+    src.indexOf('bool WebVideoEngine::Detach'));
   // Older than the surface still creating or already attached
   // (or no generation at all): rejected under the same lock,
   // before m_core/core/page readiness are touched.
@@ -250,11 +250,12 @@ test('remote MP4 proxy: chunked ranges, exact 200/206, expired status', () => {
   assert.match(src, /Access-Control-Allow-Headers: Range/);
   assert.match(src, /TryAppendWithoutValidation/);
   assert.match(src, /GetHeader\(L"Range"\)/);
-  // Bounded chunks: 4 MiB cap, parsed + capped range, input-stream
-  // read that stops at the cap; never a whole-file buffer.
-  assert.match(src, /kProxyChunkBytes = 4ull \* 1024ull \* 1024ull/);
+  // Bounded chunks: 1 MiB opening / 4 MiB continuation cap,
+  // parsed + capped range, input-stream read that stops at
+  // the cap; never a whole-file buffer.
+  assert.match(src, /web_video::ProxySliceCap\(/);
   assert.match(src, /http_range::ParseRangeHeader\(range\)/);
-  assert.match(src, /http_range::CapRangeRequest\(parsed, kProxyChunkBytes\)/);
+  assert.match(src, /http_range::CapRangeRequest\(parsed, sliceCap\)/);
   assert.match(src, /ReadAsInputStreamAsync\(\)/);
   assert.doesNotMatch(src, /ReadAsBufferAsync/);
   // Invalid range -> 416; upstream 416 forwarded with its total.
@@ -416,7 +417,7 @@ test('local remux MP4: native Range serving, no folder mapping', () => {
   assert.match(src, /lomatunes-media\.local/);
   assert.match(src, /AddWebResourceRequestedFilter\(\s*L"https:\/\/lomatunes-media\.local\/\*"/);
   assert.match(src, /ServeLocalMediaRequest/);
-  assert.match(src, /http_range::ResolveLocalRange\(parsed, total, kProxyChunkBytes\)/);
+  assert.match(src, /http_range::ResolveLocalRange\(\s+parsed, total,\s+web_video::ProxySliceCap\(/);
   assert.match(src, /Content-Type: video\/mp4/);
   assert.match(src, /webvideo local kind=local-mp4 status=/);
   assert.match(src, /rangeStart=/);
@@ -433,7 +434,7 @@ test('local remux MP4: native Range serving, no folder mapping', () => {
   assert.match(src, /m_localMediaPath = resolved\.mediaPath;/);
   const load = src.slice(src.indexOf('WebVideoState WebVideoEngine::Load'));
   assert.ok(load.indexOf('m_localMediaPath = resolved.mediaPath;') <
-            load.indexOf('PostCommand(json);'));
+            load.indexOf('PostCommand(json, web_video::CommandKind::kLoad, generation);'));
   assert.match(src, /LOCAL_MP4_MISSING/);
   assert.match(src, /LOCAL_MP4_INVALID/);
   assert.match(src, /GetFileAttributesExW/);
@@ -478,7 +479,7 @@ test('player contract: MP4 guard before load, commands, SMTC delegate', () => {
 
 test('failed clip hides the surface: no grey residue over audio', () => {
   const src = web();
-  assert.match(src, /SetSurfaceVisible\(false\)/);
+  assert.match(src, /SetSurfaceVisible\(false, generation\)/);
   // Controller IsVisible=false is transparent/not rendered; the
   // flag is recorded before async controller creation finishes.
   assert.match(src, /setVisible\(visible\)/);
@@ -488,9 +489,10 @@ test('failed clip hides the surface: no grey residue over audio', () => {
   // visible=true to the frameless page), Load hides before
   // the load command is queued/posted, and the single show
   // is the first-frame status, before JS is notified.
-  assert.doesNotMatch(src, /visible = m_surfaceVisible;/);
+  assert.match(src, /ApplySurfaceVisible[\s\S]*visible = m_surfaceVisible;/);
   const attach = src.slice(src.indexOf('void WebVideoEngine::Attach'),
-    src.indexOf('void WebVideoEngine::Detach'));
+    src.indexOf('bool WebVideoEngine::Detach'));
+  assert.doesNotMatch(attach, /visible = m_surfaceVisible;/);
   assert.match(attach, /m_surfaceVisible = false;/);
   assert.ok(attach.indexOf('setSurfaceVisible(false);',
       attach.indexOf('"webvideo attach")')) <
@@ -498,22 +500,22 @@ test('failed clip hides the surface: no grey residue over audio', () => {
     'Attach hides before StartCore');
   const load = src.slice(src.indexOf('WebVideoState WebVideoEngine::Load'),
     src.indexOf('void WebVideoEngine::Play()'));
-  assert.doesNotMatch(load, /SetSurfaceVisible\(true\)/);
+  assert.doesNotMatch(load, /SetSurfaceVisible\(true,/);
   assert.ok(load.indexOf('m_surfaceVisible = false;') <
-    load.indexOf('SetSurfaceVisible(false);'),
+    load.indexOf('SetSurfaceVisible(false, generation);'),
     'Load records invisible under the lock before applying');
-  assert.ok(load.indexOf('SetSurfaceVisible(false);',
+  assert.ok(load.indexOf('SetSurfaceVisible(false, generation);',
       load.indexOf('std::string json')) <
     load.indexOf('if (!pageReady) m_pendingLoadJson = json;'),
     'Load hides before queueing/posting the load command');
-  assert.equal((src.match(/SetSurfaceVisible\(true\)/g) || []).length, 1,
-    'exactly one surface reveal');
+  assert.equal((src.match(/SetSurfaceVisible\(true, generation\)/g) || []).length, 2,
+    'reveal plus suspension-resume re-apply, both generation-guarded');
   const onMessage = src.slice(
     src.indexOf('void WebVideoEngine::OnPageMessage'),
     src.indexOf('uint64_t WebVideoEngine::FailLocked'));
   assert.match(onMessage,
-    /reveal = m_state\.firstFrameReady && !m_surfaceVisible;/);
-  assert.ok(onMessage.indexOf('if (reveal) SetSurfaceVisible(true);') <
+    /reveal = m_state\.firstFrameReady &&\s+\(!m_surfaceVisible \|\| !m_surfaceVisibleAcked\) &&/);
+  assert.ok(onMessage.indexOf('if (reveal) SetSurfaceVisible(true, generation);') <
     onMessage.indexOf('if (notify) Notify(ended);'),
     'reveal precedes the JS status notify');
   const adapter = read('src/adapters/expo-av.windows.js');
@@ -557,7 +559,7 @@ test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p fallback', () 
     '../LomaTunes-app-for-Android/src/services/prefetchService.js'),
     'utf8');
   assert.match(prefetch,
-    /quality: mode !== 'video' \|\| Platform\.OS === 'windows' \? '720p' : null/);
+    /quality: mediaType === 'video'[\s\S]*?mode !== 'video' \|\| Platform\.OS === 'windows'[\s\S]*?'720p' : null/);
 });
 
 test('page script: MP4 load, seek, first frame, errors, generation', () => {
@@ -594,7 +596,7 @@ test('page script: MP4 load, seek, first frame, errors, generation', () => {
   };
   vm.runInNewContext(script, sandbox);
   // Ready is stamped generation 0 and is not a loaded status.
-  assert.deepEqual(posted[0], {type: 'ready', generation: 0});
+  assert.deepEqual(posted[0], {type: 'ready', v: 1, generation: 0});
 
   messageHandler({data: {type: 'load', generation: 7,
     uri: 'https://rr1.googlevideo.com/videoplayback?expire=1',
@@ -737,7 +739,7 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   // per-generation reset is synchronous during render (no
   // useEffect commit with the previous clip's reveal state).
   assert.doesNotMatch(winView, /isLoaded && status\?\.isPlaying/);
-  assert.match(winView, /setBuffering\(status\?\.isBuffering === true && !status\?\.error\);/);
+  assert.match(winView, /createBufferingOverlayTracker/);
   assert.match(winView, /\(!firstFrameReady \|\| buffering\)/);
   assert.match(winView,
     /if \(seenGeneration !== videoSource\.loadGeneration\) \{\s*setSeenGeneration\(videoSource\.loadGeneration\);\s*setFirstFrameReady\(false\);\s*setBuffering\(false\);/);
@@ -749,7 +751,7 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   assert.match(androidView, /onReadyForDisplay/);
   assert.match(androidView, /status\?\.firstFrameReady/);
   assert.doesNotMatch(androidView, /if \(status\?\.isLoaded\) setFirstFrameReady/);
-  assert.match(androidView, /setBuffering\(status\?\.isBuffering === true\);/);
+  assert.match(androidView, /createBufferingOverlayTracker/);
   assert.match(androidView, /\(!firstFrameReady \|\| buffering\)/);
   assert.match(androidView,
     /if \(seenGeneration !== videoSource\.loadGeneration\) \{\s*setSeenGeneration\(videoSource\.loadGeneration\);\s*setFirstFrameReady\(false\);\s*setBuffering\(false\);/);
@@ -767,7 +769,7 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   assert.match(src, /stage\('first-frame'/);
   // Latched per generation, never overwritten by a seek dip.
   assert.match(src, /web_video::LatchLoaded\(/);
-  assert.match(src, /Bool\(message, L"firstFrameReady", false\)\)/);
+  assert.match(src, /Bool\(message, L"firstFrameReady", false\) &&\s+web_video::FirstFrameValid\(reportedWidth/);
   assert.match(engine(), /firstFrameReady/);
   const logic = read('src/adapters/playerLogic.cjs');
   assert.match(logic, /firstFrameReady: status\.firstFrameReady === true/);
@@ -846,8 +848,9 @@ test('audit fixes: bound proxy, ordering, honest state, F11/DPI', () => {
   assert.match(src, /if\(e\.repeat\) return;/);
   assert.doesNotMatch(src, /AcceleratorKeyPressed/);
   assert.match(win, /std::deque<bool> g_pendingToggles/);
-  assert.match(win, /HandleFullscreenKey\(wParam == VK_ESCAPE\)/);
-  assert.match(win, /return HandleFullscreenKey\(escape\);/);
+  assert.match(win, /HandleFullscreenKey\(wParam == VK_ESCAPE, 1\)/);
+  assert.match(win, /HandleFullscreenKey\(escape, 2\)/);
+  assert.match(win, /return HandleFullscreenKey\(escape, 3\);/);
   assert.match(win, /Exit-only, revalidated now/);
   // F11: counted toggles, separate restore queues, focus, DPI.
   assert.match(win, /DrainPendingToggles/);
@@ -919,8 +922,7 @@ test('loaded latch: canplay -> application seek dip -> play stays loaded', async
   const {createLoadedLatch} = require('../src/adapters/playerLogic.cjs');
   const gateSrc = fs.readFileSync(path.join(root,
     '../LomaTunes-app-for-Android/src/utils/videoLoadGate.js'), 'utf8')
-    .replace('export function createVideoLoadGate',
-      'function createVideoLoadGate');
+    .replace(/^export\s+/gm, '');
   const gateSandbox = {setTimeout, clearTimeout};
   vm.runInNewContext(
     `${gateSrc}\nthis.createVideoLoadGate = createVideoLoadGate;`,
@@ -981,7 +983,10 @@ test('loaded latch: canplay -> application seek dip -> play stays loaded', async
       mediaType: 'video',
       error: null, errorCode: null,
     });
-    if (status.isLoaded) gate.resolve(status);
+    if (status.isLoaded) gate.noteLoaded(status, status.generation);
+    if (status.firstFrameReady) {
+      gate.noteFirstFrame(status, status.generation);
+    }
     return status;
   };
   const lastPageStatus = () =>
@@ -1190,12 +1195,12 @@ test('latch wiring: native, adapter, shared defense, idle residue', () => {
   assert.doesNotMatch(src,
     /m_state\.loaded = Bool\(message, L"loaded"/);
   const attach = src.slice(src.indexOf('void WebVideoEngine::Attach'),
-    src.indexOf('void WebVideoEngine::Detach'));
+    src.indexOf('bool WebVideoEngine::Detach'));
   assert.match(attach, /m_state\.loaded = false;\s+m_state\.firstFrameReady = false;/);
   // Detach stays terminal: it clears the current load instead
   // of preserving it for a re-Attach resurrection after JS was
   // already told to restore audio.
-  const detach = src.slice(src.indexOf('void WebVideoEngine::Detach'),
+  const detach = src.slice(src.indexOf('bool WebVideoEngine::Detach'),
     src.indexOf('void WebVideoEngine::SetResizeMode'));
   assert.match(detach, /m_currentLoadJson\.clear\(\);/);
   assert.match(detach, /WEBVIDEO_SURFACE_TORN_DOWN/);

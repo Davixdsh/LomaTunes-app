@@ -34,6 +34,8 @@ import {
   getLocalPlaylistTracks,
   listLocalPlaylists,
 } from './playlistStore';
+import { historyIdentityFields } from '../utils/playbackMode';
+import { sanitizeCounterpart } from '../utils/counterpartSync';
 
 function sourceMetadata(track) {
   return { channel: getChannelName(track), originalTitle: track.originalTitle || track.title || '', duration: track.duration || '00:00',
@@ -92,7 +94,8 @@ async function writeHomeCache(kind, userId, items) {
       homeCacheKey(kind, userId),
       JSON.stringify(jsonSafe(items).slice(0, 100))
     );
-  } catch (_) { /* local snapshot is best-effort */ }
+    return true;
+  } catch (_) { /* local snapshot is best-effort */ return false; }
 }
 
 const consolidatedHomeIds = new Set();
@@ -189,6 +192,13 @@ function localTrack(track, count) {
   const id = track?.id || track?.videoId || track?.docId || null;
   const uri = track?.uri || (id ? `https://www.youtube.com/watch?v=${id}` : null);
   if (!id || !uri || !track?.title) return null;
+  // Identity of the version that actually played (audit items
+  // 1-2): counterpart pair, musicVideoType and recorded mode
+  // survive persistence, so a history entry reopens the clip
+  // it recorded instead of always the audio. Entries written
+  // by older builds simply lack these fields and still read.
+  const identity = historyIdentityFields(
+    track, track.playedMediaType, track.clipVideoId);
   return {
     id: String(id),
     title: track.title,
@@ -197,6 +207,17 @@ function localTrack(track, count) {
     uri,
     isMusicTrack: track.isMusicTrack === true,
     ...sourceMetadata(track),
+    videoId: identity.videoId || String(id),
+    musicVideoType: identity.musicVideoType,
+    counterpart: identity.counterpart
+      ? sanitizeCounterpart(identity.counterpart, String(id)) : null,
+    // Only a recorded play claims a mode; a playlist/most-played
+    // track that was never recorded keeps its own identity mode.
+    playedMediaType: track.playedMediaType === 'video'
+      || track.playedMediaType === 'audio'
+      ? track.playedMediaType : null,
+    clipVideoId: identity.clipVideoId,
+    audioVideoId: identity.audioVideoId,
     count,
   };
 }
@@ -317,11 +338,108 @@ async function localMyMix(userId, maxResults) {
     }));
 }
 
+// One physical play counts once: a flip/retry of the same queue
+// slot carries the same playSessionKey and must not inflate
+// most-played or duplicate history (audit item 81). A bounded
+// SET per user, not just the last key: a flip refresh landing
+// after the next track already reported (serialized order:
+// play A, play B, flip-refresh A) compared only against B's
+// key and recounted A as a brand-new play.
+const playSessionsByUser = new Map();
+const MAX_REMEMBERED_PLAY_SESSIONS = 64;
+
+function hasPlaySession(dedupeKey, sessionKey) {
+  return playSessionsByUser.get(dedupeKey)?.has(sessionKey) === true;
+}
+
+function rememberPlaySession(dedupeKey, sessionKey) {
+  let sessions = playSessionsByUser.get(dedupeKey);
+  if (!sessions) {
+    sessions = new Set();
+    playSessionsByUser.set(dedupeKey, sessions);
+  }
+  sessions.add(sessionKey);
+  while (sessions.size > MAX_REMEMBERED_PLAY_SESSIONS) {
+    sessions.delete(sessions.values().next().value);
+  }
+}
+
+// recordLocalPlay is a read-modify-write over two snapshots:
+// concurrent calls (next track + flip refresh, rapid skips)
+// read the same base and the later write silently dropped the
+// earlier entry/count, and a flip refresh racing the first
+// write found no history entry to refresh (or refreshed the
+// PREVIOUS play of the same song, then got overwritten).
+// Serialize per user+profile -- the storage key already carries
+// both -- so each call reads what the previous one wrote and
+// the dedupe check sees the settled first write.
+const localPlayWriteChains = new Map();
+
+function enqueueLocalPlayWrite(userId, task) {
+  const key = homeCacheKey('history', userId);
+  const previous = localPlayWriteChains.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(task);
+  localPlayWriteChains.set(key, run);
+  const cleanup = () => {
+    if (localPlayWriteChains.get(key) === run) {
+      localPlayWriteChains.delete(key);
+    }
+  };
+  run.then(cleanup, cleanup);
+  return run;
+}
+
 /** Count a play into the local snapshot so listening reaches Home. */
-async function recordLocalPlay(userId, trackData) {
+function recordLocalPlay(userId, trackData) {
+  return enqueueLocalPlayWrite(userId,
+    () => recordLocalPlayNow(userId, trackData));
+}
+
+async function recordLocalPlayNow(userId, trackData) {
   try {
     const id = trackData?.id || trackData?.videoId || trackData?.uri;
     if (!id) return;
+    const sessionKey = trackData.playSessionKey || null;
+    // Dedupe scope matches the write scope (user + profile):
+    // the same session key in another profile is a new play.
+    const dedupeKey = homeCacheKey('history', userId);
+    if (sessionKey && hasPlaySession(dedupeKey, sessionKey)) {
+      // Same play, new presentation (flip): refresh the latest
+      // history entry's recorded mode/identity so it reopens
+      // what the user ended up watching -- without recounting.
+      const history = await readHomeCache('history', userId);
+      // Refresh the entry THIS play session wrote, not merely
+      // the latest entry of the same song: a flip refresh
+      // landing after the song was played again must not
+      // rewrite the newer play's recorded mode. Entries from
+      // older builds carry no session stamp; only those fall
+      // back to the latest same-id entry.
+      let at = history.findIndex((entry) =>
+        entry?.playSessionKey === sessionKey);
+      if (at < 0) {
+        at = history.findIndex((entry) =>
+          !entry?.playSessionKey
+          && String(entry?.id || entry?.videoId || '') === String(id));
+      }
+      if (at >= 0 && trackData.playedMediaType) {
+        const identity = historyIdentityFields(
+          trackData, trackData.playedMediaType, trackData.clipVideoId);
+        history[at] = {
+          ...history[at],
+          playedMediaType: identity.playedMediaType,
+          clipVideoId: identity.clipVideoId,
+          audioVideoId: identity.audioVideoId,
+          musicVideoType: identity.musicVideoType
+            || history[at].musicVideoType || null,
+          counterpart: identity.counterpart
+            ? sanitizeCounterpart(identity.counterpart, String(id))
+            : history[at].counterpart || null,
+        };
+        await writeHomeCache('history', userId, history);
+      }
+      return;
+    }
+    if (!trackData.playedMediaType) trackData.playedMediaType = 'audio';
     const [mostPlayed, history] = await Promise.all([
       readHomeCache('most-played', userId),
       readHomeCache('history', userId),
@@ -331,16 +449,28 @@ async function recordLocalPlay(userId, trackData) {
       track => (recommendationSongKey(track) || String(track.id)) === key
     );
     const entry = localTrack({ ...trackData, id: String(id) }, (Number(existing?.count) || 0) + 1);
+    let wrote = true;
     if (entry) {
       entry.lastPlayed = Date.now();
       const next = [entry, ...mostPlayed.filter(track => track !== existing)]
         .sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
-      await writeHomeCache('most-played', userId, next);
+      wrote = await writeHomeCache('most-played', userId, next) && wrote;
     }
     const historyEntry = localTrack({ ...trackData, id: String(id) }, 1);
     if (historyEntry) {
       historyEntry.playedAt = Date.now();
-      await writeHomeCache('history', userId, [historyEntry, ...history].slice(0, 100));
+      // Stamp the session on the history entry itself so a
+      // later flip refresh finds THIS play (see above).
+      if (sessionKey) historyEntry.playSessionKey = sessionKey;
+      wrote = await writeHomeCache('history', userId,
+        [historyEntry, ...history].slice(0, 100)) && wrote;
+    }
+    // Remember the session only after the write landed:
+    // remembering first meant a failed write still deduped
+    // the retry/flip refresh against a play that was never
+    // recorded, losing the count and the history entry.
+    if (sessionKey && wrote && (entry || historyEntry)) {
+      rememberPlaySession(dedupeKey, sessionKey);
     }
   } catch (_) { /* local snapshot is best-effort */ }
 }
@@ -350,8 +480,16 @@ async function recordLocalPlay(userId, trackData) {
  */
 export async function reportPlay(userId, trackData) {
   trackData = cleanTrackArtistFields(trackData || {});
-  await consolidateHomeCache(userId);
-  await recordLocalPlay(userId, trackData);
+  // Consolidation is also a read-modify-write over the same
+  // snapshots: it belongs inside the same per-user serialized
+  // section, or a second play could write first and the
+  // consolidation merge would overwrite it. recordLocalPlayNow
+  // directly -- recordLocalPlay would enqueue behind this very
+  // section and deadlock.
+  await enqueueLocalPlayWrite(userId, async () => {
+    await consolidateHomeCache(userId);
+    await recordLocalPlayNow(userId, trackData);
+  });
   return { success: true, source: 'local' };
 }
 
@@ -391,6 +529,13 @@ export async function addToPlaylist(userId, playlistId, trackData) {
   try {
     const docId = trackData.id || trackData.uri;
     if (!docId) return { success: false, error: 'Música inválida.' };
+    // A clip added to a playlist stays a clip in the playlist:
+    // derive the full pair identity from the recorded mode +
+    // counterpart, not only from fields the caller remembered
+    // to copy (saving while the clip plays carries the mode
+    // and counterpart, not always clip/audio ids).
+    const identity = historyIdentityFields(
+      trackData, trackData.playedMediaType, trackData.clipVideoId);
     return await addTrackToLocalPlaylist(userId, playlistId, {
       docId: String(docId),
       id: trackData.id || docId,
@@ -401,6 +546,19 @@ export async function addToPlaylist(userId, playlistId, trackData) {
       uri: trackData.uri,
       isMusicTrack: isMusicContent(trackData),
       ...sourceMetadata(trackData),
+      musicVideoType: identity.musicVideoType
+        || trackData.musicVideoType || trackData.videoType || null,
+      counterpart: identity.counterpart
+        ? sanitizeCounterpart(identity.counterpart, String(docId))
+        : (trackData.counterpart
+          ? sanitizeCounterpart(trackData.counterpart, String(docId))
+          : null),
+      playedMediaType: trackData.playedMediaType === 'video'
+        || trackData.playedMediaType === 'audio'
+        ? trackData.playedMediaType : null,
+      clipVideoId: identity.clipVideoId || trackData.clipVideoId || null,
+      audioVideoId: identity.audioVideoId
+        || trackData.audioVideoId || null,
     });
   } catch (error) {
     console.error('Erro ao adicionar à playlist:', error);

@@ -135,7 +135,7 @@ test('NSIS script: per-user install, shortcuts, prerequisites, data preserved', 
   assert.match(ps1, /Test-WebView2Runtime/);
   assert.match(nsi, /MicrosoftEdgeWebview2Setup\.exe/);
   assert.match(nsi, /OfflineWebView2Installer/);
-  assert.match(nsi, /WriteUninstaller "\$INSTDIR\\uninstall\.exe"/);
+  assert.match(nsi, /WriteUninstaller "\$StagingDir\\uninstall\.exe"/);
   assert.match(nsi, /DisplayIcon" "\$INSTDIR\\LomaTunes\.ico"/);
   assert.match(nsi, /MB_DEFBUTTON2/);
 });
@@ -191,9 +191,12 @@ test('CI verifies mounted interface via UI Automation, publish is opt-in', () =>
 });
 
 test('metro resolver rewrites react-native to react-native-windows', () => {
+  // Executed for real in adapter-contract.test.cjs; here only
+  // the pin that must NOT exist in the config.
   const metro = read('metro.config.js');
-  assert.match(metro, /moduleName = 'react-native-windows'/);
   assert.doesNotMatch(metro, /'react-native': path\.resolve/);
+  const resolver = read('metro-resolver.cjs');
+  assert.match(resolver, /moduleName = 'react-native-windows'/);
 });
 
 test('bundled FFmpeg: minimal static build from pinned source, CI gates', () => {
@@ -480,4 +483,144 @@ test('re-review: root DLL verification and FFmpeg temp cleanup on error', () => 
             bad.indexOf('RMDir /r "$R6"') < bad.indexOf('Abort "'),
     'temp dir removed before abort on the error path');
   assert.match(bad, /StrCmp \$R6 "" ffmpegPayloadAbort/);
+});
+
+test('infra: distribution manifest write/verify is behavioral', async () => {
+  const os = require('node:os');
+  const {writeDistributionManifest, verifyDistribution} = await import(
+    '../scripts/distribution-manifest.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-dist-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'Bundle'), {recursive: true});
+    fs.writeFileSync(path.join(dir, 'LomaTunes.exe'), 'exe');
+    fs.writeFileSync(path.join(dir, 'Bundle/index.windows.bundle'), 'bundle');
+    const manifest = writeDistributionManifest(dir);
+    assert.deepEqual(manifest.files.map((f) => f.path),
+      ['Bundle/index.windows.bundle', 'LomaTunes.exe']);
+    assert.deepEqual(verifyDistribution(dir, {
+      exe: 'LomaTunes.exe', require: ['Bundle/index.windows.bundle'],
+    }), []);
+    // Tampered byte, missing required and forbidden tree all fail.
+    fs.writeFileSync(path.join(dir, 'LomaTunes.exe'), 'exf');
+    assert.ok(verifyDistribution(dir, {}).some(
+      (p) => p.includes('SHA-256 mismatch')));
+    fs.writeFileSync(path.join(dir, 'LomaTunes.exe'), 'exe');
+    assert.ok(verifyDistribution(dir, {
+      require: ['ffmpeg/ffmpeg.exe']}).some(
+      (p) => p.includes('required file missing')));
+    fs.mkdirSync(path.join(dir, 'python'), {recursive: true});
+    assert.ok(verifyDistribution(dir, {forbid: ['python']}).some(
+      (p) => p.includes('forbidden path present')));
+    assert.ok(verifyDistribution(dir, {exe: 'Other.exe'}).some(
+      (p) => p.includes('exactly Other.exe')));
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
+test('infra: installer staging, gates, prereqs-first, own-files uninstall', () => {
+  const nsi = read('installer/LomaTunes.nsi');
+  // Platform gates before anything is touched.
+  assert.match(nsi, /RunningX64/);
+  assert.match(nsi, /AtLeastWin10/);
+  assert.match(nsi, /CurrentBuildNumber/);
+  assert.match(nsi, /17763/);
+  // Prerequisites phase before kill/swap; Python phase after.
+  const prereqAt = nsi.indexOf('-Phase Prerequisites');
+  const killAt = nsi.indexOf('taskkill /IM "${EXENAME}"');
+  const swapAt = nsi.indexOf('Rename "$StagingDir" "$INSTDIR"');
+  const pythonAt = nsi.indexOf('-Phase Python');
+  assert.ok(prereqAt > 0 && prereqAt < killAt, 'prereqs before kill');
+  assert.ok(swapAt > killAt && pythonAt > swapAt, 'python after swap');
+  // Staged, verified, recoverable.
+  assert.match(nsi, /\.lomatunes-staging/);
+  assert.match(nsi, /\.lomatunes-backup/);
+  assert.match(nsi, /distribution-files\.ps1" -Mode Verify -Root "\$StagingDir"/);
+  assert.match(nsi, /distribution-files\.ps1" -Mode Verify -Root "\$INSTDIR"/);
+  assert.match(nsi, /-Mode Preserve -Root "\$INSTDIR" -Staging "\$StagingDir"/);
+  assert.match(nsi, /restoring the previous installation/);
+  assert.match(nsi, /Rename "\$BackupDir" "\$INSTDIR"/);
+  // Hot update dropped only after the new install verifies.
+  assert.ok(nsi.indexOf('-Phase Python') <
+            nsi.indexOf('hotupdate\\current'),
+    'hotupdate removal after python phase');
+  // Uninstaller deletes only own files, never RMDir /r the folder.
+  const uninstall = nsi.slice(nsi.indexOf('Section "Uninstall"'));
+  assert.match(uninstall, /-Mode Uninstall -Root "\$INSTDIR"/);
+  assert.doesNotMatch(uninstall, /RMDir \/r "\$INSTDIR"/);
+  assert.match(uninstall, /RMDir "\$INSTDIR"/);
+  // Compile-time manifest requirement + unsafe folder guard.
+  assert.match(nsi, /distribution-manifest\.json \(run scripts/);
+  assert.match(nsi, /CheckInstallDirSafe/);
+  // Install-dir safety resolves the real folder (8.3 aliases,
+  // junctions, subst) before comparing, and rejects
+  // descendants of protected folders -- only the per-user
+  // Programs tree may be descended into.
+  assert.match(nsi, /CanonicalizeInstallPath/);
+  assert.match(nsi, /GetFinalPathNameByHandle/);
+  assert.match(nsi, /RejectProtectedDescendant \$ProtWinDir windir 0/);
+  assert.match(nsi, /RejectProtectedDescendant \$ProtProgramFiles programfiles 0/);
+  assert.match(nsi, /RejectProtectedDescendant \$ProtAppData appdata 0/);
+  assert.match(nsi, /RejectProtectedDescendant \$ProtLocal localappdata 1/);
+  assert.match(nsi, /RejectProtectedDescendant \$ProtProfile profile 1/);
+  assert.match(nsi, /CanonProtected \$LOCALAPPDATA \$ProtLocal/);
+  const helper = read('installer/distribution-files.ps1');
+  assert.match(helper, /obsolete or replaced/);
+  assert.match(helper, /non-app file\(s\) left in place/);
+  assert.match(helper, /Test-SafeRelativePath/);
+});
+
+test('infra: WebView2 version/health, offline honesty, phase split', () => {
+  const ps1 = read('installer/install-prerequisites.ps1');
+  assert.match(ps1, /WebView2MinVersion = \[version\]'120\.0\.0\.0'/);
+  assert.match(ps1, /Get-WebView2RuntimeInfo/);
+  assert.match(ps1, /msedgewebview2\.exe/);
+  assert.match(ps1, /present but not healthy/);
+  assert.match(ps1, /still not healthy/);
+  assert.match(ps1, /Evergreen BOOTSTRAPPER, not the runtime/);
+  assert.match(ps1, /ValidateSet\('All', 'Prerequisites', 'Python'\)/);
+  assert.match(ps1, /Version -ge \[version\]'1\.8\.0\.0'/);
+  const nsi = read('installer/LomaTunes.nsi');
+  assert.match(nsi, /only fully\s*\n; offline when a healthy WebView2/);
+});
+
+test('infra: distribution audit fails closed, bundle freshness, assets', () => {
+  const dist = read('scripts/prepare-distribution.ps1');
+  assert.match(dist, /throw 'dumpbin\.exe not found; PE dependency audit cannot run/);
+  assert.doesNotMatch(dist, /PE dependency audit skipped/);
+  assert.match(dist, /JS bundle is stale/);
+  assert.match(dist, /Bundle\\assets/);
+  assert.match(dist, /distribution-manifest\.mjs/);
+  const ffmpeg = read('tools/build-ffmpeg.ps1');
+  assert.match(ffmpeg, /objdump unavailable or produced no imports/);
+  assert.doesNotMatch(ffmpeg, /static-import check skipped/);
+});
+
+test('infra: Testing identity is exact exe name, version not hardcoded', () => {
+  const identity = read('native/LomaTunesPlayer/AppIdentity.h');
+  assert.match(identity, /L"LomaTunesTesting\.exe"/);
+  assert.match(identity, /CompareStringOrdinal/);
+  assert.doesNotMatch(identity, /find\(L"Testing"\)/);
+  assert.match(identity, /InstalledVersionDisplay/);
+  const cpp = read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
+  assert.doesNotMatch(cpp, /0\.1\.0Testing/);
+  assert.match(cpp, /InstalledVersionDisplay\(\)/);
+});
+
+test('infra: CI codegen gate, log paths, F11 gate, clip honesty', () => {
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /Codegen\/autolink sync gate/);
+  assert.match(workflow, /git diff --exit-code --ignore-cr-at-eol/);
+  assert.match(workflow, /distribution-manifest\.mjs write dist\/LomaTunes/);
+  assert.match(workflow, /Final distribution verification failed/);
+  assert.match(workflow, /LomaTunes Testing\\logs\\startup\.log/);
+  assert.match(workflow, /Videoclip diagnostic: NOT evidenced in CI/);
+  assert.match(workflow, /obsolete-app-file\.dll/);
+  assert.match(workflow, /user-keep\.txt/);
+  const checkUi = read('scripts/check-ui.ps1');
+  assert.match(checkUi, /\$AppName\\logs\\startup\.log/);
+  assert.doesNotMatch(checkUi, /LOCALAPPDATA\\LomaTunes\\logs/);
+  assert.match(checkUi, /F11 gate FAILED/);
+  assert.match(checkUi, /presenterAfter=fullscreen/);
+  assert.match(checkUi, /presenterAfter=overlapped/);
 });

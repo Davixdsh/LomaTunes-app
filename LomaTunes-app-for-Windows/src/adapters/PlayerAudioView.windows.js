@@ -11,6 +11,7 @@ import TrackArtwork from '../../../LomaTunes-app-for-Android/src/components/Trac
 import {backdropArtworkUrl} from '../../../LomaTunes-app-for-Android/src/utils/artworkUrl';
 import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
+import {trackForPlaylistSave} from '../../../LomaTunes-app-for-Android/src/utils/playbackMode';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
 import ArtistNameLink from '../../../LomaTunes-app-for-Android/src/components/ArtistNameLink';
 import useLomaMixTransition from '../../../LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition';
@@ -307,7 +308,7 @@ function PlayerAudioView({
         {playerSettingsMenu}
         <AddToPlaylistModal
           visible={showAddToPlaylist}
-          track={currentTrack}
+          track={trackForPlaylistSave(currentTrack, mediaType)}
           onClose={closeAddToPlaylist}
         />
       </Animated.View>

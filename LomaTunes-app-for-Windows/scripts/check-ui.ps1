@@ -409,7 +409,10 @@ if (-not (Click-Element $result 'first search result')) { Dump-Tree; exit 1 }
 $playDeadline = (Get-Date).AddSeconds(90)
 $firstPos = $null; $maxPos = 0; $duration = 0; $controlsSeen = $false
 $antibotBlocked = $false; $lastLoggedPos = $null
-$startupLog = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
+# The log lives under the app's own data folder: Testing reads
+# "LomaTunes Testing", never the main app's log (reading the
+# main log in Testing masked exactly the failures CI exists for).
+$startupLog = "$env:LOCALAPPDATA\$AppName\logs\startup.log"
 while ((Get-Date) -lt $playDeadline) {
   if (Test-Path $startupLog) {
     $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
@@ -486,6 +489,51 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 } else {
   Write-Host 'playback diagnostic: NOT evidenced in CI (position did not advance); manual playback test required'
 }
+
+# --- F11 fullscreen gate (hard) ---
+# F11 must toggle the native presenter to fullscreen and back,
+# proven by the app's own startup.log presenter lines (counted,
+# so a stale line from earlier in the run cannot pass it) plus a
+# bright frame in fullscreen. Videoclip first-frame is NOT gated
+# here: it needs a logged-in counterpart and non-antibot
+# extraction, neither available on the runner; the workflow
+# reports that honestly instead of claiming clip coverage.
+function Count-LogMatches([string]$Pattern) {
+  if (-not (Test-Path $startupLog)) { return 0 }
+  $text = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+  if (-not $text) { return 0 }
+  return ([regex]::Matches($text, $Pattern)).Count
+}
+function Wait-LogCount([string]$Pattern, [int]$MoreThan, [int]$Seconds = 15) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $deadline) {
+    if ((Count-LogMatches $Pattern) -gt $MoreThan) { return $true }
+    Start-Sleep -Milliseconds 700
+  }
+  return $false
+}
+$fsBefore = Count-LogMatches 'fullscreen presenterAfter=fullscreen'
+Focus-AppWindow
+[System.Windows.Forms.SendKeys]::SendWait('{F11}')
+if (-not (Wait-LogCount 'fullscreen presenterAfter=fullscreen' $fsBefore)) {
+  Write-Host 'F11 gate FAILED: presenter never became fullscreen'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-f11'; exit 1
+}
+Start-Sleep -Seconds 2
+if (-not (Assert-Bright 'fullscreen' 'ui-screenshot-f11')) { Dump-Tree; exit 1 }
+Write-Host 'F11 gate: fullscreen presenter evidenced in startup.log'
+$overBefore = Count-LogMatches 'fullscreen presenterAfter=overlapped'
+# No Bring-AppForward here: its ShowWindow(SW_MAXIMIZE) would
+# itself leave fullscreen, and the F11 below would re-enter it.
+$fsWin = Get-AppWindow
+if ($fsWin) { try { $fsWin.SetFocus(); Start-Sleep -Milliseconds 300 } catch {} }
+[System.Windows.Forms.SendKeys]::SendWait('{F11}')
+if (-not (Wait-LogCount 'fullscreen presenterAfter=overlapped' $overBefore)) {
+  Write-Host 'F11 gate FAILED: presenter never returned to overlapped'
+  Dump-Tree; Save-AppScreenshot 'ui-screenshot-f11-return'; exit 1
+}
+Start-Sleep -Seconds 1
+Write-Host 'F11 gate: returned to overlapped presenter'
 
 # LomaMix fade proof gate removed (Davi 2026-12-24: he tests the
 # fade manually; the pixel harness kept failing on the runner).

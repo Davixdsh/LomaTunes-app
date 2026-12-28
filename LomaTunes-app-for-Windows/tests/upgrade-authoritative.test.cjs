@@ -135,12 +135,13 @@ test('installer kill check fails closed and removals/files are verified', () => 
   assert.match(nsi, /Abort "\$\(installFailed\)"/);
   // No MessageBox-then-Abort double dialog for these failures.
   assert.doesNotMatch(nsi, /MessageBox MB_ICONSTOP/);
-  // Hot bundle removal verified before overwriting.
+  // Hot bundle removal verified, after the new install
+  // verifies (a failed install keeps app + hot update).
   assert.match(nsi,
     /RMDir \/r "\$LOCALAPPDATA\\\$\{DATADIRNAME\}\\hotupdate\\current"\s+IfFileExists/);
   assert.match(nsi, /hotupdate\\state\.json" 0 \+2/);
   // File errors and post-install version readback.
-  assert.match(nsi, /File \/r "\$\{DISTDIR\}\\\*\.\*"\s+IfErrors fileFailed/);
+  assert.match(nsi, /File \/r "\$\{DISTDIR\}\\\*\.\*"\s+IfErrors installFail/);
   assert.match(nsi, /findstr \/C:.*versionDisplay.*VERSIONDISPLAY/);
   assert.match(nsi, /ReadRegStr \$R6 HKCU "\$\{UNINSTKEY\}" "DisplayVersion"/);
   assert.match(nsi, /installed-version\.txt" r/);
@@ -150,8 +151,11 @@ test('installer kill check fails closed and removals/files are verified', () => 
       (nsi.match(new RegExp(`LangString ${name} `, 'g')) || []).length,
       9, name);
   }
-  // Uninstaller verifies removal before unregistering.
-  assert.match(nsi, /RMDir \/r "\$INSTDIR"\s+; Verify before unregistering/);
+  // Uninstaller removes only app-owned files (manifest helper)
+  // and verifies the exe is gone before unregistering; the
+  // chosen folder is never deleted recursively.
+  assert.match(nsi, /-Mode Uninstall -Root "\$INSTDIR"/);
+  assert.doesNotMatch(nsi, /RMDir \/r "\$INSTDIR"/);
 });
 
 test('defaults: explicit off survives, defaults only for unset fields', () => {

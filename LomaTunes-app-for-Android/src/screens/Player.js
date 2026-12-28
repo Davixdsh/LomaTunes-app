@@ -57,6 +57,9 @@ import { translateSegmentPosition, showMediaToggle as clipToggleVisible } from '
 import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { sameTrack, cleanArtistName } from '../services/artistService';
 import { restorePlayerQueueSession, savePlayerQueueSession } from '../services/playerQueueSession';
+import {
+  initialMediaTypeForTrack, isDirectClipTrack, getStickyMediaType,
+} from '../utils/playbackMode';
 import { getActiveProfileId } from '../services/profileService';
 import {
   formatStreamDebug,
@@ -227,7 +230,11 @@ export default function PlayerScreen({ route, navigation }) {
     ? Math.min(Math.max(0, Number(route.params?.initialIndex) || 0), initialQueue.length - 1)
     : 0;
   const initialTrack = route.params?.track || initialQueue[initialIndex] || null;
-  const initialMediaType = route.params?.initialMediaType === 'video' ? 'video' : 'audio';
+  // Explicit route mode, else the track's recorded/clip
+  // identity (history clip, OMV playlist slot): never force
+  // audio over a selected videoclip (audit items 1, 4-5).
+  const initialMediaType = initialMediaTypeForTrack(
+    initialTrack, route.params?.initialMediaType);
   // Returning via the now-playing brand: navigation reuses this route,
   // so the OLD params (the track that started the session) are still
   // here. When that track is the one already playing, this mount is a
@@ -713,6 +720,10 @@ export default function PlayerScreen({ route, navigation }) {
 
   const {
     loadAndPlay,
+    restartOrResumeCurrent,
+    cancelPendingFlipForUnmount,
+    getDesiredMediaType,
+    setDesiredMediaType,
     togglePlayPause,
     next,
     previous,
@@ -927,6 +938,9 @@ export default function PlayerScreen({ route, navigation }) {
       queueMetaRef.current.seedTrack = (savedAt >= 0 && saved.seedTrack) || existingTrack;
       queueMetaRef.current.radioSource = (savedAt >= 0 && saved.radioSource) || '';
       setQueueSource(queueMetaRef.current.radioSource);
+      // Sticky mode intent survives leaving/returning (item 73):
+      // presentation is audio outside, intent may still be video.
+      if (saved?.mediaType) setDesiredMediaType(saved.mediaType);
       queueMetaRef.current.generation += 1;
       beginIdentification(existingTrack);
       if (savedAt < 0 && queueAt < 0 && !isPlaylistQueue) rebuildQueueAround(existingTrack, 1, { preserveFuture: true });
@@ -940,9 +954,15 @@ export default function PlayerScreen({ route, navigation }) {
       setQueueIndex(initialIndex);
       queueRef.current = seedQueue;
       queueIndexRef.current = initialIndex;
+      // The queue's declared source (artist/playlist/...) is
+      // part of its identity: label and radio behaviour key
+      // on it, so it must land in both meta and state.
+      queueMetaRef.current.radioSource = route.params?.queueSource
+        || (initialQueue.length ? 'playlist' : '');
+      setQueueSource(queueMetaRef.current.radioSource);
       const kickOff = async () => {
         const queueBuild = initialQueue.length ? Promise.resolve() : rebuildQueueAround(initialTrack, 1, { preserveFuture: true });
-        await loadAndPlay(initialTrack, initialMediaType, { directVideo: initialMediaType === 'video' });
+        await loadAndPlay(initialTrack, initialMediaType, { directVideo: initialMediaType === 'video' && isDirectClipTrack(initialTrack), explicitMediaType: true });
         await queueBuild;
         scheduleQueuePrefetch();
       };
@@ -969,6 +989,7 @@ export default function PlayerScreen({ route, navigation }) {
       queueIndexRef.current = elseIndex;
       playlistQueueRef.current = savedElseAt >= 0
         ? savedElse.isPlaylistQueue : playlistQueueRef.current;
+      if (savedElse?.mediaType) setDesiredMediaType(savedElse.mediaType);
       queueMetaRef.current.seedKey = trackIdentityKey(existingTrack) || existingTrack.uri || null;
       queueMetaRef.current.seedTrack = existingTrack;
       queueMetaRef.current.generation += 1;
@@ -988,11 +1009,15 @@ export default function PlayerScreen({ route, navigation }) {
       detachPlayerSession();
       clearControlsTimer();
       lyricsVisibleRef.current = false;
-      if (mediaTypeRef.current === 'video') {
+      // Leaving mid-flip cancels the pending clip load instead
+      // of letting it stop/restart audio detached (item 89).
+      const flipCancelled = cancelPendingFlipForUnmount();
+      if (!flipCancelled && mediaTypeRef.current === 'video') {
         // Video is tied to this screen; return to aligned audio so
         // the miniplayer/autoplay keep a live engine outside.
-        mediaTypeChangeRef.current?.('audio');
-      } else if (videoRef.current) {
+        // Intent stays video for the return/advance (item 73).
+        mediaTypeChangeRef.current?.('audio', { preserveIntent: true });
+      } else if (!flipCancelled && videoRef.current) {
         videoRef.current.unloadAsync().catch(() => {});
         videoRef.current = null;
       }
@@ -1004,6 +1029,180 @@ export default function PlayerScreen({ route, navigation }) {
     // The route mounts once per track; callbacks use refs for the rest.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Route params while Player already exists in the stack
+  // (item 80): navigate() merges params into the mounted
+  // screen instead of remounting, so a new selection must be
+  // applied here or the old track keeps playing. Reattach
+  // params (now-playing bar) and unchanged selections are
+  // ignored; a different track/mode/queue loads explicitly.
+  const handledRouteParamsRef = useRef(route.params);
+  useEffect(() => {
+    if (handledRouteParamsRef.current === route.params) return;
+    handledRouteParamsRef.current = route.params;
+    const params = route.params || {};
+    const track = params.track || null;
+    const current = currentTrackRef.current;
+    // Reattach to the track that is actually current (now-playing
+    // bar): never a new selection, even if merged params still
+    // carry the stale seed track/queue from session start --
+    // reloading that seed restarted the old song.
+    if (params.reattachTrackUri && current?.uri === params.reattachTrackUri) return;
+    if (!track) return;
+    const mode = initialMediaTypeForTrack(track, params.initialMediaType);
+    const queue = Array.isArray(params.queue)
+      ? params.queue.filter(Boolean) : null;
+    const sameSelection = current && sameTrack(track, current);
+    if (sameSelection && params.reattachTrackUri
+        && current.uri === params.reattachTrackUri) return;
+    // Explicit re-selection of the track already current, in
+    // the mode already presenting, with no new queue: restart
+    // it if playing/ended, resume it if paused -- never a
+    // silent no-op that leaves a paused/ended track dead.
+    if (sameSelection && mode === mediaTypeRef.current && !queue) {
+      void restartOrResumeCurrent();
+      return;
+    }
+    const index = queue?.length
+      ? Math.min(Math.max(0, Number(params.initialIndex) || 0),
+        queue.length - 1)
+      : 0;
+    const seedQueue = queue?.length ? queue : [track];
+    // Snapshot the session being replaced: a selection that
+    // fails outright reverts queue/index/meta/identity to it
+    // instead of persisting the failed track as current.
+    const previous = {
+      queue: queueRef.current,
+      queueIndex: queueIndexRef.current,
+      isPlaylistQueue: playlistQueueRef.current,
+      seedKey: queueMetaRef.current.seedKey,
+      seedTrack: queueMetaRef.current.seedTrack,
+      radioSource: queueMetaRef.current.radioSource,
+      queueSource: queueMetaRef.current.radioSource,
+      track: current,
+      mediaType: mediaTypeRef.current,
+    };
+    setQueue(seedQueue);
+    setQueueIndex(index);
+    queueRef.current = seedQueue;
+    queueIndexRef.current = index;
+    playlistQueueRef.current = Boolean(queue?.length);
+    queueMetaRef.current.seedKey = trackIdentityKey(track) || track.uri || null;
+    queueMetaRef.current.seedTrack = track;
+    queueMetaRef.current.radioSource = params.queueSource
+      || (queue?.length ? 'playlist' : '');
+    setQueueSource(queueMetaRef.current.radioSource);
+    queueMetaRef.current.generation += 1;
+    currentTrackRef.current = track;
+    setCurrentTrack(track);
+    (async () => {
+      const build = queue?.length
+        ? Promise.resolve()
+        : rebuildQueueAround(track, 1, { preserveFuture: true });
+      const result = await loadAndPlay(track, mode, {
+        directVideo: mode === 'video' && isDirectClipTrack(track),
+        explicitMediaType: true,
+        autoplay: true,
+        newPlayInstance: true,
+      });
+      const failedOutright = result?.success === false
+        && ['load-failed', 'video-and-audio-failed',
+          'instrumental-and-original-failed'].includes(result.reason);
+      if (failedOutright && previous.track
+          && handledRouteParamsRef.current === params
+          && currentTrackRef.current
+          && sameTrack(currentTrackRef.current, track)) {
+        setQueue(previous.queue);
+        setQueueIndex(previous.queueIndex);
+        queueRef.current = previous.queue;
+        queueIndexRef.current = previous.queueIndex;
+        playlistQueueRef.current = previous.isPlaylistQueue;
+        queueMetaRef.current.seedKey = previous.seedKey;
+        queueMetaRef.current.seedTrack = previous.seedTrack;
+        queueMetaRef.current.radioSource = previous.radioSource;
+        setQueueSource(previous.queueSource);
+        queueMetaRef.current.generation += 1;
+        currentTrackRef.current = previous.track;
+        setCurrentTrack(previous.track);
+        requestLyrics(previous.track);
+        // Engine truth, as in loadQueueTrack's revert: only a
+        // previous track still loaded keeps playing state.
+        const engineTrack = getCurrentTrack();
+        const engineStatus = getPlaybackStatus();
+        const previousStillLoaded = engineStatus?.isLoaded === true
+          && engineTrack?.uri
+          && engineTrack.uri === previous.track.uri;
+        setVideoSource(null);
+        mediaTypeRef.current = 'audio';
+        setMediaType('audio');
+        if (previousStillLoaded) {
+          isPlayingRef.current = engineStatus.isPlaying === true;
+          setIsPlaying(engineStatus.isPlaying === true);
+          positionRef.current = engineStatus.position || 0;
+          setPosition(engineStatus.position || 0);
+          if (engineStatus.duration > 0) {
+            setDuration(engineStatus.duration);
+          }
+        } else {
+          isPlayingRef.current = false;
+          setIsPlaying(false);
+          positionRef.current = 0;
+          setPosition(0);
+        }
+        logEvent('PLAYER', 'Seleção falhou; sessão anterior revertida', {
+          level: 'warn', detail: { reason: result.reason },
+        });
+        return;
+      }
+      await build;
+      scheduleQueuePrefetch();
+    })().catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.params]);
+
+  // Sticky video intent + counterpart arriving late: the
+  // advance fell back to audio only because no clip was known
+  // yet; when the pair lands for the CURRENT slot, present
+  // the clip (aligned flip) instead of stranding the intent
+  // until the next track. Only on the absent -> present
+  // transition for this slot: a counterpart that was already
+  // there (and a flip already failed, or the user chose
+  // audio) never re-flips in a loop.
+  const counterpartSeenRef = useRef({ key: null, had: false });
+  useEffect(() => {
+    const slot = queue?.[queueIndex] || null;
+    const track = currentTrackRef.current;
+    if (!track) return;
+    const key = `${queueIndex}:${track.videoId || track.id || track.uri}`;
+    const hadCounterpart = Boolean(track.counterpart
+      || (slot && sameTrack(slot, track) && slot.counterpart));
+    const seen = counterpartSeenRef.current;
+    if (seen.key !== key) {
+      counterpartSeenRef.current = { key, had: hadCounterpart };
+      return;
+    }
+    if (!hadCounterpart || seen.had) {
+      seen.had = hadCounterpart;
+      return;
+    }
+    // Transient blockers do not consume the arrival: the
+    // effect re-runs when loading settles and flips then.
+    if (isLoadingRef.current || modeSwitchingRef.current) return;
+    seen.had = true;
+    if (getDesiredMediaType() !== 'video'
+        || mediaTypeRef.current !== 'audio'
+        || instrumentalMode) return;
+    // Attach the slot's pair to the playing copy first so the
+    // flip resolves the counterpart without a search.
+    if (!track.counterpart && slot?.counterpart) {
+      const merged = { ...track, counterpart: slot.counterpart };
+      currentTrackRef.current = merged;
+      setCurrentTrack(merged);
+    }
+    void handleMediaTypeChange('video', { preserveIntent: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentTrack, queue, queueIndex, mediaType, isLoading,
+    instrumentalMode]);
 
   useEffect(() => {
     if (currentTrack && isPlaying) restartControlsTimer();
@@ -1365,6 +1564,7 @@ export default function PlayerScreen({ route, navigation }) {
             seedTrack: queueMetaRef.current.seedTrack,
             isPlaylistQueue: playlistQueueRef.current,
             radioSource: queueMetaRef.current.radioSource || '',
+            mediaType: getStickyMediaType(),
           });
         }
       },

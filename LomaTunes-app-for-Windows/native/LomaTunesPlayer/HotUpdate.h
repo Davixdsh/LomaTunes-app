@@ -56,22 +56,126 @@ inline bool WriteTextFile(std::filesystem::path const& path,
   return static_cast<bool>(out);
 }
 
-// Only the JS bundle, the shared Python package and the manifest may
-// ever be replaced. Mirrors isAllowedHotUpdatePath in hotUpdateCore.cjs.
+// Only the JS bundle, its Metro assets, the shared Python package
+// and the manifest may ever be replaced. Mirrors
+// isAllowedHotUpdatePath in hotUpdateCore.cjs -- keep in lockstep.
 inline bool IsAllowedPath(std::string const& path) {
   if (path == "Bundle/index.windows.bundle" || path == "manifest.json") {
     return true;
+  }
+  auto isAlnum = [](char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= '0' && c <= '9');
+  };
+  const std::string assetsPrefix = "Bundle/assets/";
+  if (path.rfind(assetsPrefix, 0) == 0) {
+    std::string rest = path.substr(assetsPrefix.size());
+    if (rest.empty() || rest.back() == '/') return false;
+    // Safe segments, a real extension on the final segment, and
+    // no dot segment anywhere (traversal).
+    size_t segmentStart = 0;
+    bool lastSegmentHasExtension = false;
+    for (size_t i = 0; i <= rest.size(); ++i) {
+      if (i == rest.size() || rest[i] == '/') {
+        std::string segment = rest.substr(segmentStart, i - segmentStart);
+        // '@' is a safe segment character (Metro emits scoped
+        // packages, assets/node_modules/@scope/pkg/icon.png, and
+        // density suffixes, icon@2x.png): allowed inside a
+        // segment, and leading only as a scope marker directly
+        // followed by an alphanumeric -- never a bare "@", a
+        // dot segment, or a traversal shape.
+        bool const safeStart =
+            !segment.empty() &&
+            (isAlnum(segment.front()) ||
+             (segment.front() == '@' && segment.size() > 1 &&
+              isAlnum(segment[1])));
+        if (segment.empty() || segment == "." || segment == ".." ||
+            !safeStart) {
+          return false;
+        }
+        auto const dot = segment.rfind('.');
+        lastSegmentHasExtension =
+            dot != std::string::npos && dot + 1 < segment.size() &&
+            std::all_of(segment.begin() + dot + 1, segment.end(),
+                        isAlnum);
+        segmentStart = i + 1;
+      } else if (!isAlnum(rest[i]) && rest[i] != '.' && rest[i] != '_' &&
+                 rest[i] != '-' && rest[i] != '@') {
+        return false;
+      }
+    }
+    return lastSegmentHasExtension;
   }
   const std::string prefix = "python-app/ytdlp/";
   if (path.rfind(prefix, 0) != 0) return false;
   std::string name = path.substr(prefix.size());
   if (name.size() < 4 || name.substr(name.size() - 3) != ".py") return false;
-  for (char c : name.substr(0, name.size() - 3)) {
-    bool ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '_';
+  // Identifier segments (subpackages allowed), no empty segment.
+  std::string stem = name.substr(0, name.size() - 3);
+  if (stem.empty() || stem.front() == '/' || stem.back() == '/' ||
+      stem.find("//") != std::string::npos) {
+    return false;
+  }
+  for (char c : stem) {
+    bool ok = isAlnum(c) || c == '_' || c == '/';
     if (!ok) return false;
   }
   return true;
+}
+
+// Strict RFC 4648 base64 decode for binary payload files (Metro
+// assets). Rejects whitespace, bad padding and oversize input;
+// the JS side verified the SHA-256 of the decoded bytes before
+// sending, this only guarantees the transport is well-formed.
+inline bool DecodeBase64(std::string const& input, std::string& out,
+                         size_t maxBytes) {
+  if (input.empty() || input.size() % 4 != 0) return false;
+  auto valueOf = [](char c) -> int {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+  };
+  size_t padding = 0;
+  if (input.back() == '=') ++padding;
+  if (input.size() > 1 && input[input.size() - 2] == '=') ++padding;
+  // Padding only as the final one or two characters.
+  for (size_t i = 0; i + padding < input.size(); ++i) {
+    if (input[i] == '=') return false;
+  }
+  size_t decodedSize = input.size() / 4 * 3 - padding;
+  if (decodedSize == 0 || decodedSize > maxBytes) return false;
+  out.clear();
+  out.reserve(decodedSize);
+  for (size_t i = 0; i < input.size(); i += 4) {
+    int values[4];
+    for (int j = 0; j < 4; ++j) {
+      char c = input[i + j];
+      if (c == '=') {
+        if (i + 4 != input.size() || j < 2) return false;
+        values[j] = 0;
+      } else {
+        values[j] = valueOf(c);
+        if (values[j] < 0) return false;
+      }
+    }
+    unsigned int triple = (static_cast<unsigned int>(values[0]) << 18) |
+                          (static_cast<unsigned int>(values[1]) << 12) |
+                          (static_cast<unsigned int>(values[2]) << 6) |
+                          static_cast<unsigned int>(values[3]);
+    if (out.size() < decodedSize) {
+      out += static_cast<char>((triple >> 16) & 0xFF);
+    }
+    if (out.size() < decodedSize) {
+      out += static_cast<char>((triple >> 8) & 0xFF);
+    }
+    if (out.size() < decodedSize) {
+      out += static_cast<char>(triple & 0xFF);
+    }
+  }
+  return out.size() == decodedSize;
 }
 
 inline void WriteState(bool pending, int attempts) {
@@ -144,8 +248,8 @@ inline bool IsFingerprint(std::string const& value) {
 }
 
 inline std::filesystem::path ExeDirectory() {
-  wchar_t path[MAX_PATH]{};
-  if (!GetModuleFileNameW(nullptr, path, MAX_PATH)) return {};
+  std::wstring path = lomatunes_identity::ModulePath();
+  if (path.empty()) return {};
   return std::filesystem::path(path).parent_path();
 }
 
@@ -472,16 +576,41 @@ inline bool JsonStringField(std::string const& json, std::string const& key,
       case '\\': out += '\\'; break;
       case '"': out += '"'; break;
       case 'u': {
-        if (i + 4 > json.size()) return false;
-        unsigned int code = std::stoul(json.substr(i, 4), nullptr, 16);
-        i += 4;
-        if (code >= 0xD800 && code <= 0xDBFF && i + 6 <= json.size() &&
-            json[i] == '\\' && json[i + 1] == 'u') {
-          unsigned int low = std::stoul(json.substr(i + 2, 4), nullptr, 16);
-          if (low >= 0xDC00 && low <= 0xDFFF) {
-            code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
-            i += 6;
+        // Hand-parsed hex, never std::stoul: stoul throws on a
+        // non-hex escape (an uncaught throw here crashed the
+        // hot-update entry points on a malformed manifest) and
+        // silently accepts partial parses ("12zz" -> 0x12),
+        // leading spaces and signs. Exactly four hex digits,
+        // and surrogates only as a valid pair: a lone surrogate
+        // appended as CESU-8 is invalid UTF-8 downstream.
+        auto parseHex4 = [&json](size_t at, unsigned int& value) {
+          if (at + 4 > json.size()) return false;
+          value = 0;
+          for (size_t k = 0; k < 4; ++k) {
+            char const c = json[at + k];
+            unsigned int digit;
+            if (c >= '0' && c <= '9') digit = c - '0';
+            else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
+            else return false;
+            value = (value << 4) | digit;
           }
+          return true;
+        };
+        unsigned int code = 0;
+        if (!parseHex4(i, code)) return false;
+        i += 4;
+        if (code >= 0xD800 && code <= 0xDBFF) {
+          unsigned int low = 0;
+          if (i + 6 > json.size() || json[i] != '\\' ||
+              json[i + 1] != 'u' || !parseHex4(i + 2, low) ||
+              low < 0xDC00 || low > 0xDFFF) {
+            return false;
+          }
+          code = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
+          i += 6;
+        } else if (code >= 0xDC00 && code <= 0xDFFF) {
+          return false;  // lone low surrogate
         }
         AppendUtf8(out, code);
         break;
@@ -545,9 +674,24 @@ inline std::string HandleAction(std::string const& action,
       std::filesystem::remove(target, ec);
       return Result(true);
     }
+    // Per-file limit mirrors HOTUPDATE_LIMITS.maxFileBytes in
+    // hotUpdateCore.cjs; native enforces it again so a JS bug
+    // cannot stage an unbounded file.
+    constexpr size_t kMaxFileBytes = 32 * 1024 * 1024;
+    std::string contentBase64;
+    if (JsonStringField(payloadJson, "contentBase64", contentBase64)) {
+      std::string content;
+      if (!DecodeBase64(contentBase64, content, kMaxFileBytes)) {
+        return Result(false, ",\"error\":\"invalid base64 content\"");
+      }
+      return Result(WriteTextFile(target, content));
+    }
     std::string content;
     if (!JsonStringField(payloadJson, "content", content)) {
       return Result(false, ",\"error\":\"missing content\"");
+    }
+    if (content.empty() || content.size() > kMaxFileBytes) {
+      return Result(false, ",\"error\":\"content size out of range\"");
     }
     return Result(WriteTextFile(target, content));
   }
@@ -555,6 +699,8 @@ inline std::string HandleAction(std::string const& action,
     // Staging must be complete before it can become current.
     if (!std::filesystem::exists(
             root / L"staging" / L"Bundle" / L"index.windows.bundle", ec) ||
+        !std::filesystem::exists(
+            root / L"staging" / L"python-app" / L"ytdlp" / L"main.py", ec) ||
         !std::filesystem::exists(root / L"staging" / L"manifest.json", ec)) {
       return Result(false, ",\"error\":\"staging incomplete\"");
     }

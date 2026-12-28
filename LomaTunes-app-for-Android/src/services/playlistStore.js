@@ -90,9 +90,26 @@ export async function addTrackToLocalPlaylist(userId, playlistId, trackData) {
     incoming.docId = String(incoming.docId || incoming.id || incoming.uri || '');
     if (!incoming.docId) throw new Error('Música inválida.');
     const keys = new Set(trackIdentityKeys(incoming));
-    const duplicated = record.tracks.some(track =>
+    const existing = record.tracks.find(track =>
       trackIdentityKeys(track).some(key => keys.has(key)));
-    if (duplicated) {
+    if (existing) {
+      // Duplicate save still merges the version identity:
+      // saving while the clip plays updates an entry added
+      // earlier as audio (and vice versa), instead of the
+      // first save's mode winning forever.
+      let changed = false;
+      for (const field of ['playedMediaType', 'clipVideoId',
+        'audioVideoId', 'counterpart', 'musicVideoType',
+        'videoType', 'resultType']) {
+        if (incoming[field] && existing[field] !== incoming[field]) {
+          existing[field] = incoming[field];
+          changed = true;
+        }
+      }
+      if (changed) {
+        record.updatedAt = Date.now();
+        await saveRecord(scope, index, record);
+      }
       return { success: true, duplicated: true, playlistId, trackCount: record.tracks.length };
     }
     const lastAddedAt = record.tracks.reduce(

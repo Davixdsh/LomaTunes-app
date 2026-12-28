@@ -180,7 +180,7 @@ test('prefetch window, counterpart, extension and cache use the scheduler', () =
   assert.match(prefetch, /scheduleBackgroundWork/);
   assert.doesNotMatch(prefetch, /TASK_GAP_MS/);
   // Next lyrics queued with the window, not fired in parallel.
-  assert.match(prefetch, /label: `next-lyrics-\$\{task\.offset\}`/);
+  assert.match(prefetch, /label: `next-lyrics-\$\{offset\}`/);
   assert.doesNotMatch(prefetch, /firstAudio\) prefetchLyricsForTrack/);
   // Audio before lyrics before clip, by priority numbers.
   assert.match(prefetch, /PRIORITY\.LOW \+ 6 \+ task\.offset/);

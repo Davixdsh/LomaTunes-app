@@ -307,6 +307,15 @@ export function audioClipSegmentMap(track) {
 export function clipAvailability(track) {
   if (officialClipCounterpart(track)
       || officialAudioCounterpart(track)) return 'available';
+  // An OMV slot without a delivered counterpart is still its
+  // own clip: the identity itself suffices, no pair needed.
+  const primaryType = String(
+    track?.musicVideoType || track?.videoType || '')
+    .trim().toUpperCase();
+  if (primaryType.endsWith('_OMV')
+      && VIDEO_ID_PATTERN.test(String(track?.videoId || track?.id || ''))) {
+    return 'available';
+  }
   return 'unavailable';
 }
 

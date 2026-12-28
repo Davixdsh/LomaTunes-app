@@ -16,7 +16,7 @@ await test('a saved track plays its original audio without a catalog lookup',asy
 });
 await test('HLS container metadata survives extraction and the audio player receives m3u8',async()=>{
  const e=environment();e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,getCachedAudioSource:()=>studio};e.h.mocks['./prefetchService']={getPrefetchedStream:()=>null};
- e.h.bridge.getAudioStream=async()=>({success:true,url:'https://media.test/manifest?secret=hidden',ext:'mp4',protocol:'m3u8_native'});
+ e.h.bridge.getAudioStream=async(url)=>({success:true,url:'https://media.test/manifest?secret=hidden',ext:'mp4',protocol:'m3u8_native',video_id:(String(url).match(/[?&]v=([A-Za-z0-9_-]{11})/)||[])[1]});
  const result=await e.h.load('src/services/mediaService.js').playAudio(song());assert.equal(result.success,true);assert.equal(result.sound.source.overrideFileExtensionAndroid,'m3u8');
  const make=e.h.load('src/utils/streamMetadata.js').createPlaybackSource;
  assert.equal(make({url:'https://media.test/a',ext:'mp4',playback_ext:'m3u8'},'video').overrideFileExtensionAndroid,'m3u8');

@@ -80,7 +80,7 @@ test('Testing: no toggle, no fallback, failures surfaced', () => {
   assert.match(media, /lastEngineDiagnosticKey/);
   assert.match(media, /nativeCode: diag\.nativeCode/);
 
-  const metro = read(W + 'metro.config.js');
+  const metro = read(W + 'metro-resolver.cjs');
   assert.match(metro, /audioEngineService/);
   assert.match(metro, /audioEngine\.windows\.js/);
 });

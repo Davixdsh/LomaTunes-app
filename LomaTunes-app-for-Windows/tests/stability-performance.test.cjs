@@ -78,7 +78,7 @@ test('no remote account SDK, env inlining or build config remains', () => {
 test('profile adapter stays platform-neutral on windows', () => {
   const adapter = read('src/adapters/useProfileData.windows.js');
   assert.doesNotMatch(adapter, /configuração do APK/);
-  assert.match(read('metro.config.js'), /useProfileData\.windows\.js/);
+  assert.match(read('metro-resolver.cjs'), /useProfileData\.windows\.js/);
 });
 
 test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
@@ -88,7 +88,7 @@ test('0.5.3 CPU: prefetch window, breaker, scaleX, memo, throttles', () => {
   // global 5min breaker on PROVIDER_BLOCKED/AUTH; retryAttempts
   // reset only for a different window key.
   const prefetch = android('src/services/prefetchService.js');
-  assert.match(prefetch, /Clip tasks after every audio task/);
+  assert.match(prefetch, /priority: mediaType === mode/);
   assert.match(prefetch, /\? '720p' : null/);
   assert.match(android('src/services/prefetchBackoff.js'), /CIRCUIT_BREAKER_MS = 5 \* 60 \* 1000/);
   assert.match(prefetch, /tripCircuitBreaker\(result\?\.code\)/);

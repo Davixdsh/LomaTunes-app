@@ -52,8 +52,21 @@ struct LomaTunesVideoViewComponentView
 
  private:
   void ApplyProps();
-  void ApplyVisibility();
+  // Returns the ack: the opacity actually read back equals the
+  // desired state. The engine retries until acked.
+  bool ApplyVisibility();
   winrt::fire_and_forget CreateCoreAsync();
+  // Core-ready tail shared by the create path and the
+  // ensure-core contention recovery (a core that exists after
+  // EnsureCoreWebView2Async threw is attached, not retried
+  // against a second environment it can never switch to).
+  void AttachCreatedCore();
+  // Core creation is gated on mounted + sized + in the XAML
+  // tree (Loaded/XamlRoot), with a bounded fallback; creating
+  // the core in a 0-height, unparented element is a proven
+  // grey-surface shape.
+  void MaybeCreateCore(const char* source) noexcept;
+  void TeardownOnUi() noexcept;
   void ApplyFrameSize();
   // Shared by the codegen UpdateLayoutMetrics handler and the
   // ComponentView.LayoutMetricsChanged event subscription: Davi's
@@ -90,7 +103,23 @@ struct LomaTunesVideoViewComponentView
   // Last raw frame logged (either source), so 1366x0 / 0x0 frames
   // are visible once instead of flooding or vanishing silently.
   std::string m_lastRawFrameLog;
+  // Weak: the ComponentView owns us through UserData; a strong
+  // reference would cycle. Used at teardown to close the RNW
+  // ChildSiteLink explicitly (RNW 0.85.4 exposes Connect +
+  // ChildSiteLink, no Disconnect).
+  winrt::weak_ref<winrt::Microsoft::ReactNative::Composition::
+                      ContentIslandComponentView>
+      m_componentView;
+  bool m_mounted = false;
+  bool m_elementLoaded = false;
+  bool m_coreCreationStarted = false;
+  bool m_coreGateFallbackArmed = false;
+  int m_coreGateFallbackAttempts = 0;
+  int64_t m_lastSizeLogWidth = -1;
+  int64_t m_lastSizeLogHeight = -1;
   winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker m_destroying;
+  winrt::Microsoft::ReactNative::ComponentView::Mounted_revoker m_mountedRevoker;
+  winrt::Microsoft::ReactNative::ComponentView::Unmounted_revoker m_unmountedRevoker;
   winrt::Microsoft::ReactNative::ComponentView::
       LayoutMetricsChanged_revoker m_layoutMetricsChanged;
   winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;

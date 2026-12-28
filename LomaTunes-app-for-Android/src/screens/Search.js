@@ -31,6 +31,7 @@ import { youtubeArtist } from '../native/YtDlpBridge';
 import { normalizeName } from '../services/artistService';
 import { recordRecommendationSignal } from '../services/recommendationProfileService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
+import { initialMediaTypeForTrack } from '../utils/playbackMode';
 import {
   logEvent,
   startOperation,
@@ -297,11 +298,12 @@ export default function SearchScreen({ navigation, route }) {
     prefetchLyricsForTrack(track).catch(() => {});
     // Navigate to the Player that manages audio (avoids duplication with mediaService).
     // A picked clip opens straight in video mode, playing that exact video.
-    if (searchModeRef.current === 'video') {
-      navigation.navigate('Player', { track, initialMediaType: 'video' });
-    } else {
-      navigation.navigate('Player', { track });
-    }
+    navigation.navigate('Player', {
+      track,
+      initialMediaType: searchModeRef.current === 'video'
+        ? 'video' : initialMediaTypeForTrack(track),
+      queue: null, initialIndex: 0, reattachTrackUri: null,
+    });
   };
 
   /**

@@ -26,7 +26,8 @@ const proc = src.slice(src.indexOf('LRESULT CALLBACK WindowSubclassProc(HWND hwn
 test('subclass covers the whole own window tree, not just the parent', () => {
   assert.match(src, /void SubclassWindowTree\(HWND root\)/);
   assert.match(src, /EnumChildWindows\(/);
-  assert.match(src, /SetWindowSubclass\(child, WindowSubclassProc, 1, 0\)/);
+  assert.match(src, /SetWindowSubclass\(child, WindowSubclassProc, kLomaSubclassId, 0\)/);
+  assert.match(src, /kLomaSubclassId = 0x4C4F4D41/);
   // New children, activation and show/presenter changes re-cover
   // the tree, coalesced on the dispatcher.
   assert.match(proc, /WM_PARENTNOTIFY/);
@@ -50,10 +51,10 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
   // Every path funnels through HandleFullscreenKey: presses
   // queue typed (Esc stays exit-only, revalidated at drain),
   // deferred off the proc; a failed post drops the press.
-  assert.match(proc, /HandleFullscreenKey\(wParam == VK_ESCAPE\)/);
-  const handle = src.slice(src.indexOf('bool HandleFullscreenKey(bool escape)'),
+  assert.match(proc, /HandleFullscreenKey\(wParam == VK_ESCAPE, 1\)/);
+  const handle = src.slice(src.indexOf('bool HandleFullscreenKey(bool escape, int source = 0)'),
     src.indexOf('// Own-window paths only'));
-  assert.match(handle, /if \(!QueueFullscreenKey\(escape\)\) return true;/);
+  assert.match(handle, /if \(!QueueFullscreenKey\(escape, source\)\) return true;/);
   assert.match(handle, /PostToUi\(g_toggleQueued, \[\] \{ DrainPendingToggles\(\); \}\)/);
   assert.match(handle, /DropLastFullscreenKey\(\);\s+return false;/);
   assert.match(src, /while \(DequeueFullscreenKey\(escape\)\)/);
@@ -61,7 +62,7 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
   // WebView2 page path kept: focus inside the clip surface is in
   // another process, unreachable by subclass and thread hook.
   assert.match(src, /SetFullscreenKeyCallback\(/);
-  assert.match(src, /if \(escape && !isFullscreen\) return false;\s+return HandleFullscreenKey\(escape\);/);
+  assert.match(src, /if \(escape && !isFullscreen\) return false;\s+return HandleFullscreenKey\(escape, 3\);/);
   // No global/low-level keyboard hook, ever: the only hook
   // installed is WH_GETMESSAGE on this UI thread (below).
   assert.doesNotMatch(src, /SetWindowsHookExW\(WH_KEYBOARD/);
@@ -80,7 +81,7 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
 test('no white/grey borders: dark erase + bounded correction + surface bounce', () => {
   // Uncovered client area paints #121212, never the white class
   // brush; per-window erase, no shared class mutation.
-  assert.match(proc, /message == WM_ERASEBKGND && root == g_mainHwnd/);
+  assert.match(proc, /message == WM_ERASEBKGND && hwnd == g_mainHwnd/);
   assert.match(proc, /CreateSolidBrush\(RGB\(0x12, 0x12, 0x12\)\)/);
   assert.match(proc, /FillRect\(reinterpret_cast<HDC>\(wParam\), &client, darkBrush\)/);
   assert.doesNotMatch(src, /SetClassLongPtrW\(/);
@@ -150,7 +151,7 @@ test('WH_GETMESSAGE hook is own-UI-thread only and consumes handled keys', () =>
   // meaning); a handled press is consumed so it cannot also
   // reach JS, and the chain always continues.
   assert.match(hook, /bool const escape = msg->wParam == VK_ESCAPE;/);
-  assert.match(hook, /if \(\(!escape \|\| isFullscreen\) && HandleFullscreenKey\(escape\)\)/);
+  assert.match(hook, /if \(\(!escape \|\| isFullscreen\) && HandleFullscreenKey\(escape, 2\)\)/);
   assert.match(hook, /msg->message = WM_NULL;/);
   assert.match(hook, /return CallNextHookEx\(g_getMessageHook, code, wParam, lParam\);/);
   // No presenter/window/file work inline in the hook: it only
@@ -159,31 +160,35 @@ test('WH_GETMESSAGE hook is own-UI-thread only and consumes handled keys', () =>
 });
 
 test('QueueFullscreenKey dedupes one press reported twice (~150ms)', () => {
-  const queue = src.slice(src.indexOf('bool QueueFullscreenKey(bool escape) {'),
+  const queue = src.slice(src.indexOf('bool QueueFullscreenKey(bool escape, int source) {'),
     src.indexOf('bool DequeueFullscreenKey'));
   assert.match(queue, /GetTickCount64\(\)/);
-  assert.match(queue, /g_lastFullscreenKeyEscape == escape/);
-  assert.match(queue, /now - g_lastFullscreenKeyTick < kFullscreenKeyDedupeMs/);
+  assert.match(queue, /g_fullscreenKeyDedupe\.Accept\(\s+escape, source,/);
+  assert.doesNotMatch(queue, /g_lastFullscreenKey/);
   assert.match(queue, /return false;/);
   const drop = src.slice(src.indexOf('void DropLastFullscreenKey() {'),
     src.indexOf('void DrainPendingToggles()'));
   // A failed post clears the mark: the second report of that
   // press must queue for real, not be deduped away.
-  assert.match(drop, /g_lastFullscreenKeyValid = false;/);
+  assert.match(drop, /g_fullscreenKeyDedupe\.Invalidate\(\);/);
+  // Key-up releases into a tombstone, never clears the mark.
+  assert.match(queue, /g_fullscreenKeyDedupe\.Release\(escape\);/);
   // Behavioral transcription of the queue/dedupe/drop rules,
   // tied to the C++ window constant read from the source.
-  const windowMs = Number(
-    src.match(/kFullscreenKeyDedupeMs = (\d+);/)[1]);
+  const windowMs = Number(fs.readFileSync(path.join(root,
+    'native/LomaTunesPlayer/WebVideoPolicy.h'), 'utf8')
+    .match(/kWindowMs = (\d+);/)[1]);
   assert.equal(windowMs, 150);
   let now = 0;
   const pending = [];
   let last = null;
-  const queueKey = (escape) => {
-    if (last && last.escape === escape && now - last.tick < windowMs) {
+  const queueKey = (escape, source = 2) => {
+    if (last && last.escape === escape && last.source !== source &&
+        now - last.tick < windowMs) {
       return false;
     }
     pending.push(escape);
-    last = {escape, tick: now};
+    last = {escape, source, tick: now};
     return true;
   };
   const dropLast = () => {
@@ -194,7 +199,7 @@ test('QueueFullscreenKey dedupes one press reported twice (~150ms)', () => {
   // One F11 press reported by hook + subclass: queued once.
   assert.equal(queueKey(false), true);
   now = 40;
-  assert.equal(queueKey(false), false, 'duplicate report dropped');
+  assert.equal(queueKey(false, 1), false, 'duplicate report dropped');
   assert.deepEqual(pending, [false]);
   // A different key inside the window still queues typed.
   now = 60;
@@ -211,4 +216,24 @@ test('QueueFullscreenKey dedupes one press reported twice (~150ms)', () => {
   assert.deepEqual(pending, [false, true, true]);
   assert.equal(queueKey(false), true, 're-report after drop queues');
   assert.deepEqual(pending, [false, true, true, false]);
+  // Same source fast repeat is a real second press; a report
+  // of it from another source inside the window is not.
+  now += 10;
+  assert.equal(queueKey(false, 2), true, 'same-source repeat queues');
+  now += 10;
+  assert.equal(queueKey(false, 1), false, 'cross-source duplicate dropped');
+  assert.deepEqual(pending, [false, true, true, false, false]);
+  // Key-up tombstone: the mark survives release, so a late
+  // other-source duplicate inside the window stays dropped
+  // while a same-source fast second tap queues.
+  const releaseKey = (escape) => {
+    if (last && last.escape === escape) last.released = true;
+  };
+  releaseKey(false);
+  now += 10;
+  assert.equal(queueKey(false, 1), false,
+    'late duplicate after key-up dropped');
+  assert.equal(queueKey(false, 2), true,
+    'same-source second tap after key-up queues');
+  assert.deepEqual(pending, [false, true, true, false, false, false]);
 });

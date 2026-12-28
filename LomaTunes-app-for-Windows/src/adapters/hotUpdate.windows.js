@@ -16,8 +16,9 @@ import {
   HOTUPDATE_MANIFEST_URL,
   decideUpdate,
   hotUpdateFileUrl,
-  sha256Hex,
-  utf8Bytes,
+  isTextHotUpdatePath,
+  sha256Bytes,
+  base64Encode,
   describeInstalledHotUpdate,
 } from '../services/hotUpdateCore.cjs';
 
@@ -25,6 +26,99 @@ export function isHotUpdateAvailable() {
   return appIdentity?.testing === true &&
     NativeLomaTunesPython != null &&
     typeof NativeLomaTunesPython.hotUpdate === 'function';
+}
+
+/**
+ * UTF-8 decode without TextDecoder: Hermes (RNW) does not
+ * guarantee the global, and a ReferenceError here would break
+ * every hot update carrying a text payload (the JS bundle /
+ * Python sources). WHATWG-shaped: a leading BOM is dropped,
+ * invalid/truncated sequences become U+FFFD consuming the
+ * maximal valid subpart, overlong forms and surrogates are
+ * rejected. Code units are flushed in chunks so a multi-MB
+ * bundle never builds one giant argument list or string by
+ * quadratic concatenation.
+ */
+export function decodeUtf8(bytes) {
+  const parts = [];
+  let chunk = [];
+  const push = (codeUnit) => {
+    chunk.push(codeUnit);
+    if (chunk.length >= 8192) {
+      parts.push(String.fromCharCode.apply(null, chunk));
+      chunk = [];
+    }
+  };
+  const pushCodePoint = (codePoint) => {
+    if (codePoint < 0x10000) {
+      push(codePoint);
+    } else {
+      const value = codePoint - 0x10000;
+      push(0xd800 + (value >> 10));
+      push(0xdc00 + (value & 0x3ff));
+    }
+  };
+  let index = 0;
+  // Drop one leading BOM, as TextDecoder('utf-8') does.
+  if (bytes.length >= 3
+      && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    index = 3;
+  }
+  while (index < bytes.length) {
+    const lead = bytes[index];
+    if (lead < 0x80) {
+      push(lead);
+      index += 1;
+      continue;
+    }
+    let needed;
+    let codePoint;
+    let lower = 0x80;
+    let upper = 0xbf;
+    if (lead >= 0xc2 && lead <= 0xdf) {
+      needed = 1;
+      codePoint = lead & 0x1f;
+    } else if (lead >= 0xe0 && lead <= 0xef) {
+      needed = 2;
+      codePoint = lead & 0x0f;
+      if (lead === 0xe0) lower = 0xa0; // no overlong
+      if (lead === 0xed) upper = 0x9f; // no surrogates
+    } else if (lead >= 0xf0 && lead <= 0xf4) {
+      needed = 3;
+      codePoint = lead & 0x07;
+      if (lead === 0xf0) lower = 0x90; // no overlong
+      if (lead === 0xf4) upper = 0x8f; // <= U+10FFFF
+    } else {
+      push(0xfffd);
+      index += 1;
+      continue;
+    }
+    let consumed = 1;
+    let valid = true;
+    for (let offset = 1; offset <= needed; offset += 1) {
+      const continuation = bytes[index + offset];
+      const min = offset === 1 ? lower : 0x80;
+      const max = offset === 1 ? upper : 0xbf;
+      if (continuation === undefined
+          || continuation < min || continuation > max) {
+        valid = false;
+        break;
+      }
+      codePoint = (codePoint << 6) | (continuation & 0x3f);
+      consumed += 1;
+    }
+    if (valid) {
+      pushCodePoint(codePoint);
+      index += needed + 1;
+    } else {
+      // One replacement for the maximal valid subpart; the
+      // offending byte is reprocessed on the next pass.
+      push(0xfffd);
+      index += consumed;
+    }
+  }
+  if (chunk.length) parts.push(String.fromCharCode.apply(null, chunk));
+  return parts.join('');
 }
 
 async function native(action, payload = {}) {
@@ -106,12 +200,22 @@ export async function checkAndApplyHotUpdate(onStatus = () => {}) {
     if (!fileResponse.ok) {
       throw new Error(`Download falhou (${fileResponse.status}): ${file.path}`);
     }
-    const content = await fileResponse.text();
-    if (utf8Bytes(content).length !== file.size ||
-        sha256Hex(content) !== file.sha256) {
+    // Bytes, not text: Metro assets are binary and a text()
+    // round-trip would corrupt them (and fail the hash). Text
+    // payloads (bundle/Python) are decoded only after the exact
+    // downloaded bytes verify; assets travel base64 to native.
+    const bytes = new Uint8Array(await fileResponse.arrayBuffer());
+    if (bytes.length !== file.size || sha256Bytes(bytes) !== file.sha256) {
       throw new Error(`Integridade não confere: ${file.path}`);
     }
-    downloads.push({path: file.path, content});
+    if (isTextHotUpdatePath(file.path)) {
+      downloads.push({
+        path: file.path,
+        content: decodeUtf8(bytes),
+      });
+    } else {
+      downloads.push({path: file.path, contentBase64: base64Encode(bytes)});
+    }
   }
   onStatus('Aplicando arquivos…');
   await native('prepareStaging');

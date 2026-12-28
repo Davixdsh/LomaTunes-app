@@ -334,6 +334,16 @@ function normalizeStatus(raw) {
     videoWidth: Math.max(0, Number(status.videoWidth) || 0),
     videoHeight: Math.max(0, Number(status.videoHeight) || 0),
     httpStatus: Math.max(0, Number(status.httpStatus) || 0),
+    // Versioned status contract + Fabric surface ack (audit
+    // 125/127): absent on older native builds = schema 0, all
+    // ack flags false; consumers must not infer mount from load.
+    schemaVersion: Math.max(0, Number(status.schemaVersion) || 0),
+    surfaceMounted: status.surfaceMounted === true,
+    coreReady: status.coreReady === true,
+    pageReady: status.pageReady === true,
+    surfaceVisible: status.surfaceVisible === true,
+    mouseActivityMs: Math.max(0, Number(status.mouseActivityMs) || 0),
+    cursorHidden: status.cursorHidden === true,
     error,
     errorCode: idleEngineNotLoaded ? null : status.errorCode || null,
     audioEngine: status.audioEngine === true,

@@ -32,6 +32,15 @@ import { officialClipCounterpart, officialAudioCounterpart, audioClipSegmentMap,
 import { createFinishGuard, isAtTrackEnd, reanchorPosition } from '../../utils/playbackClock';
 import { createPlaybackSource, sameVideoUri } from '../../utils/streamMetadata';
 import { createVideoLoadGate } from '../../utils/videoLoadGate';
+import {
+  isDirectClipTrack,
+  trackVideoId,
+  preferredQueueMediaType,
+  getStickyMediaType,
+  setStickyMediaType,
+  isSpuriousFinish,
+  classifyPlaybackStatus,
+} from '../../utils/playbackMode';
 import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../../services/diagnosticsService';
 import {
   createStreamDiagnostic,
@@ -89,6 +98,7 @@ const ALTERNATE_VIDEO_CODES = new Set([
   'PYTHON_ERROR', 'INNERTUBE_PROVIDER_BLOCKED', 'INNERTUBE_AUTH_REQUIRED',
   'INNERTUBE_TIMEOUT', 'INNERTUBE_EXTRACTION_ERROR', 'STREAM_TIMEOUT',
   'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT',
+  'PLAYER_FIRST_FRAME_TIMEOUT',
 ]);
 
 /**
@@ -111,7 +121,8 @@ export function isWindowsVideoRecoveryError(diagnostic, error) {
     || code === 'NETWORK_ERROR' || code === 'WEBVIDEO_NETWORK_ERROR'
     || code === 'WEBVIDEO_DECODE_ERROR' || code === 'STREAM_URL_EXPIRED'
     || code === 'STREAM_TIMEOUT' || code === 'STREAM_INCOMPATIBLE_FORMAT'
-    || code === 'PLAYER_LOAD_ERROR' || code === 'PLAYER_LOAD_TIMEOUT');
+    || code === 'PLAYER_LOAD_ERROR' || code === 'PLAYER_LOAD_TIMEOUT'
+    || code === 'PLAYER_FIRST_FRAME_TIMEOUT');
 }
 
 /**
@@ -265,6 +276,46 @@ export default function usePlayerPlayback({
   // menu check mark.
   const [instrumentalMode, setInstrumentalModeState] = useState(isInstrumentalMode());
   useEffect(() => onInstrumentalModeChange(setInstrumentalModeState), []);
+  // Sticky mode intent of this queue session (audit items 6,
+  // 73-74): next/previous/queue click/natural end present the
+  // mode the user chose; a track without a clip or a failed
+  // clip falls back to audio for that track only and never
+  // demotes the intent. Mirrored to the module session so
+  // leaving/returning (detached miniplayer) keeps it.
+  const desiredMediaTypeRef = useRef(
+    mediaTypeRef.current === 'video' ? 'video' : getStickyMediaType());
+  const setDesiredMediaType = useCallback((mode) => {
+    if (mode !== 'video' && mode !== 'audio') return;
+    desiredMediaTypeRef.current = mode;
+    setStickyMediaType(mode);
+  }, []);
+  // Post-load video recovery is attempted once per track+mode;
+  // a second failure falls back to audio instead of looping.
+  const videoRecoveryKeyRef = useRef('');
+  const modeSwitchTargetRef = useRef(null);
+  // Ownership token for the mode-switch guard: a cancelled
+  // flip's finally must not clear the guard of a NEWER flip
+  // started after returning to the Player.
+  const modeSwitchTokenRef = useRef(0);
+  // Latest loadAndPlay for callbacks with narrow deps (cancel
+  // flip): loadAndPlay is recreated per render and closes over
+  // state, so a captured copy can go stale.
+  const loadAndPlayRef = useRef(null);
+  // Count each physical play once (audit item 81): flips and
+  // retries of the same queue slot share the session key, and
+  // musicService refreshes the recorded mode without recounting.
+  const playEpochRef = useRef(Date.now());
+  const reportPlayOnce = useCallback((track, mode, clipVideoId) => {
+    if (!userIdRef.current || !track) return;
+    const slot = queueIndexRef.current;
+    const identity = track.videoId || track.id || track.uri || '';
+    reportPlay(userIdRef.current, {
+      ...track,
+      playedMediaType: mode,
+      clipVideoId: clipVideoId || track.clipVideoId || null,
+      playSessionKey: `${playEpochRef.current}:${slot}:${identity}`,
+    });
+  }, []);
   const applyIdentifiedTrack = useCallback((identifiedTrack) => {
     if (!identifiedTrack || !identifiedTrack.uri) return;
     setCurrentTrack((prev) => {
@@ -456,7 +507,7 @@ export default function usePlayerPlayback({
         callbacks.markTrackPlayed?.(nextTrack);
         callbacks.beginIdentification?.(nextTrack);
         Promise.resolve(callbacks.onTrackSelected?.(nextTrack)).catch(() => {});
-        if (userIdRef.current) reportPlay(userIdRef.current, nextTrack);
+        reportPlayOnce(nextTrack, 'audio');
         const songKey = recommendationSongKey(nextTrack);
         if (songKey !== lastSignalledSongKey) {
           recordRecommendationSignal({ type: 'play', track: nextTrack });
@@ -494,7 +545,14 @@ export default function usePlayerPlayback({
       mediaType: mediaTypeRef.current,
     };
     if (settings.audioTransitionMode === 'off'
-      || mediaTypeRef.current !== 'audio') {
+      || mediaTypeRef.current !== 'audio'
+      // Sticky video intent with an audio fallback sounding:
+      // Crossfade is audio-only and its promotion would present
+      // the next track as audio, ignoring the intent (item 75).
+      // The natural-end advance presents the clip instead.
+      // Curve/planner/mixer untouched -- mode integration only.
+      || (desiredMediaTypeRef.current === 'video'
+        && !isInstrumentalMode())) {
       return { settings, args: null, selection,
         skipReason: settings.audioTransitionMode === 'off'
           ? 'mode-off' : 'video-mode' };
@@ -661,6 +719,10 @@ export default function usePlayerPlayback({
   const prepareInstrumentalWindow = useCallback(() => {
     const current = currentTrackRef.current;
     if (!current || isLoadingRef.current) return;
+    // In video mode with instrumental off the search only
+    // competes for the single bridge with the clip (item 92);
+    // enabling instrumental from the clip prepares on demand.
+    if (mediaTypeRef.current === 'video' && !isInstrumentalMode()) return;
     const jobs = [{ track: current, priority: PRIORITY.HIGH + 2 }];
     if (isInstrumentalMode()) {
       const nextTrack = (queueRef.current || [])[queueIndexRef.current + 1];
@@ -870,6 +932,11 @@ export default function usePlayerPlayback({
     const desiredPlayback = opts.autoplay === true ? true : (opts.shouldPlay ?? modeSwitchSeekRef.current?.shouldPlay ?? true);
     desiredPlayingRef.current = desiredPlayback;
     if (opts.autoplay === true) modeSwitchSeekRef.current = null;
+    // Explicit selection intent is remembered even when this
+    // track falls back to audio (item 74).
+    if (opts.explicitMediaType === true) {
+      setDesiredMediaType(requestedMediaType);
+    }
     // Milestone of the total time until playback starts ([TOTAL] diagnostics).
     const loadStartedAtMono = monotonicNowMs();
     if (!isRetry) hasRetriedRef.current = 0;
@@ -999,14 +1066,25 @@ export default function usePlayerPlayback({
         // videoclipe" then starts immediately instead of searching and
         // extracting only now. Direct picks, excluded retries and
         // cache-invalidated reloads always resolve fresh.
-        const prefetchedVideo = opts.directVideo !== true && !opts.excludedVideoId
+        // A clip identity track (OMV slot, Clipes pick, history
+        // clip) resolves as itself even without a counterpart
+        // pair (items 4-5); only an ATV slot needs the pair.
+        // A direct clip needs a valid video id of its own
+        // (field or watch URI): an OMV stamp / directVideo flag
+        // on a doc-id track must not resolve as itself.
+        const directClipId = trackVideoId(track)
+          || (String(track?.uri || '').match(
+            /[?&]v=([A-Za-z0-9_-]{11})/) || [])[1] || '';
+        const directClip = Boolean(directClipId)
+          && (opts.directVideo === true || isDirectClipTrack(track));
+        const prefetchedVideo = !opts.excludedVideoId
           && opts.cacheInvalidated !== true
           ? getPrefetchedStream(track, 'video')
           : null;
-        videoResolution = opts.directVideo === true && !opts.excludedVideoId && track?.uri
-          ? { uri: track.uri, videoId: track.videoId || track.id || null, kind: 'selected', fallback: false }
-          : prefetchedVideo?.resolvedSource?.uri
-            ? prefetchedVideo.resolvedSource
+        videoResolution = prefetchedVideo?.resolvedSource?.uri
+          ? prefetchedVideo.resolvedSource
+          : directClip && !opts.excludedVideoId && track?.uri
+            ? { uri: track.uri, videoId: directClipId, kind: 'selected', fallback: false }
             : await resolveVideoSource(track, { excludedVideoId: opts.excludedVideoId });
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         if (!videoResolution?.uri || videoResolution.fallback) {
@@ -1080,10 +1158,25 @@ export default function usePlayerPlayback({
         }
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
         videoStreamMediaUrlRef.current = videoUri;
-        const videoPayload = createPlaybackSource(videoStream, 'video', track);
+        // Clip identity/duration ride into the source (items
+        // 84-85): trackId is the clip's, duration the clip's.
+        const clipCounterpart = officialClipCounterpart(track);
+        const videoPayload = createPlaybackSource(videoStream, 'video', {
+          ...track,
+          videoId: videoResolution.videoId || track.videoId || track.id,
+          clipVideoId: videoResolution.videoId || null,
+          durationMs: clipCounterpart?.durationMs
+            || (isDirectClipTrack(track)
+              ? parseTrackDurationMs(track) : 0),
+        });
         if (videoStream.refreshOperationId) videoPayload.refreshOperationId = videoStream.refreshOperationId;
-        const gate = createVideoLoadGate();
-        gate.generation = generation;
+        // Staged gate (item 10): isLoaded alone never declares
+        // success or stops the audio -- a presented first frame
+        // is required while playing, each stage watchdogged.
+        const gate = createVideoLoadGate({
+          generation,
+          requireFirstFrame: desiredPlayback !== false,
+        });
         pendingVideoLoadRef.current = gate;
         // Aligned position goes INTO the load, not only in a seek after
         // MediaOpened: opening at the aligned position keeps the flip
@@ -1378,7 +1471,29 @@ export default function usePlayerPlayback({
         detail: { mediaType: requestedMediaType, retryAttempt },
       });
 
-      if (userIdRef.current) reportPlay(userIdRef.current, track);
+      // Explicit selections/flips set the sticky intent; queue
+      // advances and internal fallbacks never demote it.
+      if (opts.explicitMediaType === true) {
+        setDesiredMediaType(requestedMediaType);
+      }
+      if (requestedMediaType === 'video') {
+        // One recovery attempt per track slot: a successful
+        // ALTERNATE (recovery) load must not clear the key, or
+        // its next post-load failure earns another recovery and
+        // the clip loops alternate -> error -> alternate. Only
+        // a fresh non-recovery clip load re-arms it.
+        videoRecoveryKeyRef.current = (opts.alternateVideo === true
+          || opts.remoteVideo === true)
+          ? `${queueIndexRef.current}:${track.videoId || track.id || track.uri}`
+          : '';
+      }
+      // A manual return/selection counts as a new play only
+      // once it actually loads (bumping earlier would recount
+      // a flip of the previous track after a failed selection).
+      if (opts.newPlayInstance === true) playEpochRef.current += 1;
+      reportPlayOnce(track, requestedMediaType,
+        requestedMediaType === 'video'
+          ? (videoResolution?.videoId || null) : null);
       const songKey = recommendationSongKey(track);
       if (!isRetry && songKey !== lastSignalledSongKey) {
         recordRecommendationSignal({ type: 'play', track });
@@ -1490,6 +1605,7 @@ export default function usePlayerPlayback({
             retry: true, alternateVideo: true,
             excludedVideoId: opts.excludedVideoId,
             directVideo: opts.directVideo,
+            newPlayInstance: opts.newPlayInstance === true,
             attempts, cacheInvalidated: true, _chainId: chainId,
           });
         }
@@ -1508,6 +1624,7 @@ export default function usePlayerPlayback({
             retry: true, alternateVideo: true,
             excludedVideoId: opts.excludedVideoId,
             directVideo: opts.directVideo,
+            newPlayInstance: opts.newPlayInstance === true,
             attempts, cacheInvalidated: true, _chainId: chainId,
           });
         }
@@ -1517,6 +1634,8 @@ export default function usePlayerPlayback({
           return await loadAndPlay(track, 'video', {
             retry: true, remoteVideo: true,
             excludedVideoId: opts.excludedVideoId,
+            directVideo: opts.directVideo,
+            newPlayInstance: opts.newPlayInstance === true,
             attempts, cacheInvalidated: true, _chainId: chainId,
           });
         }
@@ -1553,6 +1672,7 @@ export default function usePlayerPlayback({
             && audioAttemptPositionMs != null,
           shouldPlay: opts.shouldPlay,
           instrumentalSwitch: opts.instrumentalSwitch,
+          newPlayInstance: opts.newPlayInstance === true,
           _chainId: chainId,
         });
       }
@@ -1581,6 +1701,7 @@ export default function usePlayerPlayback({
           : audioAttemptPositionMs ?? opts.startPositionMs ?? 0;
         const recovered = await loadAndPlay(track, 'audio', {
           retry: true, instrumentalBypass: true, _chainId: chainId,
+          newPlayInstance: opts.newPlayInstance === true,
           startPositionMs: recoveryPositionMs,
           shouldPlay: desiredPlayingRef.current,
         });
@@ -1636,7 +1757,10 @@ export default function usePlayerPlayback({
             shouldPlay: pendingSeek?.shouldPlay ?? desiredPlayingRef.current,
           };
           setVideoSource(null);
-          const recovered = await loadAndPlay(track, 'audio', { retry: true, _chainId: chainId });
+          const recovered = await loadAndPlay(track, 'audio', {
+            retry: true, _chainId: chainId,
+            newPlayInstance: opts.newPlayInstance === true,
+          });
           if (!isCurrentChain()) return supersededResult(chainId);
           if (recovered?.success) {
             setMediaType('audio');
@@ -1711,8 +1835,13 @@ export default function usePlayerPlayback({
         && mediaTypeRef.current === 'audio') {
         void prepareAudioTransition({ reason: 'load-finished' });
         // Detached advances have no Player effect: prepare the
-        // current/next instrumental here too.
-        prepareInstrumentalWindow();
+        // current/next instrumental here too. Never after a
+        // video load: instrumental turns off on flip success
+        // (handleMediaTypeChange), and preparing here would
+        // compete with the clip on the single bridge.
+        if (requestedMediaType !== 'video') {
+          prepareInstrumentalWindow();
+        }
       }
     }
   };
@@ -1737,6 +1866,18 @@ export default function usePlayerPlayback({
         // Advance already settled on this same track (playlist end or no
         // next found): an explicit press now replays it from the start.
         clearFinishGuard();
+        // A manual replay is a new physical play: count it
+        // (the flip/retry session key would otherwise dedupe
+        // it against the play that just finished).
+        playEpochRef.current += 1;
+        if (currentTrackRef.current) {
+          reportPlayOnce(currentTrackRef.current,
+            mediaTypeRef.current,
+            mediaTypeRef.current === 'video'
+              ? (videoSource?.counterpartVideoId
+                || currentTrackRef.current.clipVideoId || null)
+              : null);
+        }
         if (mediaTypeRef.current === 'video') {
           await videoRef.current?.setPositionAsync(0).catch(() => {});
         } else {
@@ -1798,7 +1939,112 @@ export default function usePlayerPlayback({
         }
       }
     }
-  }, [touchVisibleControls, showPlaybackDiagnostic, duration, clearFinishGuard, reprepareAudioTransitionAfterSeek]);
+  }, [touchVisibleControls, showPlaybackDiagnostic, duration, clearFinishGuard, reprepareAudioTransitionAfterSeek, videoSource]);
+
+  /**
+   * Load a queue slot in the sticky session mode (items 6,
+   * 73-78): video intent presents the clip when the slot has
+   * one (counterpart or own OMV identity), otherwise that
+   * track falls back to audio WITHOUT demoting the intent.
+   * A load that fails outright reverts queue index/identity
+   * to the previous slot instead of persisting a wrong index.
+   */
+  const loadQueueTrack = async (track, index, opts = {}) => {
+    const previousIndex = queueIndexRef.current;
+    const previousTrack = currentTrackRef.current;
+    const mode = preferredQueueMediaType(
+      track, desiredMediaTypeRef.current,
+      { instrumental: isInstrumentalMode() });
+    const canVideo = mode === 'video'
+      && (isDirectClipTrack(track) || getCachedVideoSource(track));
+    if (mode === 'video' && !canVideo) {
+      logEvent('PLAYER', 'Modo vídeo mantido; faixa sem clipe toca em áudio', {
+        detail: { index, title: track?.title || '' },
+      });
+    }
+    queueIndexRef.current = index;
+    setQueueIndex(index);
+    const result = await loadAndPlay(track, canVideo ? 'video' : 'audio', {
+      autoplay: true,
+      directVideo: canVideo && isDirectClipTrack(track),
+      ...opts,
+    });
+    const failedOutright = result?.success === false
+      && ['load-failed', 'video-and-audio-failed',
+        'instrumental-and-original-failed'].includes(result.reason);
+    if (failedOutright && previousTrack
+        && queueIndexRef.current === index) {
+      queueIndexRef.current = previousIndex;
+      setQueueIndex(previousIndex);
+      currentTrackRef.current = previousTrack;
+      setCurrentTrack(previousTrack);
+      rememberPlaybackTrack(previousTrack);
+      // Lyrics/cover were already re-requested for the failed
+      // track (onTrackSelected fires at load start): point them
+      // back at the identity now shown.
+      Promise.resolve(onTrackSelected?.(previousTrack)).catch(() => {});
+      // Coherent error state: identity reverts, but the failed
+      // load already replaced/stopped the engine source (or the
+      // previous track had ended), so showing the previous
+      // track as still playing -- pause icon, advancing clock,
+      // its old position -- over the error panel was a lie.
+      // Reflect the engine truth: only a previous track the
+      // engine still holds loaded (extraction failed before
+      // any swap) keeps its playing state/position; otherwise
+      // stopped at 0 with the diagnostic already shown by
+      // loadAndPlay left standing. Sticky mode intent is NOT
+      // demoted; presentation returns to audio (no clip
+      // surface survived the failed load).
+      const engineTrack = getCurrentTrack();
+      const engineStatus = getPlaybackStatus();
+      const previousStillLoaded = engineStatus?.isLoaded === true
+        && engineTrack?.uri
+        && engineTrack.uri === previousTrack.uri;
+      setVideoSource(null);
+      mediaTypeRef.current = 'audio';
+      setMediaType('audio');
+      seekPreviewRef.current = null;
+      setSeekPreviewMs(null);
+      if (previousStillLoaded) {
+        const playing = engineStatus.isPlaying === true;
+        desiredPlayingRef.current = playing;
+        isPlayingRef.current = playing;
+        setIsPlaying(playing);
+        positionRef.current = engineStatus.position || 0;
+        setPosition(engineStatus.position || 0);
+        if (engineStatus.duration > 0) {
+          lastKnownDurationMs = engineStatus.duration;
+          setDuration(engineStatus.duration);
+        }
+      } else {
+        desiredPlayingRef.current = false;
+        isPlayingRef.current = false;
+        setIsPlaying(false);
+        positionRef.current = 0;
+        setPosition(0);
+        const previousDuration = parseTrackDurationMs(previousTrack);
+        if (previousDuration > 0) {
+          lastKnownDurationMs = previousDuration;
+          setDuration(previousDuration);
+        }
+        if (playbackClockRef) {
+          playbackClockRef.current = {
+            pos: 0, at: monotonicNowMs(), playing: false,
+            durationMs: previousDuration > 0
+              ? previousDuration : lastKnownDurationMs,
+          };
+        }
+      }
+      logEvent('PLAYER', 'Carga da fila falhou; índice revertido', {
+        level: 'warn',
+        detail: {
+          from: index, to: previousIndex, reason: result.reason,
+          previousStillLoaded,
+        },
+      });
+    }
+    return result;
+  };
 
   const next = useCallback(async (options = {}) => {
     const origem = options?.source || 'manual';
@@ -1861,9 +2107,8 @@ export default function usePlayerPlayback({
       if (idx >= q.length - 1) return;
     }
     const nextIndex = idx + 1;
-    queueIndexRef.current = nextIndex;
-    setQueueIndex(nextIndex);
-    await loadAndPlay(q[nextIndex], 'audio', { autoplay: true });
+    await loadQueueTrack(q[nextIndex], nextIndex,
+      { newPlayInstance: true });
     scheduleQueuePrefetch();
   }, [touchVisibleControls, maybeExtendQueue]);
 
@@ -1876,6 +2121,7 @@ export default function usePlayerPlayback({
     if (audioTransitionRef.current.shouldSuppressFinish()) return false;
     if (modeSwitchingRef.current) return false;
     if (!finishGuardRef.current.claim(finishKey())) return false;
+    playEpochRef.current += 1;
     finishAdvanceInFlightRef.current = true;
     next({ automatic: true, source: 'auto-finish' })
       .catch(() => {})
@@ -1902,6 +2148,16 @@ export default function usePlayerPlayback({
     if (pos > 3000) {
       clearFinishGuard();
       if (currentTrackRef.current) recordRecommendationSignal({ type: 'repeat', track: currentTrackRef.current });
+      // Restarting the same slot by hand is a new play.
+      playEpochRef.current += 1;
+      if (currentTrackRef.current) {
+        reportPlayOnce(currentTrackRef.current,
+          mediaTypeRef.current,
+          mediaTypeRef.current === 'video'
+            ? (videoSource?.counterpartVideoId
+              || currentTrackRef.current.clipVideoId || null)
+            : null);
+      }
       if (mediaTypeRef.current === 'video') {
         if (videoRef.current) await videoRef.current.setPositionAsync(0);
       } else {
@@ -1915,12 +2171,11 @@ export default function usePlayerPlayback({
       }
     } else if (idx > 0) {
       const previousIndex = idx - 1;
-      queueIndexRef.current = previousIndex;
-      setQueueIndex(previousIndex);
-      await loadAndPlay(q[previousIndex], 'audio', { autoplay: true });
+      await loadQueueTrack(q[previousIndex], previousIndex,
+        { newPlayInstance: true });
       scheduleQueuePrefetch();
     }
-  }, [touchVisibleControls, clearFinishGuard, reprepareAudioTransitionAfterSeek]);
+  }, [touchVisibleControls, clearFinishGuard, reprepareAudioTransitionAfterSeek, videoSource]);
 
   statusHandlerRef.current = (status) => {
     // Transition events advance identity on completion (no
@@ -1948,7 +2203,16 @@ export default function usePlayerPlayback({
       setErrorDiagnostic(null);
       setError(null);
     }
-    if (status.isLoaded) {
+    // isLoaded+error is a failure, not a sample (item 86); a
+    // status without mediaType is attributed by generation
+    // (item 87) instead of defaulting to audio.
+    const statusClass = classifyPlaybackStatus(status, {
+      currentMediaType: mediaTypeRef.current,
+      modeSwitching: modeSwitchingRef.current,
+      pendingVideoLoad: Boolean(pendingVideoLoadRef.current),
+      videoLoadGeneration: videoSource?.loadGeneration ?? null,
+    });
+    if (status.isLoaded && statusClass !== 'error') {
       // Clamp the sample inside its own timeline: a native
       // position past the duration (end overshoot, seek race)
       // must not publish progress over 100% or anchor karaoke
@@ -2034,9 +2298,16 @@ export default function usePlayerPlayback({
         const finishPosition = sampleMs;
         const justFlippedToVideo = mediaTypeRef.current === 'video' &&
           monotonicNowMs() - videoLoadedAtRef.current < 5000;
-        const spuriousFinish = isLoadingRef.current || modeSwitchingRef.current
-          || !!pendingVideoLoadRef.current || justFlippedToVideo
-          || (finishDuration > 0 && finishPosition < finishDuration - 3000);
+        // A short clip reaching its real end inside the
+        // post-flip window is a real finish (item 88).
+        const spuriousFinish = isSpuriousFinish({
+          positionMs: finishPosition,
+          durationMs: finishDuration,
+          isLoading: isLoadingRef.current,
+          modeSwitching: modeSwitchingRef.current,
+          pendingVideoLoad: Boolean(pendingVideoLoadRef.current),
+          justFlippedToVideo,
+        });
         if (spuriousFinish) {
           logEvent('PLAYER', 'Fim espúrio ignorado (não avança a fila)', {
             level: 'warn',
@@ -2064,13 +2335,11 @@ export default function usePlayerPlayback({
         }
         advanceAfterFinishRef.current();
       }
-    } else if (status.error || status.diagnostic) {
+    } else if (status.error || status.diagnostic || status.errorCode) {
       // An error from the other mode (or mid-flip / while the clip gate
       // is pending) must not drive this mode's retry ladder: a video
       // error used to trigger the audio recovery and move the queue.
-      // Statuses without mediaType (global audio) keep the old path.
-      if (modeSwitchingRef.current || pendingVideoLoadRef.current ||
-          (status.mediaType && status.mediaType !== mediaTypeRef.current)) {
+      if (statusClass === 'ignore') {
         logEvent('PLAYER', 'Erro de reprodução ignorado (outro modo/troca em andamento)', {
           level: 'warn',
           detail: {
@@ -2105,7 +2374,59 @@ export default function usePlayerPlayback({
           streamDiagnostics: getCurrentStreamDiagnostics(),
           range: null,
         });
-      if (mediaTypeRef.current === 'audio' && isRetryablePlayerLoadError(diagnostic) && !(hasRetriedRef.current >= MAX_LOAD_ATTEMPTS - 1)) {
+      if (mediaTypeRef.current === 'video' && currentTrackRef.current?.uri) {
+        // Error AFTER the clip loaded (item 11): the surface is
+        // dead, so recover -- one alternate extraction of the
+        // same clip, then aligned audio fallback. The sticky
+        // video intent survives either way; manual flip-back is
+        // no longer the only escape.
+        const track = currentTrackRef.current;
+        const recoveryKey = `${queueIndexRef.current}:${track.videoId || track.id || track.uri}`;
+        const positionMs = positionRef.current || 0;
+        if (videoRecoveryKeyRef.current !== recoveryKey
+            && (isWindowsVideoRecoveryError(diagnostic, status)
+              || isRetryablePlayerLoadError(diagnostic))) {
+          videoRecoveryKeyRef.current = recoveryKey;
+          if (videoStreamMediaUrlRef.current) {
+            invalidateStreamCache(videoStreamMediaUrlRef.current, 'video');
+          }
+          clearPrefetchState(track, 'video');
+          logEvent('PLAYER', 'Clipe falhou após carregar; tentando recuperação', {
+            level: 'warn', detail: { code: diagnostic.code },
+          });
+          // Resume the recovered clip where it died, not at 0.
+          modeSwitchSeekRef.current = {
+            audioPositionMs: positionMs,
+            shouldPlay: desiredPlayingRef.current,
+            offsets: {},
+          };
+          loadAndPlay(track, 'video', {
+            retry: true, alternateVideo: true, cacheInvalidated: true,
+            directVideo: isDirectClipTrack(track),
+            attempts: [diagnostic],
+          });
+        } else {
+          logEvent('PLAYER', 'Clipe falhou após carregar; voltando ao áudio', {
+            level: 'warn', detail: { code: diagnostic.code },
+          });
+          const alignedMs = videoSource?.segmentMap
+            ? translateSegmentPositionMs(
+              positionMs, videoSource.segmentMap, 'counterpart',
+              { replayMs: 2000 })
+            : null;
+          modeSwitchSeekRef.current = {
+            positionMs: alignedMs ?? positionMs,
+            shouldPlay: desiredPlayingRef.current,
+          };
+          setVideoSource(null);
+          loadAndPlay(track, 'audio', { retry: true }).then((result) => {
+            if (result?.success) {
+              showPlaybackDiagnostic(
+                withRetryContext(diagnostic, { attempts: [diagnostic] }));
+            }
+          }).catch(() => {});
+        }
+      } else if (mediaTypeRef.current === 'audio' && isRetryablePlayerLoadError(diagnostic) && !(hasRetriedRef.current >= MAX_LOAD_ATTEMPTS - 1)) {
         hasRetriedRef.current = (Number(hasRetriedRef.current) || 0) + 1;
         const track = currentTrackRef.current;
         const type = mediaTypeRef.current;
@@ -2128,8 +2449,17 @@ export default function usePlayerPlayback({
   };
 
 
-  const handleMediaTypeChange = async (nextType) => {
-    if (nextType === mediaType || !currentTrackRef.current) return;
+  loadAndPlayRef.current = loadAndPlay;
+
+  // Returns the load result ({success, mediaType, reason,
+  // preservedAudio}) so callers that changed mode state around
+  // the flip (instrumental) can stay coherent with what
+  // actually landed instead of assuming success.
+  const handleMediaTypeChange = async (nextType, switchOpts = {}) => {
+    if (nextType === mediaTypeRef.current || !currentTrackRef.current) {
+      return { success: false, mediaType: mediaTypeRef.current,
+        reason: 'same-mode' };
+    }
 
     // Flip during a sounding fade: the clip would load for the
     // outgoing track while promotion moves identity/lyrics to
@@ -2139,17 +2469,35 @@ export default function usePlayerPlayback({
       logEvent('PLAYER', 'Troca de modo ignorada durante transição de áudio', {
         level: 'warn', detail: { requested: nextType },
       });
-      return;
+      return { success: false, mediaType: mediaTypeRef.current,
+        reason: 'transition-active' };
     }
     // Protection against concurrent switches: if a switch is already in
     // progress, ignore the new request.
     if (modeSwitchingRef.current) {
       console.log(`[MODE SWITCH] already switching — ignoring duplicate request`);
-      return;
+      return { success: false, mediaType: mediaTypeRef.current,
+        reason: 'already-switching' };
     }
 
-    // Mark that a switch is in progress.
+    // Mark that a switch is in progress, owned by this token:
+    // a cancelled flip's finally must not release a newer
+    // flip's guard.
+    const switchToken = ++modeSwitchTokenRef.current;
     modeSwitchingRef.current = true;
+    modeSwitchTargetRef.current = nextType;
+    // The flip is the user's mode intent for the queue session,
+    // remembered even if this track's clip fails (item 74).
+    // Instrumental presentation flips preserve the intent
+    // underneath (items 90-91).
+    if (switchOpts.preserveIntent !== true) {
+      setDesiredMediaType(nextType);
+    }
+    // Flipping to the clip while instrumental is on: the clip
+    // has vocals, so instrumental turns off -- but only once
+    // the clip actually lands (below). Turning it off up front
+    // left the mode off over the still-sounding instrumental
+    // audio when the flip failed and preserved it.
 
     // Capture the REAL position immediately before the mode switch.
     // Use positionRef (updated on every status update) instead of the position
@@ -2193,7 +2541,8 @@ export default function usePlayerPlayback({
         logEvent('PLAYER', 'Troca de modo substituída antes de carregar', {
           level: 'warn', detail: { requested: nextType, reason: 'superseded' },
         });
-        return;
+        return { success: false, mediaType: mediaTypeRef.current,
+          reason: 'superseded' };
       }
       const counterpart = officialClipCounterpart(track);
       const audioCounterpart = officialAudioCounterpart(track);
@@ -2256,7 +2605,7 @@ export default function usePlayerPlayback({
         logEvent('PLAYER', 'Troca de modo substituída por carregamento mais novo', {
           level: 'warn', detail: { requested: nextType, reason: 'superseded' },
         });
-        return;
+        return loaded;
       }
       if (!loaded?.success || loaded.mediaType !== nextType) {
         // Stay on the previous mode/track/queue: a failed flip
@@ -2273,7 +2622,8 @@ export default function usePlayerPlayback({
             code: loaded?.diagnostic?.code || null,
           },
         });
-        return;
+        return loaded || { success: false, mediaType: previousType,
+          reason: 'load-failed' };
       }
 
       // If loadAndPlay did not throw, the switch succeeded.
@@ -2283,12 +2633,19 @@ export default function usePlayerPlayback({
       // rebuild, no re-seeding, no index move on a mode switch.
       setMediaType(nextType);
       mediaTypeRef.current = nextType;
+      // The clip landed: instrumental (vocals in the clip)
+      // turns off honestly now, not before the attempt.
+      if (nextType === 'video' && isInstrumentalMode()) {
+        setInstrumentalMode(false);
+        logEvent('PLAYER', 'Instrumental desligado ao abrir o videoclipe', {});
+      }
       console.log(`[MODE SWITCH] ${previousType.toUpperCase()} → ${nextType.toUpperCase()} SUCCESS`);
       logEvent('PLAYER', `Modo alterado para ${nextType}`, {
         level: 'success',
         detail: { posicaoMs: Math.round(targetPositionMs) },
       });
       scheduleQueuePrefetch();
+      return loaded;
     } catch (error) {
       logEvent('PLAYER', `Falha na troca de modo ${previousType} → ${nextType}`, {
         level: 'error',
@@ -2300,9 +2657,16 @@ export default function usePlayerPlayback({
       // Keep the current mode working. Clear the pending seek.
       modeSwitchSeekRef.current = null;
       console.log(`[MODE SWITCH] Keeping current media (${previousType.toUpperCase()})`);
+      return { success: false, mediaType: previousType,
+        reason: 'switch-error' };
     } finally {
-      // Release the concurrent-switch protection.
-      modeSwitchingRef.current = false;
+      // Release the concurrent-switch protection only if this
+      // flip still owns it (a cancel + newer flip must not be
+      // unguarded by this finally).
+      if (modeSwitchTokenRef.current === switchToken) {
+        modeSwitchingRef.current = false;
+        modeSwitchTargetRef.current = null;
+      }
     }
   };
 
@@ -2316,23 +2680,23 @@ export default function usePlayerPlayback({
     }
     logEvent('PLAYER', 'Faixa da fila selecionada', { detail: { origem, index } });
     touchVisibleControls();
-    queueIndexRef.current = index;
-    setQueueIndex(index);
+    // Any manual queue selection -- including returning to a
+    // slot played earlier in this session -- is a new play
+    // instance (counted on load success, see loadAndPlay).
 
-    // When selecting a queue item, keep the previous history (to go back
-    // with the Previous button) and renew the rest of the queue if the artist changes.
+    // Clicking a queue item keeps the future exactly as shown
+    // (item 78): the following clips/songs are never rebuilt
+    // away, whatever the seed. Recommendations may only append
+    // after the preserved future when it runs out.
     const meta = queueMetaRef.current;
     const seedKey = trackIdentityKey(track) || track.uri || null;
-    // Account queue: clicking a next song keeps YouTube's following
-    // order exactly; rebuilding destroyed positions after the click.
     const differentArtist = !['web-account', 'web-youtube'].includes(meta.radioSource) &&
       !!(meta.seedKey && seedKey && meta.seedKey !== seedKey);
 
-    // Sequential: the chosen track plays first (download), then the queue is
-    // rebuilt (search) and only then is prefetch scheduled.
-    await loadAndPlay(track, 'audio', { autoplay: true });
-    if (differentArtist) {
-      await rebuildQueueAround(track, index + 1);
+    const result = await loadQueueTrack(track, index,
+      { newPlayInstance: true });
+    if (differentArtist && result?.success !== false) {
+      await rebuildQueueAround(track, index + 1, { preserveFuture: true });
     }
     scheduleQueuePrefetch();
   };
@@ -2470,10 +2834,36 @@ export default function usePlayerPlayback({
     const enabling = !isInstrumentalMode();
     setInstrumentalMode(enabling);
     if (mediaTypeRef.current === 'video') {
+      if (!enabling) return; // already presenting the clip
       // Flip through the aligned audio path (segmentMap), so
       // the instrumental lands at the clip's song position.
-      await handleMediaTypeChange('audio');
+      // The video intent underneath is preserved (item 90).
+      const flipped = await handleMediaTypeChange('audio',
+        { preserveIntent: true });
+      // Coherence: instrumental stays on only if an audio
+      // presentation actually landed (instrumental swap or
+      // restored audio). A failed flip leaving the vocal clip
+      // on screen must not keep the mode claiming instrumental.
+      const audioLanded = flipped?.success === true
+        || flipped?.mediaType === 'audio';
+      if (!audioLanded) setInstrumentalMode(false);
       prepareInstrumentalWindow();
+      return;
+    }
+    if (!enabling && desiredMediaTypeRef.current === 'video') {
+      // Turning instrumental off returns to the clip the user
+      // was watching, aligned, instead of stranding them in
+      // audio (item 90).
+      const flipped = await handleMediaTypeChange('video',
+        { preserveIntent: true });
+      // Coherence the other way: if the clip failed and the
+      // instrumental audio was PRESERVED (still sounding), the
+      // mode is still on in truth -- revert the toggle. If
+      // original audio was restored instead, off is honest.
+      if (flipped?.success !== true
+          && flipped?.preservedAudio === true) {
+        setInstrumentalMode(true);
+      }
       return;
     }
     const status = getPlaybackStatus();
@@ -2483,19 +2873,145 @@ export default function usePlayerPlayback({
     logEvent('PLAYER', enabling ? 'Instrumental ligado' : 'Instrumental desligado', {
       detail: { title: track.title || '', positionMs: Math.round(positionMs) },
     });
-    await loadAndPlay(track, 'audio', {
+    const swapped = await loadAndPlay(track, 'audio', {
       instrumentalSwitch: true,
       startPositionMs: positionMs,
       shouldPlay,
     });
+    // Coherence: a swap that failed outright while the
+    // previous source is still loaded/sounding reverts the
+    // mode to match what is actually playing. The designed
+    // not-found notice (original preserved, mode stays for
+    // the next tracks) and original-restored recovery keep
+    // the chosen mode.
+    if (swapped?.success !== true
+        && swapped?.reason === 'load-failed'
+        && getPlaybackStatus().isLoaded
+        && getCurrentTrack()?.uri === track.uri) {
+      setInstrumentalMode(!enabling);
+    }
     // Prepare the next track's version right away so the
     // advance/Crossfade is instrumental too.
     prepareInstrumentalWindow();
   }, [prepareInstrumentalWindow, handleMediaTypeChange]);
 
+  /**
+   * Leaving the Player mid-flip (item 89): cancel the pending
+   * clip load generation-safely so it cannot stop/restart the
+   * audio after the screen is gone. The sounding audio keeps
+   * playing for the miniplayer; the sticky intent is kept.
+   * Returns true when a flip was actually cancelled.
+   */
+  const cancelPendingFlipForUnmount = useCallback(() => {
+    const flipping = modeSwitchingRef.current
+      && modeSwitchTargetRef.current === 'video';
+    if (!flipping && !pendingVideoLoadRef.current) return false;
+    const track = currentTrackRef.current;
+    const shouldPlay = desiredPlayingRef.current !== false;
+    const positionMs = positionRef.current || 0;
+    // Was a clip source already handed to the (single, on
+    // Windows) engine? Then the audio was replaced/paused/
+    // stopped behind it and simply clearing the source leaves
+    // silence for the miniplayer. Extraction-stage cancels
+    // (no video source yet, audio still sounding) need none.
+    const clipWasApplied = Boolean(videoSource)
+      || mediaTypeRef.current === 'video';
+    const engineStatus = getPlaybackStatus();
+    const audioStillSounding = !clipWasApplied
+      && engineStatus?.isLoaded === true
+      && (!shouldPlay || engineStatus.isPlaying === true)
+      && getCurrentTrack()?.uri === track?.uri;
+    activeChainRef.current = ++chainCounterRef.current;
+    loadGenerationRef.current += 1;
+    // Invalidate the cancelled flip's guard ownership so its
+    // finally cannot release a newer flip's guard.
+    modeSwitchTokenRef.current += 1;
+    pendingVideoLoadRef.current?.reject(Object.assign(
+      new Error('Troca de modo cancelada ao sair do Player.'),
+      { code: 'SUPERSEDED' }));
+    pendingVideoLoadRef.current = null;
+    modeSwitchSeekRef.current = null;
+    modeSwitchingRef.current = false;
+    modeSwitchTargetRef.current = null;
+    // Both the ref AND the state: the superseded load's
+    // finally no longer owns the generation, so it will not
+    // clear the loading state it set.
+    isLoadingRef.current = false;
+    setIsLoading(false);
+    setVideoSource(null);
+    mediaTypeRef.current = 'audio';
+    setMediaType('audio');
+    logEvent('PLAYER', 'Flip cancelado ao sair do Player; áudio preservado', {
+      level: 'warn', detail: {
+        desiredMediaType: desiredMediaTypeRef.current,
+        clipWasApplied, audioStillSounding,
+      },
+    });
+    if (track && !audioStillSounding) {
+      // Restore the sounding audio for the detached session
+      // at the flip position instead of leaving silence.
+      void (loadAndPlayRef.current || loadAndPlay)(track, 'audio', {
+        retry: true,
+        startPositionMs: positionMs,
+        shouldPlay,
+      }).catch(() => {});
+    }
+    return true;
+  }, [videoSource]);
+
+  /**
+   * Explicit re-selection of the track already current
+   * (Home/Search/Library click while it is loaded): playing
+   * restarts it, paused resumes it, ended replays it. A
+   * restart/replay is a new physical play and counts; a plain
+   * resume of the same play does not.
+   */
+  const restartOrResumeCurrent = useCallback(async () => {
+    const track = currentTrackRef.current;
+    if (!track || isLoadingRef.current || modeSwitchingRef.current) {
+      return false;
+    }
+    touchVisibleControls();
+    const atEnd = isAtTrackEnd(
+      positionRef.current, duration || lastKnownDurationMs);
+    const restart = isPlayingRef.current || atEnd;
+    desiredPlayingRef.current = true;
+    audioTransitionRef.current.notePlayback(true);
+    if (restart) {
+      clearFinishGuard();
+      if (mediaTypeRef.current === 'video') {
+        await videoRef.current?.setPositionAsync(0).catch(() => {});
+        await videoRef.current?.playAsync?.().catch(() => {});
+      } else {
+        await seekTo(0).catch(() => {});
+        await reprepareAudioTransitionAfterSeek().catch(() => {});
+        await resumeAudio().catch(() => {});
+      }
+      positionRef.current = 0;
+      setPosition(0);
+      playEpochRef.current += 1;
+      reportPlayOnce(track, mediaTypeRef.current,
+        mediaTypeRef.current === 'video'
+          ? (videoSource?.counterpartVideoId
+            || track.clipVideoId || null) : null);
+    } else if (mediaTypeRef.current === 'video') {
+      await videoRef.current?.playAsync?.().catch(() => {});
+    } else {
+      await resumeAudio().catch(() => {});
+    }
+    isPlayingRef.current = true;
+    setIsPlaying(true);
+    return true;
+  }, [touchVisibleControls, duration, clearFinishGuard,
+    reprepareAudioTransitionAfterSeek, videoSource]);
+
   return {
     showPlaybackDiagnostic,
     loadAndPlay,
+    restartOrResumeCurrent,
+    cancelPendingFlipForUnmount,
+    getDesiredMediaType: () => desiredMediaTypeRef.current,
+    setDesiredMediaType,
     togglePlayPause,
     next,
     previous,

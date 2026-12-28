@@ -84,11 +84,10 @@ export async function addTrackToPlaylist(userId, playlistId, trackData) {
   if (!playlistId || !trackData) {
     return { success: false, error: 'Playlist ou música inválida.' };
   }
-  const duplicated = await isTrackInPlaylist(userId, playlistId, trackData);
-  if (duplicated) {
-    return { success: true, duplicated: true, playlistId };
-  }
-
+  // No early duplicate return: the store dedupes AND merges
+  // the incoming clip identity into the existing entry, so
+  // saving the clip version of a song already in the playlist
+  // as audio updates what the entry reopens.
   const result = await addToPlaylist(userId, playlistId, trackData);
   if (!result.duplicated) recordRecommendationSignal({ type: 'playlist', track: trackData });
   if (!result.success) return result;

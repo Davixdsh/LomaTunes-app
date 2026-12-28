@@ -589,7 +589,10 @@ if ($imports.Count -gt 0) {
   }
   Write-Host '[ffmpeg] Static check passed: only Windows system DLLs imported.'
 } else {
-  Write-Host '[ffmpeg] WARNING: objdump unavailable, static-import check skipped.'
+  # Required, not a warning: without objdump there is no proof
+  # the binary is static, and a non-static ffmpeg.exe fails on
+  # user machines missing the mingw runtime DLLs.
+  throw '[ffmpeg] objdump unavailable or produced no imports; static-import check cannot run, refusing to stage an unaudited binary.'
 }
 
 if (-not $SkipSmoke) { Test-FFmpegSmoke $builtExe }

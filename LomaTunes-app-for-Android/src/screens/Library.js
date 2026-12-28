@@ -26,6 +26,7 @@ import {
 import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 import { normalizeName } from '../services/artistService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
+import { initialMediaTypeForTrack } from '../utils/playbackMode';
 import {
   getPlaylists, createPlaylist, getHistory,
 } from '../services/musicService';
@@ -271,7 +272,13 @@ export default function LibraryScreen({ navigation }) {
 
   const playTrack = (track) => {
     prefetchLyricsForTrack(track).catch(() => {});
-    navigation.navigate('Player', { track });
+    // History/clip identity opens as video; explicit params
+    // also clear stale merged route params (items 1, 80).
+    navigation.navigate('Player', {
+      track,
+      initialMediaType: initialMediaTypeForTrack(track),
+      queue: null, initialIndex: 0, reattachTrackUri: null,
+    });
   };
 
   async function openCard(card) {

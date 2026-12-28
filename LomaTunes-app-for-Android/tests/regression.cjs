@@ -19,7 +19,7 @@ function harness(extra = {}) {
   const bridge = {__esModule:true,isAvailable: () => true, logStreamEvent(){}, search: async (query, limit, type) => {
     const result = await remote(`https://catalog.test/search?q=${encodeURIComponent(query)}&type=${type}&limit=${limit}`);
     return { success: true, ...result };
-  }, getAudioStream: async () => ({success:true,url:'https://media.test/audio?expire=9999999999',ext:'m4a'})};
+  }, getAudioStream: async (url) => ({success:true,url:'https://media.test/audio?expire=9999999999',ext:'m4a',video_id:(String(url).match(/[?&]v=([A-Za-z0-9_-]{11})/)||[])[1]})};
   let remote = async () => ({ tracks: [{id:'abcdefghijk', resultType:'song',videoType:'MUSIC_VIDEO_TYPE_ATV', title:'Dynamite', artist:'BTS', channel:'BTS – Topic', duration:199, url:'https://www.youtube.com/watch?v=abcdefghijk'}] });
   const rn = {StyleSheet:{create:x=>x}, useWindowDimensions:()=>({width:1000}), Keyboard:{dismiss(){}}, Platform:{OS:'android'}, NativeModules:{}};
   rn.BackHandler={addEventListener:()=>({remove(){}})};
@@ -212,7 +212,7 @@ await test('mounted Search lists same-title songs and opens the Player only afte
  });
  await test('media URL renewal replaces cache and propagates to audio player, bypassing prefetch',async()=>{
    const h=harness({'./prefetchService':{getPrefetchedStream:()=>({url:'https://stale.test/audio',mediaUrl:'https://youtube.com/watch?v=abcdefghijk'})}});
-   let calls=0;h.bridge.getAudioStream=async()=>({success:true,url:`https://media.test/${++calls}?expire=9999999999`,ext:'m4a'});
+   let calls=0;h.bridge.getAudioStream=async(url)=>({success:true,url:`https://media.test/${++calls}?expire=9999999999`,ext:'m4a',video_id:(String(url).match(/[?&]v=([A-Za-z0-9_-]{11})/)||[])[1]});
    const m=h.load('src/services/mediaService.js'),uri='https://youtube.com/watch?v=abcdefghijk';
    assert.ok((await m.getStreamUrl(uri)).url.includes('/1?'));assert.equal((await m.getStreamUrl(uri)).fromCache,true);
    assert.ok((await m.getStreamUrl(uri,'audio',{bypassCache:true})).url.includes('/2?'));

@@ -225,7 +225,7 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
 
         url = str(payload.get("url", "")).strip()
         # Extraction purpose: "prefetch" is anonymous-only in
-        # Python (no account reserve, no second pass); anything
+        # Python (no account reserve; second anonymous pass); anything
         # else is a track actually playing/downloading.
         purpose = ("prefetch" if payload.get("purpose") == "prefetch"
                    else "playback")
@@ -242,19 +242,25 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 if payload.get("deadlineMs") is not None and \
                         payload.get("deadlineSeconds") is None:
                     seconds /= 1000.0
-                deadline_kwargs["deadline"] = max(5.0, min(600.0, seconds))
+                # No minimum grant: the caller deadline is the
+                # budget (JS 230 s vs its 240 s bridge timeout).
+                deadline_kwargs["deadline"] = max(0.0, min(600.0, seconds))
             except (TypeError, ValueError):
                 pass
         if not url:
             return {"success": False, "code": "INVALID_URL", "error": "URL do vídeo não informada."}
+        expected_video_id = str(payload.get("expectedVideoId") or payload.get("videoId") or "").strip()
 
         if action == "info":
-            return {"success": True, "info": search_api.extract_info(url)}
+            return {"success": True, "info": search_api.extract_info(
+                url, expected_video_id=expected_video_id)}
         if action == "audio_formats":
-            formats = search_api.get_audio_formats(url)
+            formats = search_api.get_audio_formats(
+                url, expected_video_id=expected_video_id)
             return {"success": True, "formats": formats, "count": len(formats)}
         if action == "video_formats":
-            formats = search_api.get_video_formats(url)
+            formats = search_api.get_video_formats(
+                url, expected_video_id=expected_video_id)
             return {"success": True, "formats": formats, "count": len(formats)}
         if action == "stream_url":
             # platform='windows' + type='video' must never return
@@ -265,9 +271,9 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 platform=str(payload.get("platform", "") or "") or None,
                 quality=str(payload.get("quality", "1080p")),
                 alternate_client=payload.get("alternateClient") is True,
-                purpose=purpose, **deadline_kwargs)
+                purpose=purpose, expected_video_id=expected_video_id, **deadline_kwargs)
         if action == "audio_stream":
-            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True, purpose=purpose, **deadline_kwargs)
+            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True, purpose=purpose, expected_video_id=expected_video_id, **deadline_kwargs)
         if action == "video_stream":
             # alternateClient rotates the extraction client/format on a
             # flip retry (ANDROID_VR muxed MP4 before VISIONOS HLS),
@@ -281,30 +287,42 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                     url, str(payload.get("quality", "1080p")),
                     alternate_client=payload.get("alternateClient") is True,
                     allow_remux=payload.get("allowRemux") is not False,
-                    purpose=purpose, **deadline_kwargs)
+                    purpose=purpose, expected_video_id=expected_video_id,
+                    **deadline_kwargs)
             return stream_api.get_video_stream_url(
                 url, str(payload.get("quality", "1080p")),
                 alternate_client=payload.get("alternateClient") is True,
-                purpose=purpose, **deadline_kwargs)
+                purpose=purpose, expected_video_id=expected_video_id,
+                **deadline_kwargs)
         if action == "video_file":
             return stream_api.get_video_file(
                 url,
                 str(payload.get("quality", "720p")),
                 payload.get("downloadDir"),
                 platform=str(payload.get("platform", "") or "") or None,
-                **deadline_kwargs,
+                expected_video_id=expected_video_id, **deadline_kwargs,
             )
         if action == "audio_file":
             return stream_api.get_audio_file(
                 url,
                 str(payload.get("quality", "high")),
                 payload.get("downloadDir"),
-                **deadline_kwargs,
+                expected_video_id=expected_video_id, **deadline_kwargs,
             )
         if action == "stream_info":
-            return stream_api.get_stream_info(url)
+            return stream_api.get_stream_info(url, expected_video_id=expected_video_id)
 
         raise ValueError(f"Ação desconhecida: {action}")
+    except KeyboardInterrupt:
+        # Async cancellation must surface as CANCELLED, never as a
+        # generic Python error the player retries as a failure.
+        return {"success": False, "code": "CANCELLED", "cancelled": True,
+                "category": "cancelled", "httpStatus": 0, "stage": "PYTHON",
+                "source": "PYTHON", "exceptionClass": "KeyboardInterrupt",
+                "exceptionMessage": "Operação cancelada",
+                "originalError": "Operação cancelada",
+                "error": "Operação cancelada", "message": "Operação cancelada",
+                "extraction_attempts": []}
     except Exception as exc:
         message = str(exc) or "Erro desconhecido ao executar o provedor InnerTube."
         safe_message = stream_api._safe_message(message)
@@ -360,6 +378,12 @@ def native_request(action: str, payload_json: str = "{}"):
             return auth.cancel_web_capture()
         return {"success": False, "code": "UNKNOWN_NATIVE_ACTION",
                 "error": "Ação nativa desconhecida."}
+    except KeyboardInterrupt:
+        return {"success": False, "code": "CANCELLED", "cancelled": True,
+                "category": "cancelled", "httpStatus": 0,
+                "error": "Operação cancelada",
+                "exceptionClass": "KeyboardInterrupt",
+                "extraction_attempts": []}
     except Exception as exc:
         code = str(getattr(exc, "code", "") or "") or "WEB_SESSION_ERROR"
         return {"success": False, "code": code,
@@ -410,8 +434,9 @@ def search(query: str, max_results: int = 15):
     return search_api.search_youtube(query, max_results)
 
 
-def extract_info(url: str):
-    return search_api.extract_info(url)
+def extract_info(url: str, expected_video_id: str = ""):
+    return search_api.extract_info(
+        url, expected_video_id=expected_video_id)
 
 
 def get_audio_stream(url: str, quality: str = "high"):

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -13,6 +13,7 @@ import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/component
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
 import PlayerVideoLoadingOverlay from '../../../LomaTunes-app-for-Android/src/screens/player/PlayerVideoLoadingOverlay';
 import { nativeDiagnostics, videoErrorPayload, errorNotificationKey } from './playerLogic.cjs';
+import { createBufferingOverlayTracker, trackForPlaylistSave } from '../../../LomaTunes-app-for-Android/src/utils/playbackMode';
 
 /**
  * Windows adaptation of the shared Android video player view: identical
@@ -70,13 +71,28 @@ export default function PlayerVideoView({
   // the previous clip's firstFrameReady=true (no overlay).
   const [firstFrameReady, setFirstFrameReady] = useState(false);
   const [buffering, setBuffering] = useState(false);
+  const [bufferProgress, setBufferProgress] = useState(null);
+  const overlayTrackerRef = useRef(null);
+  if (!overlayTrackerRef.current) {
+    overlayTrackerRef.current = createBufferingOverlayTracker();
+  }
+  const mouseMoveAtRef = useRef(0);
+  const overlayTimerRef = useRef(null);
+  const lastOverlayStatusRef = useRef(null);
+  useEffect(() => () => {
+    if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current);
+  }, []);
+  const lastMouseActivityRef = useRef(null);
   const errorNotifiedKeyRef = useRef('');
   const [seenGeneration, setSeenGeneration] = useState(videoSource.loadGeneration);
   if (seenGeneration !== videoSource.loadGeneration) {
     setSeenGeneration(videoSource.loadGeneration);
     setFirstFrameReady(false);
     setBuffering(false);
+    setBufferProgress(null);
+    overlayTrackerRef.current.reset();
     errorNotifiedKeyRef.current = '';
+    lastMouseActivityRef.current = null;
   }
   const generation = videoSource.loadGeneration;
   // A late callback from the previous clip must not reveal this
@@ -84,6 +100,98 @@ export default function PlayerVideoView({
   // gate or report an error into its status handler.
   const isCurrentGeneration = () =>
     generation === loadGenerationRef.current;
+  // Bounded buffering overlay (item 82): progress-aware, never
+  // an opaque spinner forever over a playing clip.
+  const noteOverlayStatus = (status) => {
+    lastOverlayStatusRef.current = status;
+    const decision = overlayTrackerRef.current.note({
+      firstFrame: status?.firstFrameReady === true,
+      isBuffering: status?.isBuffering === true && !status?.error,
+      positionMs: status?.positionMillis || 0,
+      nowMs: Date.now(),
+    });
+    setBuffering(decision.visible && decision.reason === 'buffering');
+    const playable = Number(status?.playableDurationMillis) || 0;
+    const total = Number(status?.durationMillis) || 0;
+    setBufferProgress(playable > 0 && total > 0
+      ? Math.round((playable / total) * 100) : null);
+    // Re-note at the grace/bound deadline even if the stalled
+    // player stops sending samples: the overlay must appear
+    // after the grace and must not stay opaque past its bound.
+    if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current);
+    overlayTimerRef.current = null;
+    if (decision.retryAfterMs) {
+      const notedGeneration = generation;
+      overlayTimerRef.current = setTimeout(() => {
+        overlayTimerRef.current = null;
+        if (notedGeneration !== loadGenerationRef.current) return;
+        noteOverlayStatus(lastOverlayStatusRef.current);
+      }, decision.retryAfterMs);
+    }
+    return decision;
+  };
+  // HUD wakes on mouse movement in video (brief section 7);
+  // throttled so pointer motion cannot render-storm. Cursor
+  // hides with the HUD via the container style below.
+  // onMouseMove alone is NOT a reliable channel on RNW: the
+  // native WebView2 island covers the surface and swallows
+  // pointer input, and View may not deliver mouse-move at
+  // all. Three channels feed the same wake, whichever the
+  // host actually provides:
+  //  1. the native status mouse-activity field (the island /
+  //     window reports movement; status emits carry it),
+  //  2. onPointerMove/onMouseMove on the container (RNW
+  //     pointer events over the HUD/letterbox area),
+  //  3. a document mousemove listener where a DOM exists.
+  const onMouseMove = () => {
+    const now = Date.now();
+    if (now - mouseMoveAtRef.current < 250) return;
+    mouseMoveAtRef.current = now;
+    if (!controlsVisibleRef.current) showControls();
+    else touchVisibleControls();
+  };
+  const mouseMoveRef = useRef(onMouseMove);
+  mouseMoveRef.current = onMouseMove;
+  useEffect(() => {
+    if (typeof document === 'undefined'
+        || typeof document.addEventListener !== 'function') {
+      return undefined;
+    }
+    const wake = () => mouseMoveRef.current();
+    document.addEventListener('mousemove', wake);
+    document.addEventListener('pointermove', wake);
+    return () => {
+      document.removeEventListener('mousemove', wake);
+      document.removeEventListener('pointermove', wake);
+    };
+  }, []);
+  // Native status channel: a changed mouse-activity timestamp
+  // (or an explicit activity flag on the emit) is movement
+  // over the clip surface itself, where no RN pointer event
+  // can reach. The first sample only seeds the baseline --
+  // a stale timestamp from before this clip must not wake
+  // the HUD on load.
+  const noteMouseActivity = (status) => {
+    if (!status || typeof status !== 'object') return;
+    if (status.mouseActivity === true || status.mouseMoved === true) {
+      onMouseMove();
+      return;
+    }
+    const activity = status.mouseActivityMs
+      ?? status.lastMouseActivityMs
+      ?? status.mouseMovedAtMs
+      ?? null;
+    if (activity == null || !Number.isFinite(Number(activity))) return;
+    const value = Number(activity);
+    if (lastMouseActivityRef.current === null) {
+      lastMouseActivityRef.current = value;
+      return;
+    }
+    if (value !== lastMouseActivityRef.current) {
+      lastMouseActivityRef.current = value;
+      if (value > 0) onMouseMove();
+    }
+  };
   // One failure, one report: onPlaybackStatusUpdate(error) and
   // onError describe the same failure; reporting both rejected
   // the gate and then re-entered the status handler after the
@@ -114,7 +222,13 @@ export default function PlayerVideoView({
     }
   };
   return (
-    <View style={styles.videoContainer} onTouchStart={touchVisibleControls} onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}>
+    <View
+      style={[styles.videoContainer,
+        !controlsVisible && { cursor: 'none' }]}
+      onTouchStart={touchVisibleControls}
+      onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}
+      onPointerMove={onMouseMove}
+      onMouseMove={onMouseMove}>
       <Video
         key={videoSource.loadGeneration}
         ref={videoRef}
@@ -128,42 +242,78 @@ export default function PlayerVideoView({
         // progress anchor is fed from these samples.
         progressUpdateIntervalMillis={50}
         onReadyForDisplay={() => {
-          if (isCurrentGeneration()) setFirstFrameReady(true);
+          if (!isCurrentGeneration()) return;
+          setFirstFrameReady(true);
+          overlayTrackerRef.current.note({
+            firstFrame: true, nowMs: Date.now(),
+          });
+          const pending = pendingVideoLoadRef.current;
+          if (pending?.generation === generation) {
+            pending.noteFirstFrame?.({ firstFrameReady: true }, generation);
+          }
         }}
         onLoad={status => {
           if (!isCurrentGeneration()) return;
-          if (status?.error && !status?.isLoaded) {
+          // isLoaded+error (not playing) is a refusal, never
+          // a loaded success for the gate.
+          if ((status?.error || status?.errorCode)
+              && status?.isPlaying !== true) {
             reportError(status);
             return;
           }
           errorNotifiedKeyRef.current = '';
           if (status?.firstFrameReady) setFirstFrameReady(true);
+          noteOverlayStatus(status);
+          noteMouseActivity(status);
           const pending = pendingVideoLoadRef.current;
-          if (pending?.generation === generation) pending.resolve(status);
+          if (pending?.generation === generation) {
+            pending.noteLoaded?.(status, generation);
+          }
         }}
         onError={error => {
           if (isCurrentGeneration()) reportError(error);
         }}
         onPlaybackStatusUpdate={status => {
           if (!isCurrentGeneration()) return;
-          if (status?.isLoaded) errorNotifiedKeyRef.current = '';
+          // Only a clean loaded sample re-arms error reporting:
+          // isLoaded+error must not clear the dedupe key and
+          // then report the same failure again below.
+          if (status?.isLoaded && !status?.error
+              && !status?.errorCode) {
+            errorNotifiedKeyRef.current = '';
+          }
           // Reveal only on the first-frame signal (or
           // onReadyForDisplay above): loaded+playing can be
           // audible over a frameless grey surface, which is
           // exactly what must stay covered.
           if (status?.firstFrameReady) setFirstFrameReady(true);
-          setBuffering(status?.isBuffering === true && !status?.error);
+          noteOverlayStatus(status);
+          // Before the pending-load early return: mouse
+          // movement wakes the HUD even while the clip loads.
+          noteMouseActivity(status);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === generation) {
-            if (status.error) reportError(status);
-            else if (status.isLoaded) pending.resolve(status);
+            if ((status.error || status.errorCode)
+                && status.isPlaying !== true) {
+              reportError(status);
+              return;
+            }
+            if (status.isLoaded) pending.noteLoaded?.(status, generation);
+            if (status.firstFrameReady) {
+              pending.noteFirstFrame?.(status, generation);
+            }
             return;
           }
           if (!pending) statusHandlerRef.current(status);
         }}
       />
       {(!firstFrameReady || buffering) && (
-        <PlayerVideoLoadingOverlay currentTrack={currentTrack} autoLyrics={autoLyrics} />
+        <PlayerVideoLoadingOverlay
+          currentTrack={currentTrack}
+          autoLyrics={autoLyrics}
+          buffering={buffering}
+          progressPercent={bufferProgress}
+        />
       )}
       {controlsVisible && (
           <Animated.View style={[styles.videoHud, layerStyles.hud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
@@ -208,7 +358,9 @@ export default function PlayerVideoView({
       {playerSettingsMenu}
       <AddToPlaylistModal
         visible={showAddToPlaylist}
-        track={currentTrack}
+        track={trackForPlaylistSave(currentTrack, 'video',
+          videoSource.counterpartVideoId
+          || videoSource.trackId || null)}
         onClose={closeAddToPlaylist}
       />
     </View>

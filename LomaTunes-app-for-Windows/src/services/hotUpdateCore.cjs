@@ -19,14 +19,49 @@ const HOTUPDATE_BASE =
   'https://raw.githubusercontent.com/Davixdsh/LomaTunes-app/hotupdate-testing/';
 const HOTUPDATE_MANIFEST_URL = HOTUPDATE_BASE + 'manifest.json';
 
+// Payload limits are a contract between the publisher
+// (scripts/hotupdate-manifest.mjs imports these exact values and
+// refuses to publish a payload the app would reject) and this
+// validator. Raising a limit here only takes effect for payloads
+// aimed at an installer whose bundled copy already carries the
+// raised limit; the publisher must keep respecting the limit the
+// target installer shipped with.
+const HOTUPDATE_LIMITS = Object.freeze({
+  maxFiles: 64,
+  maxFileBytes: 32 * 1024 * 1024,
+  maxTotalBytes: 64 * 1024 * 1024,
+});
+
 // Only these paths may be hot-updated. Everything else (native code,
-// installer, dependencies) requires a new build.
+// installer, dependencies) requires a new build. Mirrors
+// IsAllowedPath in native/LomaTunesPlayer/HotUpdate.h -- keep the
+// two in lockstep; tests/hot-update.test.cjs pins the shared cases.
 function isAllowedHotUpdatePath(path) {
   if (typeof path !== 'string') return false;
   if (path === 'Bundle/index.windows.bundle') return true;
   if (path === 'manifest.json') return true;
-  // Shared Python package, flat files only (no subdirectories).
-  return /^python-app\/ytdlp\/[A-Za-z0-9_]+\.py$/.test(path);
+  // Metro assets emitted next to the bundle (--assets-dest
+  // build/assets, shipped as Bundle/assets in the installer and
+  // in the payload). Safe segments only, a real file extension,
+  // never a dot segment.
+  // '@' inside a segment (icon@2x.png) and as a leading scope
+  // marker (@scope/pkg/...) are safe Metro shapes; a bare '@'
+  // or '@.' segment is not. Mirrors IsAllowedPath in HotUpdate.h.
+  if (/^Bundle\/assets\/(?:@?[A-Za-z0-9][A-Za-z0-9._@-]*\/)*@?[A-Za-z0-9][A-Za-z0-9._@-]*\.[A-Za-z0-9]+$/.test(path)
+      && !path.split('/').some((segment) => segment === '.' || segment === '..')) {
+    return true;
+  }
+  // Shared Python package, including subpackages: identifier
+  // segments only, .py files only.
+  return /^python-app\/ytdlp\/(?:[A-Za-z0-9_]+\/)*[A-Za-z0-9_]+\.py$/.test(path);
+}
+
+// Text payloads travel as JSON strings; everything else (Metro
+// assets) travels base64 so binary bytes survive intact.
+function isTextHotUpdatePath(path) {
+  return path === 'Bundle/index.windows.bundle'
+    || path === 'manifest.json'
+    || /\.py$/.test(String(path || ''));
 }
 
 function isSha256(value) {
@@ -54,10 +89,12 @@ function validateManifest(raw) {
       && !/^\d+\.\d+\.\d+Testing$/.test(String(raw.baseVersionDisplay))) {
     return {ok: false, error: 'manifest-base-version'};
   }
-  if (!Array.isArray(raw.files) || raw.files.length === 0 || raw.files.length > 64) {
+  if (!Array.isArray(raw.files) || raw.files.length === 0
+      || raw.files.length > HOTUPDATE_LIMITS.maxFiles) {
     return {ok: false, error: 'manifest-files'};
   }
   const seen = new Set();
+  let totalBytes = 0;
   for (const file of raw.files) {
     if (!file || !isAllowedHotUpdatePath(file.path) || file.path === 'manifest.json') {
       return {ok: false, error: 'manifest-path:' + String(file && file.path)};
@@ -65,9 +102,17 @@ function validateManifest(raw) {
     if (seen.has(file.path)) return {ok: false, error: 'manifest-duplicate:' + file.path};
     seen.add(file.path);
     if (!isSha256(file.sha256)) return {ok: false, error: 'manifest-hash:' + file.path};
-    if (!Number.isInteger(file.size) || file.size <= 0 || file.size > 32 * 1024 * 1024) {
+    if (!Number.isInteger(file.size) || file.size <= 0
+        || file.size > HOTUPDATE_LIMITS.maxFileBytes) {
       return {ok: false, error: 'manifest-size:' + file.path};
     }
+    totalBytes += file.size;
+    if (totalBytes > HOTUPDATE_LIMITS.maxTotalBytes) {
+      return {ok: false, error: 'manifest-total-size'};
+    }
+  }
+  if (raw.totalBytes !== undefined && raw.totalBytes !== totalBytes) {
+    return {ok: false, error: 'manifest-total-mismatch'};
   }
   if (!seen.has('Bundle/index.windows.bundle')) {
     return {ok: false, error: 'manifest-no-bundle'};
@@ -219,8 +264,8 @@ function utf8Bytes(text) {
   return bytes;
 }
 
-function sha256Hex(text) {
-  const bytes = utf8Bytes(String(text));
+function sha256Bytes(input) {
+  const bytes = Array.from(input || []);
   const bitLength = bytes.length * 8;
   bytes.push(0x80);
   while (bytes.length % 64 !== 56) bytes.push(0);
@@ -259,6 +304,31 @@ function sha256Hex(text) {
   return h.map((value) => value.toString(16).padStart(8, '0')).join('');
 }
 
+function sha256Hex(text) {
+  return sha256Bytes(utf8Bytes(String(text)));
+}
+
+// Pure-JS base64 for binary payload files (Metro assets): Hermes
+// btoa availability varies by RN version, and the native side
+// decodes strictly (HotUpdate.h), so encode exactly RFC 4648.
+const BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+function base64Encode(input) {
+  const bytes = input instanceof Uint8Array ? input : Uint8Array.from(input || []);
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += BASE64_ALPHABET[a >> 2];
+    out += BASE64_ALPHABET[((a & 0x03) << 4) | (b >> 4)];
+    out += i + 1 < bytes.length
+      ? BASE64_ALPHABET[((b & 0x0f) << 2) | (c >> 6)] : '=';
+    out += i + 2 < bytes.length ? BASE64_ALPHABET[c & 0x3f] : '=';
+  }
+  return out;
+}
+
 /**
  * Human line for Profile so Davi can confirm what is actually in use.
  * status: native status + localManifest (manifest in current/), or null.
@@ -290,13 +360,17 @@ function describeInstalledHotUpdate(status, versionDisplay) {
 module.exports = {
   HOTUPDATE_BASE,
   HOTUPDATE_MANIFEST_URL,
+  HOTUPDATE_LIMITS,
   isAllowedHotUpdatePath,
+  isTextHotUpdatePath,
   validateManifest,
   decideUpdate,
   parseVersionParts,
   compareVersionParts,
   hotUpdateFileUrl,
   sha256Hex,
+  sha256Bytes,
+  base64Encode,
   utf8Bytes,
   describeInstalledHotUpdate,
 };

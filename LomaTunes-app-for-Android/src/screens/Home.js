@@ -31,6 +31,7 @@ import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getCurrentUser } from '../services/userService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
+import { initialMediaTypeForTrack } from '../utils/playbackMode';
 import { getMostPlayed, getMyMix } from '../services/musicService';
 import { startOperation } from '../services/diagnosticsService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
@@ -487,6 +488,8 @@ export default function HomeScreen({ navigation }) {
         ...track,
         uri: track.uri || `https://www.youtube.com/watch?v=${track.id}`,
       },
+      initialMediaType: initialMediaTypeForTrack(track),
+      queue: null, initialIndex: 0, reattachTrackUri: null,
     });
   }, [navigation]);
 

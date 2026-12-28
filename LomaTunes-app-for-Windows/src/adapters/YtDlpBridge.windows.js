@@ -89,15 +89,127 @@ function logTiming(result) {
   if (t) console.info(`[python] lane=${t.lane} action=${t.action} queueMs=${t.queueMs} execMs=${t.execMs} totalMs=${t.totalMs} outcome=${t.outcome}`);
   return result;
 }
+// Per-action JS timeout: a hung native/Python call must surface as
+// a timeout the player can recover from, not hang the flip forever.
+// On timeout the in-flight entry is CLEARED (an identical retry
+// must not join the hung request and time out forever) and, for
+// playback-lane actions where this request is still the latest
+// one started, the native request is cancelled -- cancelCurrent
+// owns the playback/lyrics lanes, so it is never fired for a
+// catalog timeout or when a newer playback request superseded
+// this one. The timer itself is cleared when the request
+// settles first, instead of lingering for the full budget.
+const ACTION_TIMEOUTS_MS = {
+  audio_stream: 240000, video_stream: 240000, stream_url: 240000,
+  search: 45000, youtube_home: 45000, youtube_radio: 45000,
+  youtube_history: 45000, youtube_playlists: 45000,
+  youtube_playlist: 45000, youtube_artist: 45000,
+  import_playlist: 45000, info: 30000, stream_info: 30000,
+  audio_formats: 30000, video_formats: 30000,
+  youtube_auth_status: 15000, youtube_web_session_status: 15000,
+  offline_download_status: 10000, offline_download_cancel: 10000,
+  cache_cleanup: 30000, offline_list_files: 30000,
+  offline_delete_files: 30000, offline_artwork: 30000,
+  // offline_download / audio_file / video_file: no short timeout;
+  // they are long transfers with their own status/cancel surface.
+};
+function timeoutFor(action, payload) {
+  if ((action === 'audio_stream' || action === 'video_stream'
+      || action === 'stream_url') && payload?.purpose === 'prefetch') {
+    return 45000;
+  }
+  return ACTION_TIMEOUTS_MS[action] || 0;
+}
+function timeoutResult(action) {
+  return {success: false, code: 'BRIDGE_TIMEOUT', category: 'timeout',
+    stage: 'PYTHON', source: 'PYTHON', extraction_attempts: [],
+    error: 'Tempo limite excedido ao preparar a faixa.',
+    message: 'Tempo limite excedido ao preparar a faixa.'};
+}
+export function expectedVideoIdFrom(url, options) {
+  const fromOptions = String(options?.expectedVideoId
+    || options?.videoId || '');
+  if (/^[A-Za-z0-9_-]{11}$/.test(fromOptions)) return fromOptions;
+  const text = String(url || '');
+  if (/^[A-Za-z0-9_-]{11}$/.test(text)) return text;
+  const match = text.match(/[?&]v=([A-Za-z0-9_-]{11})/)
+    || text.match(/youtu\.be\/([A-Za-z0-9_-]{11})/)
+    || text.match(/\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/);
+  return match ? match[1] : '';
+}
+export function verifyStreamIdentity(result, expectedVideoId) {
+  if (!result?.success || !expectedVideoId) return result;
+  const got = String(result.video_id || result.videoId || '');
+  if (got === expectedVideoId) return result;
+  // Never stamp the expected id onto a result that did not
+  // prove it: a missing identity is unproven, not verified,
+  // and stamping it fabricated the proof downstream checks
+  // (cache identity, clip id) then trusted.
+  return {success: false, code: 'IDENTITY_MISMATCH',
+    category: 'identity', stage: 'PYTHON', source: 'PYTHON',
+    extraction_attempts: result.extraction_attempts || [],
+    error: got ? 'Stream de outro vídeo recusado.'
+      : 'Stream sem identidade comprovada recusado.',
+    message: got ? 'Stream de outro vídeo recusado.'
+      : 'Stream sem identidade comprovada recusado.'};
+}
+// Exported for tests/callers: the stream-extraction budget is the
+// same per-action timeout above (playback 240s covers the Python
+// remux hard budget; prefetch 45s), never a second shorter race
+// that would kill a legitimate remux or blind-cancel a lane.
+export function bridgeTimeoutMs(action, payload = {}) {
+  if (!['video_stream', 'audio_stream', 'stream_url'].includes(action)) return 0;
+  return timeoutFor(action, payload ?? {});
+}
+
+const PLAYBACK_ACTIONS = new Set([
+  'audio_stream', 'video_stream', 'stream_url', 'audio_file',
+  'video_file',
+]);
+let latestPlaybackKey = null;
+
 async function request(action, payload = {}) {
   if (!isAvailable()) return unavailable();
   const payloadJson = JSON.stringify(payload ?? {});
   const key = requestKey(action, payload ?? {});
   const existing = inFlightRequests.get(key);
-  if (existing) return existing;
+  const timeoutMs = timeoutFor(action, payload ?? {});
+  if (PLAYBACK_ACTIONS.has(action)) latestPlaybackKey = key;
+  const withTimeout = (promise) => {
+    if (!timeoutMs) return promise;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        // Clear the hung entry so a retry starts fresh work,
+        // and cancel natively only when this is still the
+        // latest playback request (never a newer one's lane).
+        if (inFlightRequests.get(key) === promise) {
+          inFlightRequests.delete(key);
+        }
+        if (PLAYBACK_ACTIONS.has(action)
+            && latestPlaybackKey === key) {
+          latestPlaybackKey = null;
+          try {
+            const cancelled = NativeLomaTunesPython
+              .cancelCurrentRequest();
+            if (cancelled?.catch) cancelled.catch(() => {});
+          } catch (_) { /* timeout result stands */ }
+        }
+        resolve(timeoutResult(action));
+      }, timeoutMs);
+      promise.then((result) => {
+        clearTimeout(timer);
+        resolve(result);
+      }, () => {
+        clearTimeout(timer);
+        resolve(timeoutResult(action));
+      });
+    });
+  };
+  if (existing) return withTimeout(existing);
   const pending = (async () => {
     try {
-      return logTiming(JSON.parse(await NativeLomaTunesPython.request(action, payloadJson)));
+      const raw = await NativeLomaTunesPython.request(action, payloadJson);
+      return logTiming(JSON.parse(raw));
     } catch (e) {
       // Bridge-level failure (native throw / unparseable reply): keep
       // a safe cause category and an explicit empty attempts list so
@@ -113,7 +225,7 @@ async function request(action, payload = {}) {
     }
   })();
   inFlightRequests.set(key, pending);
-  return pending;
+  return withTimeout(pending);
 }
 
 // Safe labels only: which source ran and whether the web session
@@ -156,21 +268,55 @@ export async function extractInfo(url) {
 export const getVideoInfo = extractInfo;
 export async function getAudioFormats(url) { const r = await request('audio_formats', {url}); return r.success ? r : {...r, formats: []}; }
 export async function getVideoFormats(url) { const r = await request('video_formats', {url}); return r.success ? r : {...r, formats: []}; }
-export async function getStreamUrl(url, formatId = '', type = 'audio') { return request('stream_url', {url, formatId, type, ...(type === 'video' ? {platform: 'windows'} : {})}); }
-export async function getAudioStream(url, quality = 'high', options = {}) { return request('audio_stream', {url, quality, alternateClient: options?.alternateClient === true, purpose: options?.purpose === 'prefetch' ? 'prefetch' : 'playback'}); }
+export async function getStreamUrl(url, formatId = '', type = 'audio', options = {}) {
+  const expectedVideoId = expectedVideoIdFrom(url, options);
+  const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  const result = await request('stream_url', {url, formatId, type,
+    expectedVideoId, purpose,
+    deadlineSeconds: purpose === 'prefetch' ? 40 : 230,
+    ...(type === 'video' ? {platform: 'windows'} : {})});
+  return verifyStreamIdentity(result, expectedVideoId);
+}
+export async function getAudioStream(url, quality = 'high', options = {}) {
+  const expectedVideoId = expectedVideoIdFrom(url, options);
+  const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  const result = await request('audio_stream', {url, quality,
+    expectedVideoId,
+    deadlineSeconds: purpose === 'prefetch' ? 40 : 230,
+    alternateClient: options?.alternateClient === true, purpose});
+  return verifyStreamIdentity(result, expectedVideoId);
+}
 // Windows clip is progressive MP4 only (muxed or locally remuxed);
 // platform tells Python to apply that selection instead of the
 // Android adaptive-capable one.
-export async function getVideoStream(url, quality = '1080p', options = {}) { return request('video_stream', {url, quality, platform: 'windows', alternateClient: options?.alternateClient === true, allowRemux: options?.allowRemux !== false, purpose: options?.purpose === 'prefetch' ? 'prefetch' : 'playback'}); }
+export async function getVideoStream(url, quality = '1080p', options = {}) {
+  const expectedVideoId = expectedVideoIdFrom(url, options);
+  const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  const result = await request('video_stream', {url, quality,
+    platform: 'windows', expectedVideoId,
+    deadlineSeconds: purpose === 'prefetch' ? 40 : 230,
+    alternateClient: options?.alternateClient === true,
+    allowRemux: options?.allowRemux !== false, purpose});
+  return verifyStreamIdentity(result, expectedVideoId);
+}
 export async function romanizeLyrics(lines, language = 'auto') {
   if (!isAvailable()) return unavailable();
   try { return logTiming(JSON.parse(await NativeLomaTunesPython.romanize(JSON.stringify({lines, language})))); }
   catch (e) { return {success: false, code: 'PYTHON_ERROR', error: String(e?.message ?? e)}; }
 }
-export async function getVideoFile(url, quality = '1080p') { return request('video_file', {url, quality, platform: 'windows'}); }
-export async function getAudioFile(url, quality = 'high') { return request('audio_file', {url, quality}); }
-export async function getStreamInfo(url) {
-  const r = await request('stream_info', {url});
+export async function getVideoFile(url, quality = '1080p', options = {}) {
+  const expectedVideoId = expectedVideoIdFrom(url, options);
+  return verifyStreamIdentity(await request('video_file',
+    {url, quality, platform: 'windows', expectedVideoId}), expectedVideoId);
+}
+export async function getAudioFile(url, quality = 'high', options = {}) {
+  const expectedVideoId = expectedVideoIdFrom(url, options);
+  return verifyStreamIdentity(await request('audio_file',
+    {url, quality, expectedVideoId}), expectedVideoId);
+}
+export async function getStreamInfo(url, options = {}) {
+  const r = await request('stream_info',
+    {url, expectedVideoId: expectedVideoIdFrom(url, options)});
   return r.success ? {...r, audioFormats: r.audio_formats || [], videoFormats: r.video_formats || []} : r;
 }
 export async function cancelCurrentRequest() {
@@ -415,6 +561,15 @@ export function sanitizeAccountTracks(tracks) {
       musicVideoType: String(track?.musicVideoType || ''),
       contentType: String(track?.contentType || ''),
       isLive: track?.isLive === true || track?.is_live === true,
+      is_live: track?.isLive === true || track?.is_live === true,
+      thumbnails: (Array.isArray(track?.thumbnails)
+        ? track.thumbnails : []).slice(0, 8).map((thumb) => ({
+          url: String(thumb?.url || ''),
+          width: Number(thumb?.width) || 0,
+          height: Number(thumb?.height) || 0,
+        })).filter((thumb) => thumb.url),
+      albumBrowseId: String(track?.albumBrowseId
+        || track?.album?.browseId || ''),
       sourceName: String(track?.sourceName || 'youtube_music'),
       resultType: String(track?.resultType || 'song'),
       album: track?.album?.name || track?.album || null,
