@@ -613,7 +613,9 @@ test('infra: CI codegen gate, log paths, F11 gate, clip honesty', () => {
   assert.match(workflow, /git diff --exit-code --ignore-cr-at-eol/);
   assert.match(workflow, /distribution-manifest\.mjs write dist\/LomaTunes/);
   assert.match(workflow, /Final distribution verification failed/);
-  assert.match(workflow, /LomaTunes Testing\\logs\\startup\.log/);
+  assert.match(workflow, /Stage startup log for upload/);
+  assert.match(workflow, /ci-logs\/\*\.log/);
+  assert.doesNotMatch(workflow, /~\\AppData\\Local\\LomaTunes Testing\\logs\\startup\.log/);
   assert.match(workflow, /Videoclip diagnostic: NOT evidenced in CI/);
   assert.match(workflow, /obsolete-app-file\.dll/);
   assert.match(workflow, /user-keep\.txt/);
