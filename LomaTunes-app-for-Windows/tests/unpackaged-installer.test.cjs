@@ -563,7 +563,7 @@ test('infra: installer staging, gates, prereqs-first, own-files uninstall', () =
   assert.match(nsi, /RejectProtectedDescendant \$ProtAppData appdata 0/);
   assert.match(nsi, /RejectProtectedDescendant \$ProtLocal localappdata 1/);
   assert.match(nsi, /RejectProtectedDescendant \$ProtProfile profile 1/);
-  assert.match(nsi, /CanonProtected \$LOCALAPPDATA \$ProtLocal/);
+  assert.match(nsi, /CanonProtected \$\{un\} \$LOCALAPPDATA \$ProtLocal/);
   const helper = read('installer/distribution-files.ps1');
   assert.match(helper, /obsolete or replaced/);
   assert.match(helper, /non-app file\(s\) left in place/);

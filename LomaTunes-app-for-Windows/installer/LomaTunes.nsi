@@ -340,7 +340,8 @@ FunctionEnd
 ; pointing into a protected folder walk straight past
 ; CheckInstallDirSafe, and the staged swap then renamed (or
 ; the uninstaller cleaned) the protected target.
-Function CanonicalizeInstallPath
+!macro CanonicalizeFunction un
+Function ${un}CanonicalizeInstallPath
   Push $0
   Push $1
   Push $2
@@ -444,10 +445,13 @@ Function CanonicalizeInstallPath
     Pop $1
     Pop $0
 FunctionEnd
+!macroend
+!insertmacro CanonicalizeFunction ""
+!insertmacro CanonicalizeFunction "un."
 
-!macro CanonProtected input output
+!macro CanonProtected un input output
   StrCpy $CanonInput ${input}
-  Call CanonicalizeInstallPath
+  Call ${un}CanonicalizeInstallPath
   StrCpy ${output} $CanonOutput
   StrCmp ${output} "" 0 +2
     StrCpy ${output} ${input}
@@ -484,7 +488,8 @@ FunctionEnd
 ; sibling staging path "$INSTDIR.lomatunes-staging" into a
 ; folder INSIDE the install dir. On success $INSTDIR itself
 ; is rewritten to the normalized form every later step uses.
-Function CheckInstallDirSafe
+!macro CheckInstallDirSafeFunction un
+Function ${un}CheckInstallDirSafe
   Push $R0
   Push $R1
   Push $R2
@@ -606,16 +611,16 @@ Function CheckInstallDirSafe
   ; profile/AppData compares by its real target too). A
   ; candidate with no existing ancestor fails closed.
   StrCpy $CanonInput $R5
-  Call CanonicalizeInstallPath
+  Call ${un}CanonicalizeInstallPath
   StrCmp $CanonOutput "" unsafeDir
   StrCpy $R5 $CanonOutput
-  !insertmacro CanonProtected $LOCALAPPDATA $ProtLocal
-  !insertmacro CanonProtected "$LOCALAPPDATA\Programs" $ProtPrograms
-  !insertmacro CanonProtected $APPDATA $ProtAppData
-  !insertmacro CanonProtected $PROFILE $ProtProfile
-  !insertmacro CanonProtected $WINDIR $ProtWinDir
-  !insertmacro CanonProtected $PROGRAMFILES $ProtProgramFiles
-  !insertmacro CanonProtected $PROGRAMFILES64 $ProtProgramFiles64
+  !insertmacro CanonProtected ${un} $LOCALAPPDATA $ProtLocal
+  !insertmacro CanonProtected ${un} "$LOCALAPPDATA\Programs" $ProtPrograms
+  !insertmacro CanonProtected ${un} $APPDATA $ProtAppData
+  !insertmacro CanonProtected ${un} $PROFILE $ProtProfile
+  !insertmacro CanonProtected ${un} $WINDIR $ProtWinDir
+  !insertmacro CanonProtected ${un} $PROGRAMFILES $ProtProgramFiles
+  !insertmacro CanonProtected ${un} $PROGRAMFILES64 $ProtProgramFiles64
   StrLen $R0 $R5
   ${If} $R0 <= 3
     Goto unsafeDir
@@ -671,6 +676,9 @@ Function CheckInstallDirSafe
   Pop $R1
   Pop $R0
 FunctionEnd
+!macroend
+!insertmacro CheckInstallDirSafeFunction ""
+!insertmacro CheckInstallDirSafeFunction "un."
 
 Function ValidateInstallDirPage
   Call CheckInstallDirSafe
@@ -1380,7 +1388,7 @@ SectionEnd
 
 Function un.onInit
   !insertmacro MUI_UNGETLANGUAGE
-  Call CheckInstallDirSafe
+  Call un.CheckInstallDirSafe
   ${If} $R7 != 1
     Abort "$(uninstallFailed)"
   ${EndIf}
