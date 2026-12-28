@@ -449,9 +449,9 @@ FunctionEnd
 !insertmacro CanonicalizeFunction ""
 !insertmacro CanonicalizeFunction "un."
 
-!macro CanonProtected un input output
+!macro CanonProtected call input output
   StrCpy $CanonInput ${input}
-  Call ${un}CanonicalizeInstallPath
+  Call ${call}
   StrCpy ${output} $CanonOutput
   StrCmp ${output} "" 0 +2
     StrCpy ${output} ${input}
@@ -614,13 +614,13 @@ Function ${un}CheckInstallDirSafe
   Call ${un}CanonicalizeInstallPath
   StrCmp $CanonOutput "" unsafeDir
   StrCpy $R5 $CanonOutput
-  !insertmacro CanonProtected ${un} $LOCALAPPDATA $ProtLocal
-  !insertmacro CanonProtected ${un} "$LOCALAPPDATA\Programs" $ProtPrograms
-  !insertmacro CanonProtected ${un} $APPDATA $ProtAppData
-  !insertmacro CanonProtected ${un} $PROFILE $ProtProfile
-  !insertmacro CanonProtected ${un} $WINDIR $ProtWinDir
-  !insertmacro CanonProtected ${un} $PROGRAMFILES $ProtProgramFiles
-  !insertmacro CanonProtected ${un} $PROGRAMFILES64 $ProtProgramFiles64
+  !insertmacro CanonProtected ${un}CanonicalizeInstallPath $LOCALAPPDATA $ProtLocal
+  !insertmacro CanonProtected ${un}CanonicalizeInstallPath "$LOCALAPPDATA\Programs" $ProtPrograms
+  !insertmacro CanonProtected ${un}CanonicalizeInstallPath $APPDATA $ProtAppData
+  !insertmacro CanonProtected ${un}CanonicalizeInstallPath $PROFILE $ProtProfile
+  !insertmacro CanonProtected ${un}CanonicalizeInstallPath $WINDIR $ProtWinDir
+  !insertmacro CanonProtected ${un}CanonicalizeInstallPath $PROGRAMFILES $ProtProgramFiles
+  !insertmacro CanonProtected ${un}CanonicalizeInstallPath $PROGRAMFILES64 $ProtProgramFiles64
   StrLen $R0 $R5
   ${If} $R0 <= 3
     Goto unsafeDir
