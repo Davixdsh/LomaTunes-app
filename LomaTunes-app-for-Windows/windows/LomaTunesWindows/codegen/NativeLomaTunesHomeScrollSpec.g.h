@@ -1,3 +1,4 @@
+
 /*
  * This file is auto-generated from a NativeModule spec file in js.
  *
@@ -29,6 +30,10 @@ struct LomaTunesHomeScrollSpec : winrt::Microsoft::ReactNative::TurboModuleSpec 
           "setHomeActive",
           "    REACT_METHOD(setHomeActive) void setHomeActive(bool active, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
           "    REACT_METHOD(setHomeActive) static void setHomeActive(bool active, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_EVENTEMITTER_SPEC_ERRORS(
+          1,
+          "onHomeWheel",
+          "    REACT_EVENT(onHomeWheel) std::function<void(std::string)> onHomeWheel;\n");
   }
 };
 
