@@ -762,7 +762,7 @@ export async function pauseAudio() {
   try {
     if (!currentSound) return { success: true };
     await currentSound.pauseAsync();
-    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: false, error: null, diagnostic: null }; statusCallbacks.forEach(cb => cb(playbackStatus));
+    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: false, error: null, errorCode: null, diagnostic: null }; statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true };
   } catch (error) { return { success: false, error: error.message }; }
 }
@@ -772,7 +772,7 @@ export async function resumeAudio(diagnosticOptions = {}) {
     if (!currentSound) return { success: false, error: 'Nenhum áudio carregado.' };
     lastStreamRequestType = 'resume';
     await currentSound.playAsync();
-    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: true, error: null, diagnostic: null }; statusCallbacks.forEach(cb => cb(playbackStatus));
+    playbackStatus = { ...playbackStatus, didJustFinish: false, isPlaying: true, error: null, errorCode: null, diagnostic: null }; statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true };
   } catch (error) { return { success: false, error: error.message }; }
 }
@@ -789,7 +789,7 @@ async function unloadCurrentSound() {
     // profile's song in the now-playing bar.
     currentSound = null;
     currentTrack = null; currentMediaType = 'audio';
-    playbackStatus = { ...playbackStatus, isLoaded: false, isPlaying: false, position: 0, didJustFinish: false, error: null, diagnostic: null };
+    playbackStatus = { ...playbackStatus, isLoaded: false, isPlaying: false, position: 0, didJustFinish: false, error: null, errorCode: null, diagnostic: null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
   }
 }
@@ -814,7 +814,7 @@ export async function seekTo(positionMs) {
     if (status?.error) return { success: false, error: status.error, diagnostic: status.diagnostic || null };
     const realPosition = Number.isFinite(status?.positionMillis)
       ? status.positionMillis : positionMs;
-    playbackStatus = { ...playbackStatus, didJustFinish: false, error: null, diagnostic: null, position: realPosition, transition: status?.transition || playbackStatus.transition || null, transitionState: status?.transitionState || null, transitionEvent: status?.transitionEvent || null };
+    playbackStatus = { ...playbackStatus, didJustFinish: false, error: null, errorCode: null, diagnostic: null, position: realPosition, transition: status?.transition || playbackStatus.transition || null, transitionState: status?.transitionState || null, transitionEvent: status?.transitionEvent || null };
     statusCallbacks.forEach(cb => cb(playbackStatus));
     return { success: true, positionMs: realPosition, status };
   } catch (error) { return { success: false, error: error.message }; }

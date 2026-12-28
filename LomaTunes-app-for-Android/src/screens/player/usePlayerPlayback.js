@@ -292,6 +292,12 @@ export default function usePlayerPlayback({
   // Post-load video recovery is attempted once per track+mode;
   // a second failure falls back to audio instead of looping.
   const videoRecoveryKeyRef = useRef('');
+  // Post-load clip failure falls back to audio ONCE per slot:
+  // a repeated error status for the same dead clip must not
+  // reload (restart) the audio again -- that was the audible
+  // half of Davi's 0.4.41 loop. Cleared by any clip load that
+  // actually lands, so a fresh flip can fall back again.
+  const videoFallbackKeyRef = useRef('');
   const modeSwitchTargetRef = useRef(null);
   // Ownership token for the mode-switch guard: a cancelled
   // flip's finally must not clear the guard of a NEWER flip
@@ -1486,6 +1492,7 @@ export default function usePlayerPlayback({
           || opts.remoteVideo === true)
           ? `${queueIndexRef.current}:${track.videoId || track.id || track.uri}`
           : '';
+        videoFallbackKeyRef.current = '';
       }
       // A manual return/selection counts as a new play only
       // once it actually loads (bumping earlier would recount
@@ -2335,29 +2342,24 @@ export default function usePlayerPlayback({
         }
         advanceAfterFinishRef.current();
       }
-    } else if (status.error || status.diagnostic || status.errorCode) {
-      // An error from the other mode (or mid-flip / while the clip gate
-      // is pending) must not drive this mode's retry ladder: a video
-      // error used to trigger the audio recovery and move the queue.
-      if (statusClass === 'ignore') {
-        logEvent('PLAYER', 'Erro de reprodução ignorado (outro modo/troca em andamento)', {
-          level: 'warn',
-          detail: {
-            statusMediaType: status.mediaType || null,
-            mediaType: mediaTypeRef.current,
-            modeSwitching: modeSwitchingRef.current === true,
-            pendingVideoLoad: !!pendingVideoLoadRef.current,
-          },
-        });
-        return;
-      }
+    } else if (statusClass === 'error') {
+      // Only a classified real error drives recovery. An error
+      // from the other mode (or mid-flip / while the clip gate
+      // is pending) classifies 'ignore' and must not drive this
+      // mode's retry ladder; an empty-code diagnostic shell on
+      // a healthy sample is not an error at all (0.4.41 loop:
+      // it reloaded the audio every ~0.4s with code:"").
       // An empty-shell diagnostic ({}) is truthy but carries no
       // code, so it used to bypass the recovery ladder entirely
       // and surface as a generic PLAYER_LOAD_ERROR with empty
       // native evidence. Rebuild it from the status fields the
       // native layer DID send (errorCode/httpStatus/nativeLog)
       // so a refused URL still renews/alternates as designed.
+      // Evidence without a code (empty-code shell carrying
+      // only stage/nativeCode:0) is rebuilt too: keeping it
+      // logged code:"" and matched no recovery category.
       const diagnostic = hasDiagnosticEvidence(status.diagnostic)
+          && status.diagnostic.code
         ? status.diagnostic
         : createStreamDiagnostic({
           code: status.errorCode || status.diagnostic?.code
@@ -2405,7 +2407,15 @@ export default function usePlayerPlayback({
             directVideo: isDirectClipTrack(track),
             attempts: [diagnostic],
           });
+        } else if (videoFallbackKeyRef.current === recoveryKey) {
+          // Same dead clip reporting again after the fallback
+          // already landed: reloading the audio here restarted
+          // the song on every repeat (0.4.41 loop).
+          logEvent('PLAYER', 'Falha repetida do clipe ignorada (áudio já restaurado)', {
+            level: 'warn', detail: { code: diagnostic.code },
+          });
         } else {
+          videoFallbackKeyRef.current = recoveryKey;
           logEvent('PLAYER', 'Clipe falhou após carregar; voltando ao áudio', {
             level: 'warn', detail: { code: diagnostic.code },
           });
@@ -2423,8 +2433,16 @@ export default function usePlayerPlayback({
             if (result?.success) {
               showPlaybackDiagnostic(
                 withRetryContext(diagnostic, { attempts: [diagnostic] }));
+            } else if (videoFallbackKeyRef.current === recoveryKey) {
+              // Fallback never landed: re-arm so a later clip
+              // error is not swallowed claiming audio restored.
+              videoFallbackKeyRef.current = '';
             }
-          }).catch(() => {});
+          }).catch(() => {
+            if (videoFallbackKeyRef.current === recoveryKey) {
+              videoFallbackKeyRef.current = '';
+            }
+          });
         }
       } else if (mediaTypeRef.current === 'audio' && isRetryablePlayerLoadError(diagnostic) && !(hasRetriedRef.current >= MAX_LOAD_ATTEMPTS - 1)) {
         hasRetriedRef.current = (Number(hasRetriedRef.current) || 0) + 1;

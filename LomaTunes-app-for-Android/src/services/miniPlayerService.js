@@ -276,6 +276,8 @@ export function detachPlayerSession() {
         durationMillis: status.duration || 0,
         didJustFinish: status.didJustFinish,
         error: status.error,
+        errorCode: status.errorCode || null,
+        mediaType: 'audio',
         diagnostic: status.diagnostic,
         // Transition identity must reach the detached session too,
         // or completion outside the Player never advances the track.

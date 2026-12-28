@@ -241,8 +241,17 @@ export function classifyPlaybackStatus(status, {
   videoLoadGeneration = null,
 } = {}) {
   if (!status || typeof status !== 'object') return 'ignore';
-  const hasError = Boolean(status.error || status.diagnostic
-    || status.errorCode);
+  // A diagnostic object alone is NOT an error: the Windows
+  // audio engine stamped every status sample with
+  // diagnostic {code:'', message:''} (error/errorCode null),
+  // and treating that shell as a failure made each
+  // loaded-but-not-yet-playing audio sample "kill the clip"
+  // and reload the audio -- Davi's 0.4.41 loop, restarting
+  // the song every ~0.4s with code:"" in the log. Only a real
+  // error string, errorCode, or diagnostic code counts.
+  const hasError = Boolean(status.error || status.errorCode
+    || (typeof status.diagnostic?.code === 'string'
+      && status.diagnostic.code !== ''));
   if (!hasError) return status.isLoaded ? 'ok' : 'ignore';
   if (status.isLoaded && status.isPlaying) return 'ok';
   let statusMediaType = status.mediaType || null;

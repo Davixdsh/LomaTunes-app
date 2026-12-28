@@ -348,23 +348,28 @@ std::string PlayerEngine::EngineStatusJson(bool didJustFinish) {
       << ",\"mediaType\":\"audio\""
       << ",\"videoWidth\":0,\"videoHeight\":0,\"httpStatus\":0"
       << ",\"audioEngine\":true"
-      << ",\"transition\":" << engine.transitionJson
-      << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
-      << ",\"stage\":\"" << JsonEscape(engine.stage) << "\""
-      << ",\"code\":\"" << JsonEscape(engine.errorCode) << "\""
-      << ",\"nativeCode\":" << engine.nativeCode
-      << ",\"nativeHr\":" << engine.nativeHr
-      << ",\"message\":\"" << JsonEscape(engine.message) << "\""
-      << ",\"generation\":" << generation << "}";
+      << ",\"transition\":" << engine.transitionJson;
   if (!engine.error.empty()) {
-    out << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\""
+    out << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
+        << ",\"stage\":\"" << JsonEscape(engine.stage) << "\""
+        << ",\"code\":\"" << JsonEscape(engine.errorCode) << "\""
+        << ",\"nativeCode\":" << engine.nativeCode
+        << ",\"nativeHr\":" << engine.nativeHr
+        << ",\"message\":\"" << JsonEscape(engine.message) << "\""
+        << ",\"generation\":" << generation << "}"
+        << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\""
         << ",\"error\":\"" << JsonEscape(engine.error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(engine.errorCode) << "\""
         << ",\"nativeError\":-1,\"nativeHr\":" << engine.nativeHr
         << ",\"adaptiveStatus\":-1"
         << ",\"lastFailureLog\":\"\"";
   } else {
-    out << ",\"error\":null,\"errorCode\":null";
+    // No diagnostic shell on a healthy sample: stamping
+    // {code:"",message:""} on every status made JS read each
+    // loaded-not-yet-playing sample as a clip failure and
+    // reload the audio in a ~0.4s loop (0.4.41, code:"").
+    out << ",\"diagnostic\":null"
+        << ",\"error\":null,\"errorCode\":null";
   }
   out << "}";
   return out.str();

@@ -419,3 +419,39 @@ test('flip/history/token audit guards', () => {
   const app = read('src/App.js');
   assert.match(app, /name="DataManagement"/);
 });
+
+test('empty-code diagnostic shell is not an error (0.4.41 audio loop)', () => {
+  // Davi's log: every ~0.4s "Clipe falhou após carregar;
+  // voltando ao áudio" code:"" then the audio restarted. The
+  // audio engine stamped diagnostic {code:'',message:''} on
+  // every status sample; a loaded-but-not-yet-playing sample
+  // must normalize clean, while a real failure keeps its
+  // diagnostic.
+  const healthy = normalizeStatus({
+    isLoaded: true, isPlaying: false, mediaType: 'audio',
+    generation: 7, error: null, errorCode: null,
+    diagnostic: {engine: 'loma-audio-engine', stage: '',
+      code: '', nativeCode: 0, nativeHr: 0, message: '',
+      generation: 7},
+  });
+  assert.equal(healthy.error, null);
+  assert.equal(healthy.errorCode, null);
+  assert.equal(healthy.diagnostic, null);
+  assert.equal(statusError(healthy), null);
+  const failed = normalizeStatus({
+    isLoaded: false, mediaType: 'audio', generation: 8,
+    error: 'falhou', errorCode: 'AUDIO_ENGINE_LOAD_FAILED',
+    diagnostic: {engine: 'loma-audio-engine', stage: 'spawn',
+      code: 'AUDIO_ENGINE_LOAD_FAILED', message: 'falhou'},
+  });
+  assert.equal(failed.diagnostic.code, 'AUDIO_ENGINE_LOAD_FAILED');
+  // Native half: healthy engine status emits diagnostic:null
+  // inside EngineStatusJson specifically (EngineNotLoadedJson
+  // already did, so an unscoped match proves nothing).
+  const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
+  const body = engine.slice(
+    engine.indexOf('std::string PlayerEngine::EngineStatusJson'),
+    engine.indexOf('void PlayerEngine::OnWebVideoStatus'));
+  assert.match(body, /\\"diagnostic\\":null/);
+  assert.match(body, /if \(!engine\.error\.empty\(\)\) \{[\s\S]*\\"diagnostic\\":\{/);
+});

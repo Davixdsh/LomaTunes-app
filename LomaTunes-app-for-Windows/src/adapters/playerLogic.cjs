@@ -347,7 +347,18 @@ function normalizeStatus(raw) {
     error,
     errorCode: idleEngineNotLoaded ? null : status.errorCode || null,
     audioEngine: status.audioEngine === true,
-    diagnostic: idleEngineNotLoaded ? null : status.diagnostic || null,
+    // An empty-code diagnostic shell on an error-free sample
+    // is not evidence of anything: the audio engine stamped
+    // diagnostic {code:'',message:''} on EVERY status, and
+    // consumers keying on diagnostic truthiness read each
+    // loaded-not-yet-playing sample as a clip failure and
+    // reloaded the audio in a loop (0.4.41, code:""). Strip
+    // it here too, so a hot bundle over an older native
+    // build (and vice versa) cannot re-enter that loop.
+    diagnostic: idleEngineNotLoaded || (!error && !status.errorCode
+      && !(typeof status.diagnostic?.code === 'string'
+        && status.diagnostic.code !== ''))
+      ? null : status.diagnostic || null,
     nativeLog: typeof status.nativeLog === 'string' ? status.nativeLog : '',
     transition: status.transition && typeof status.transition === 'object' ? status.transition : null,
     transitionState: status.transition?.state || status.transitionState || null,

@@ -107,3 +107,38 @@ test('bridge timer is cleared when the request settles first', () => {
   assert.match(source, /latestPlaybackKey === key/);
   assert.match(source, /inFlightRequests\.delete\(key\)/);
 });
+
+test('empty-code diagnostic shell never classifies as clip error', () => {
+  // Behavioral: execute the real classifyPlaybackStatus.
+  const source = fs.readFileSync(path.join(repo,
+    'LomaTunes-app-for-Android/src/utils/playbackMode.js'), 'utf8')
+    .replace(/^import[^\n]*\n/gm, '')
+    .replace(/^export\s+/gm, '');
+  const { classifyPlaybackStatus } = new Function(
+    'getActiveProfileId',
+    `${source}; return { classifyPlaybackStatus };`,
+  )(() => 'principal');
+  const shell = {engine: 'loma-audio-engine', stage: '',
+    code: '', nativeCode: 0, message: ''};
+  // The exact 0.4.41 loop sample: audio loaded, not yet
+  // playing, anonymous (mediaType dropped in forwarding),
+  // current mode still video during the fallback load.
+  assert.notEqual(classifyPlaybackStatus(
+    {isLoaded: true, isPlaying: false, error: null,
+      errorCode: null, diagnostic: shell},
+    {currentMediaType: 'video'}), 'error');
+  assert.equal(classifyPlaybackStatus(
+    {isLoaded: true, isPlaying: false, error: null,
+      errorCode: null, diagnostic: shell, mediaType: 'audio'},
+    {currentMediaType: 'video'}), 'ok');
+  // A real failure still classifies as error.
+  assert.equal(classifyPlaybackStatus(
+    {isLoaded: false, isPlaying: false, mediaType: 'video',
+      error: 'x', errorCode: 'WEBVIDEO_DECODE_ERROR',
+      diagnostic: {code: 'WEBVIDEO_DECODE_ERROR'}},
+    {currentMediaType: 'video'}), 'error');
+  assert.equal(classifyPlaybackStatus(
+    {isLoaded: false, isPlaying: false, mediaType: 'video',
+      diagnostic: {code: 'PLAYER_LOAD_ERROR'}},
+    {currentMediaType: 'video'}), 'error');
+});

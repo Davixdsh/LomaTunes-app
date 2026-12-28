@@ -382,17 +382,20 @@ std::string StatusJson(bool didJustFinish) {
       << ",\"didJustFinish\":" << (didJustFinish ? "true" : "false")
       << ",\"ended\":" << (ended ? "true" : "false")
       << ",\"mediaType\":\"audio\",\"audioEngine\":true"
-      << ",\"transition\":" << transitionJson
-      << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
-      << ",\"stage\":\"" << JsonEscape(stage) << "\""
-      << ",\"code\":\"" << JsonEscape(errorCode) << "\""
-      << ",\"nativeCode\":" << nativeCode
-      << ",\"generation\":" << generation << "}";
+      << ",\"transition\":" << transitionJson;
   if (!error.empty()) {
-    out << ",\"error\":\"" << JsonEscape(error) << "\""
+    out << ",\"diagnostic\":{\"engine\":\"loma-audio-engine\""
+        << ",\"stage\":\"" << JsonEscape(stage) << "\""
+        << ",\"code\":\"" << JsonEscape(errorCode) << "\""
+        << ",\"nativeCode\":" << nativeCode
+        << ",\"generation\":" << generation << "}"
+        << ",\"error\":\"" << JsonEscape(error) << "\""
         << ",\"errorCode\":\"" << JsonEscape(errorCode) << "\"";
   } else {
-    out << ",\"error\":null,\"errorCode\":null";
+    // No empty-code diagnostic shell on healthy samples
+    // (Windows 0.4.41 loop: JS read it as a clip failure).
+    out << ",\"diagnostic\":null"
+        << ",\"error\":null,\"errorCode\":null";
   }
   out << "}";
   return out.str();

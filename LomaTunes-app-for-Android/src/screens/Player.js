@@ -887,6 +887,13 @@ export default function PlayerScreen({ route, navigation }) {
         durationMillis: status.duration || 0,
         didJustFinish: status.didJustFinish,
         error: status.error,
+        // Attribution must survive this normalization: dropping
+        // mediaType/errorCode left an audio-engine sample
+        // anonymous, so the shared handler could read it as the
+        // current (video) mode's failure and reload the audio
+        // in a loop (0.4.41). This channel is audio-only.
+        errorCode: status.errorCode || null,
+        mediaType: 'audio',
         diagnostic: status.diagnostic,
         transition: status.transition || null,
         transitionState: status.transitionState || null,
