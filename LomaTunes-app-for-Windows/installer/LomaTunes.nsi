@@ -1086,6 +1086,7 @@ Section "Install"
   ; of trusting Rename's error flag or a "\*.*" existence
   ; probe (an empty folder fails that probe). The backup
   ; tree gets its own sentinel before it is renamed aside.
+  StrCpy $FailStep "staging-sentinel"
   ClearErrors
   FileOpen $0 "$StagingDir\.lomatunes-new-install" w
   IfErrors installFail
@@ -1098,11 +1099,13 @@ Section "Install"
   RMDir "$INSTDIR"
   IfFileExists "$INSTDIR\*.*" 0 swapStaging
     StrCpy $HadPreviousInstall "1"
+    StrCpy $FailStep "backup-sentinel"
     ClearErrors
     FileOpen $0 "$INSTDIR\.lomatunes-backup" w
     IfErrors installFail
     FileWrite $0 "${VERSIONDISPLAY}"
     FileClose $0
+    StrCpy $FailStep "backup-rename"
     ClearErrors
     Rename "$INSTDIR" "$BackupDir"
     IfErrors installFail
