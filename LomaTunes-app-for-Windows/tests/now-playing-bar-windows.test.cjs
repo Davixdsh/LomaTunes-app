@@ -14,7 +14,12 @@ const {
 } = require('../src/navigation/nowPlayingBarLayout.cjs');
 
 const MAIN_ROUTES = ['Home', 'Search', 'Library', 'Profile'];
-const SECONDARY_ROUTES = ['PlaylistDetail', 'Logs', 'DataManagement'];
+// Artist/ArtistSection are secondary stack scenes like
+// PlaylistDetail; Android shows the bar there (hidden only on
+// Player/Auth/ProfilePicker), so Windows must too.
+const SECONDARY_ROUTES = [
+  'PlaylistDetail', 'Artist', 'ArtistSection', 'Logs', 'DataManagement',
+];
 const HIDDEN_ROUTES = ['Player', 'Auth', 'ProfilePicker'];
 
 test('now-playing bar visibility covers every main and secondary scene', () => {
@@ -67,11 +72,16 @@ test('Windows bar in flow wide, Android order phone-like (Davi 2026-12-26)', () 
   assert.match(app, /bottomBarHeight=\{bottomNav \? layout\.navHeight : 0\}/);
   assert.doesNotMatch(app, /paddingBottom: layout\.navHeight/);
   assert.match(app, /styles\.mainScene,/);
-  for (const screen of ['DataManagementScreen', 'LogsScreen', 'PlaylistDetailScreen']) {
+  for (const screen of ['DataManagementScreen', 'LogsScreen', 'PlaylistDetailScreen',
+    'ArtistScreen', 'ArtistSectionScreen']) {
     assert.match(app, new RegExp(`BarredScene component=\\{${screen}\\}`));
   }
   for (const route of MAIN_ROUTES) {
     assert.match(app, new RegExp(`<Tab\\.Screen name="${route}"`));
+  }
+  // Exact stack route names the visible set keys on.
+  for (const route of SECONDARY_ROUTES) {
+    assert.match(app, new RegExp(`<Stack\\.Screen name="${route}"`), route);
   }
 });
 

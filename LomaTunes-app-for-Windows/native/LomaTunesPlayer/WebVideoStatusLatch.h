@@ -43,4 +43,20 @@ inline bool ShouldLogLocalSlice(bool firstSliceForGeneration,
          status == 416 || status == 502;
 }
 
+// Remote-proxy logging policy, the same discipline: the proxy
+// serves the clip in 4 MiB slices exactly like the local path,
+// and a line per slice evicted the ring just as fast on the
+// remote (1080p flip) path. First successful slice of the
+// generation + every failure. A HEAD carries no bytes, so a
+// successful HEAD neither logs nor consumes the first-slice
+// line (the caller only marks firstSlice on a non-HEAD
+// 200/206); a failed HEAD is a failure and logs.
+inline bool ShouldLogProxySlice(bool firstSliceForGeneration,
+                                int status, bool head) {
+  if (status >= 400) return true;
+  if (head) return false;
+  return firstSliceForGeneration &&
+         (status == 200 || status == 206);
+}
+
 }  // namespace lomatunes::web_video

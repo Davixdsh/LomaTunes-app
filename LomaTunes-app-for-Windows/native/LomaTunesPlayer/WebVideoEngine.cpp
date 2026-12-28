@@ -705,11 +705,29 @@ winrt::fire_and_forget ProxyMediaRequest(
         L"Content-Range, Accept-Ranges, ETag, Last-Modified\n"
         L"Accept-Ranges: bytes\n");
   };
-  auto logProxy = [](int status, uint64_t bytes, int64_t rangeStart) {
+  // First slice per generation + failures only, the same
+  // policy as the local serve below: a line per 4 MiB remote
+  // slice flooded the bounded log ring and evicted the stage
+  // evidence before Davi's log could be read. A HEAD serves no
+  // bytes, so it never consumes the first-slice line (only a
+  // non-HEAD 200/206 marks it); failures always log.
+  bool const headRequest = method == L"HEAD";
+  static std::atomic<uint64_t> lastLoggedProxyGeneration{0};
+  auto logProxy = [generation, headRequest](int status, uint64_t bytes,
+                                            int64_t rangeStart) {
+    bool firstSlice = false;
+    if (!headRequest && (status == 200 || status == 206)) {
+      firstSlice =
+          lastLoggedProxyGeneration.exchange(generation) != generation;
+    }
+    if (!web_video::ShouldLogProxySlice(firstSlice, status, headRequest)) {
+      return;
+    }
     player_log::Write(std::string("webvideo proxy kind=mp4 status=") +
                       std::to_string(status) + " bytes=" +
                       std::to_string(bytes) + " rangeStart=" +
-                      std::to_string(rangeStart));
+                      std::to_string(rangeStart) +
+                      " generation=" + std::to_string(generation));
   };
   bool proxyFailed = false;
   try {
@@ -1054,10 +1072,12 @@ winrt::fire_and_forget ServeLocalMediaRequest(
   // stage evidence (seeked/playing/first-frame) before Davi's
   // log could be read.
   static std::atomic<uint64_t> lastLoggedLocalGeneration{0};
-  auto logLocal = [generation](int status, uint64_t bytes,
-                               int64_t rangeStart, uint64_t total) {
+  auto logLocal = [generation, method](int status, uint64_t bytes,
+                                       int64_t rangeStart, uint64_t total) {
     bool firstSlice = false;
-    if (status == 200 || status == 206) {
+    // A HEAD serves no bytes: it must not consume the
+    // first-slice line that proves bytes actually flowed.
+    if (method != L"HEAD" && (status == 200 || status == 206)) {
       firstSlice =
           lastLoggedLocalGeneration.exchange(generation) != generation;
     }
@@ -1929,7 +1949,20 @@ void WebVideoEngine::OnPageMessage(std::string json) {
           }
           return value;
         };
-        std::string line = "webvideo stage=" + clean(Str(message, L"name"));
+        auto const stageName = Str(message, L"name");
+        // seeked/playing repeat on every seek/resume; only the
+        // first of each per load generation logs, or they evict
+        // the bounded ring the stage evidence lives in. The
+        // state handling below (play-rejected) is unaffected.
+        bool logStage = true;
+        if (stageName == "seeked" || stageName == "playing") {
+          auto& loggedGeneration = stageName == "seeked"
+                                       ? m_loggedSeekedGeneration
+                                       : m_loggedPlayingGeneration;
+          logStage = loggedGeneration != generation;
+          loggedGeneration = generation;
+        }
+        std::string line = "webvideo stage=" + clean(stageName);
         auto detail = clean(Str(message, L"detail"));
         if (!detail.empty()) line += " detail=" + detail;
         for (auto key : {L"count", L"readyState", L"networkState",
@@ -1941,8 +1974,8 @@ void WebVideoEngine::OnPageMessage(std::string json) {
                         Num(message, key, 0)));
           }
         }
-        player_log::Write(line);
-        if (Str(message, L"name") == "play-rejected") {
+        if (logStage) player_log::Write(line);
+        if (stageName == "play-rejected") {
           // Optimistic playing (Play) is revoked honestly.
           m_state.playing = false;
           m_state.buffering = false;

@@ -1151,8 +1151,11 @@ export default function usePlayerPlayback({
         const audioWasPlaying = getPlaybackStatus().isPlaying;
         await pauseAudio();
         let applied = null;
+        // Identity of the handle the gate just proved loaded, so
+        // the applied snapshot can be checked against it below.
+        const videoHandle = videoRef.current;
         try {
-          applied = await videoRef.current.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: clipPosition });
+          applied = await videoHandle.setStatusAsync({ shouldPlay: pendingSeek ? pendingSeek.shouldPlay : true, positionMillis: clipPosition });
           // isLoaded:false alone is not a rejection: the seek
           // just applied drops readyState while Chromium fetches
           // the position, and a status snapshot in that dip says
@@ -1161,17 +1164,45 @@ export default function usePlayerPlayback({
           // flip). Only an actual error rejects the clip; the
           // native/adapter latches keep isLoaded honest, and a
           // real failure still arrives as an error status.
-          if (applied?.isLoaded === false
-            && (applied.error || applied.errorCode)) {
-            throw Object.assign(new Error(applied.error || 'O player rejeitou a reprodução do clipe.'), {
-              code: applied.errorCode || applied.code || 'PLAYER_LOAD_ERROR',
-              errorCode: applied.errorCode || applied.code || 'PLAYER_LOAD_ERROR',
-              diagnostic: applied.diagnostic || null,
-              nativeLog: applied.nativeLog || '',
-              httpStatus: applied.httpStatus || 0,
-              ...(applied.nativeError != null ? { nativeError: applied.nativeError } : {}),
-              ...(applied.nativeHr != null ? { nativeHr: applied.nativeHr } : {}),
-              ...(applied.adaptiveStatus != null ? { adaptiveStatus: applied.adaptiveStatus } : {}),
+          //
+          // But a not-loaded snapshot with no error is only that
+          // dip when it still belongs to this clip's handle and
+          // generation. A dead/stale handle answers the same
+          // shape (Windows staleStatus: isLoaded:false, no error,
+          // the superseded generation; idle residue: generation
+          // 0) and accepting it would stop the audio for a clip
+          // that is not on the engine. Every identity field is
+          // checked only when present, so Android (expo-av
+          // statuses carry no generation/mediaType and the ref
+          // no generation/loaded) keeps the plain dip rule.
+          const appliedGeneration = applied?.generation;
+          const gateGeneration = loadedStatus?.generation;
+          const handleGeneration = videoHandle?.generation;
+          const deadOrStaleHandle = !applied
+            || videoRef.current !== videoHandle
+            || applied?.stale === true
+            || (appliedGeneration != null && !appliedGeneration)
+            || (appliedGeneration != null && gateGeneration != null
+              && appliedGeneration !== gateGeneration)
+            || (appliedGeneration != null && handleGeneration != null
+              && appliedGeneration !== handleGeneration)
+            || (applied?.mediaType != null
+              && applied.mediaType !== 'video');
+          if ((!applied || applied.isLoaded === false)
+            && (applied?.error || applied?.errorCode
+              || deadOrStaleHandle)) {
+            throw Object.assign(new Error(applied?.error
+              || (deadOrStaleHandle && !applied?.errorCode
+                ? 'O player do videoclipe não está mais carregado.'
+                : 'O player rejeitou a reprodução do clipe.')), {
+              code: applied?.errorCode || applied?.code || 'PLAYER_LOAD_ERROR',
+              errorCode: applied?.errorCode || applied?.code || 'PLAYER_LOAD_ERROR',
+              diagnostic: applied?.diagnostic || null,
+              nativeLog: applied?.nativeLog || '',
+              httpStatus: applied?.httpStatus || 0,
+              ...(applied?.nativeError != null ? { nativeError: applied.nativeError } : {}),
+              ...(applied?.nativeHr != null ? { nativeHr: applied.nativeHr } : {}),
+              ...(applied?.adaptiveStatus != null ? { adaptiveStatus: applied.adaptiveStatus } : {}),
             });
           }
         } catch (error) {

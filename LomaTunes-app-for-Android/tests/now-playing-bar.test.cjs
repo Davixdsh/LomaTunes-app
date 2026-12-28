@@ -50,8 +50,16 @@ test('bar is global on Android and Windows, scenes reserve its height', () => {
   assert.match(win, /<NowPlayingBar navigation=\{navigationRef\} routeName=\{currentRoute\}/);
   // Windows: in-flow slot below navigation (the global overlay was
   // covered on the main tabs); the slot reserves the exact height.
+  // Phone-like main instead carries the bar as the tab
+  // navigator's in-flow bottom accessory (scene, bar, tabs) and
+  // the global slot is suppressed there -- the old
+  // nowPlayingBarPhoneSlot negative-margin overlap painted grey
+  // over the opaque main scene and must not come back.
   assert.match(win, /shouldShowNowPlayingBar\(currentRoute, hasTrack\)/);
-  assert.match(win, /nowPlayingBarPhoneSlot/);
+  assert.doesNotMatch(win, /nowPlayingBarPhoneSlot/);
+  assert.match(win, /showBar && !\(phoneLike && isMainRoute\)/);
+  assert.match(win, /bottomAccessory=\{bottomNav && hasTrack \? \(/);
+  assert.match(win, /nowPlayingBarAccessory: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
   assert.match(win, /nowPlayingBarSlot: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
 
   assert.match(win, /BarredScene component=\{PlaylistDetailScreen\}/);

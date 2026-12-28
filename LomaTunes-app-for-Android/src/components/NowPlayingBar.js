@@ -137,8 +137,10 @@ export default function NowPlayingBar({ navigation, routeName, bottomOffset = 0 
   const position = Math.min(duration || status.position || 0, Math.max(0, status.position || 0));
   const progress = duration > 0 ? position / duration : 0;
   // Android overlays the bar above the phone tab bar. Windows
-  // positions the bar itself (in-flow slot wide, overlay above
-  // the bottom tabs phone-like), so no internal offset there.
+  // positions the bar itself, always in flow (global slot below
+  // navigation wide/secondary, tab-navigator bottom accessory
+  // between scene and tabs phone-like), so no internal offset
+  // there.
   const bottom = bottomNav && Platform.OS === 'android'
     ? layout.navHeight + insets.bottom : insets.bottom + bottomOffset;
 

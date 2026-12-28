@@ -299,7 +299,16 @@ function normalizeStatus(raw) {
   const idleEngineNotLoaded = !isLoaded &&
     (status.errorCode === 'AUDIO_ENGINE_NOT_LOADED' ||
       status.diagnostic?.code === 'AUDIO_ENGINE_NOT_LOADED');
-  const error = idleEngineNotLoaded ? null : status.error || null;
+  // errorCode without an error string is still a failure, not a
+  // clean status: synthesize the message so every consumer that
+  // keys on status.error (and statusError) sees the same verdict
+  // as the ones that key on the code. The idle code above is the
+  // one exception, stripped whole.
+  const error = idleEngineNotLoaded ? null
+    : status.error
+      || (status.errorCode
+        ? 'O player nativo relatou uma falha sem mensagem.'
+        : null);
   return {
     isLoaded,
     firstFrameReady: status.firstFrameReady === true,
@@ -357,6 +366,28 @@ function normalizeStatus(raw) {
  * started. An error status is terminal: it passes through
  * unlatched and clears the latch. Generation 0 (idle residue)
  * never latches and never inherits a latch.
+ *
+ * The latch is monotonic: generations only ever increase
+ * (beginLoad/invalidate), so a status stamped with an older
+ * generation than the latched one is stale residue from a
+ * superseded load. It passes through normalized but must not
+ * reset, clear or otherwise pollute the current latch -- a
+ * late gen-7 status (even an error, even a loaded one) landing
+ * after gen-8 proved loaded used to rewind the latch to gen-7,
+ * and the next gen-8 seek dip then read un-loaded and killed
+ * the clip. The adapter additionally checks the session
+ * generation before applying (expo-av.windows.js), so a stale
+ * status normally never reaches here at all; this is the
+ * defense that holds even if one does.
+ *
+ * The idle AUDIO_ENGINE_NOT_LOADED status is not terminal
+ * either: flipping to the clip unloads the audio engine on
+ * purpose, and that residue (error string and all, from an
+ * older native build) must not clear a latch the clip earned.
+ * It passes through normalized -- normalizeStatus strips the
+ * idle error whole -- with the latch left exactly as it was.
+ * Any other error, or an errorCode with no error string, is
+ * terminal and clears.
  */
 function createLoadedLatch() {
   let generation = 0;
@@ -368,12 +399,19 @@ function createLoadedLatch() {
         ? JSON.parse(raw || '{}') : raw || {};
       const gen = Number(status.generation) || 0;
       if (!gen) return normalizeStatus(status);
+      // Idle residue never adopts, resets or clears the latch,
+      // whatever generation it is stamped with.
+      const idleEngineNotLoaded = status.isLoaded !== true &&
+        (status.errorCode === 'AUDIO_ENGINE_NOT_LOADED' ||
+          status.diagnostic?.code === 'AUDIO_ENGINE_NOT_LOADED');
+      if (idleEngineNotLoaded) return normalizeStatus(status);
+      if (gen < generation) return normalizeStatus(status);
       if (gen !== generation) {
         generation = gen;
         loaded = false;
         firstFrameReady = false;
       }
-      if (status.error) {
+      if (status.error || status.errorCode) {
         loaded = false;
         firstFrameReady = false;
         return normalizeStatus(status);
@@ -408,8 +446,12 @@ function loadingStatus(mediaType = 'audio', generation = 0) {
 }
 
 function statusError(status) {
-  if (!status?.error) return null;
-  return Object.assign(new Error(status.error), {
+  // An errorCode with no error string is the same failure:
+  // normalizeStatus synthesizes the message, and this stays
+  // consistent even on a status that skipped normalization.
+  if (!status?.error && !status?.errorCode) return null;
+  return Object.assign(new Error(
+    status.error || 'O player nativo relatou uma falha sem mensagem.'), {
     code: status.errorCode || 'PLAYER_LOAD_ERROR',
     httpStatus: status.httpStatus || 0,
     nativeLog: status.nativeLog || '',

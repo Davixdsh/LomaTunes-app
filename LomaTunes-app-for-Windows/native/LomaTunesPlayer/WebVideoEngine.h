@@ -213,6 +213,12 @@ class WebVideoEngine {
   std::vector<std::pair<std::wstring, std::wstring>> m_headers;
   int m_lastProxyHttpStatus = 0;
   uint64_t m_lastProxyGeneration = 0;
+  // Stage-log cap: seeked/playing fire on every seek and every
+  // resume, and a line each evicted the bounded log ring. Only
+  // the first of each per load generation logs (the generation
+  // it was logged for); every other stage still logs.
+  uint64_t m_loggedSeekedGeneration = 0;
+  uint64_t m_loggedPlayingGeneration = 0;
   // The one local remux file the current load may read through
   // lomatunes-media.local (path + its percent-encoded segment).
   // Cleared on unload/failure/detach and replaced per load, so a

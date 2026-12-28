@@ -47,8 +47,28 @@ function native() {
   return NativeLomaTunesPlayer;
 }
 
+// Session generation is checked BEFORE the latch sees a
+// status: a stale status (superseded load's late command
+// return or event, idle residue stamped with an old or zero
+// generation) must not reset/clear the current generation's
+// loaded latch on its way to the dispatch guard, which would
+// only drop it after the damage. Stale statuses normalize
+// only; dispatch still rejects them. The latch itself is
+// monotonic as a second line of defense.
+function applyLatchedStatus(raw) {
+  let generation = 0;
+  try {
+    const parsed = typeof raw === 'string' ? JSON.parse(raw || '{}') : raw;
+    generation = Number(parsed?.generation) || 0;
+  } catch (_) {}
+  if (!generation || generation !== session.generation) {
+    return normalizeStatus(raw);
+  }
+  return loadedLatch.apply(raw);
+}
+
 async function call(method, ...args) {
-  return loadedLatch.apply(await native()[method](...args));
+  return applyLatchedStatus(await native()[method](...args));
 }
 
 function dispatch(status, generation = status?.generation, force = false) {
@@ -142,7 +162,7 @@ function ensureEventBridge() {
     return true;
   };
   eventBridgeSubscribed = subscribe('onPlaybackStatus', raw => {
-    const status = loadedLatch.apply(raw);
+    const status = applyLatchedStatus(raw);
     dispatch(status, status.generation);
   });
   subscribe('onMediaButton', raw => {
@@ -295,10 +315,18 @@ class PlaybackHandle {
     return owner === this && this.generation === session.generation;
   }
   staleStatus() {
-    return normalizeStatus({
-      isLoaded: false, isPlaying: false, isBuffering: false,
-      mediaType: this.mediaType, generation: this.generation,
-    });
+    // stale:true is the explicit dead-handle signal shared JS
+    // checks: isLoaded:false with no error is otherwise
+    // indistinguishable from the post-seek readyState dip of a
+    // live clip, which must be accepted. Android expo-av never
+    // sets it.
+    return {
+      ...normalizeStatus({
+        isLoaded: false, isPlaying: false, isBuffering: false,
+        mediaType: this.mediaType, generation: this.generation,
+      }),
+      stale: true,
+    };
   }
   async command(method, ...args) {
     if (!this.isCurrent()) return this.staleStatus();

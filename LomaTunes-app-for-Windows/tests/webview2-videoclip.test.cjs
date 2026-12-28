@@ -1067,6 +1067,69 @@ test('loaded latch: canplay -> application seek dip -> play stays loaded', async
   assert.equal(idle.generation, 0);
 });
 
+test('loaded latch is monotonic: stale generation cannot reset it', () => {
+  const {createLoadedLatch, normalizeStatus, statusError} =
+    require('../src/adapters/playerLogic.cjs');
+  const latch = createLoadedLatch();
+  // Gen 8 proves loaded + first frame.
+  let status = latch.apply({isLoaded: true, firstFrameReady: true,
+    generation: 8, mediaType: 'video', error: null, errorCode: null});
+  assert.equal(status.isLoaded, true);
+  // A late gen-7 status (superseded load's command return or
+  // event landing after the dispatch guard) must not rewind
+  // the latch: not a plain dip, not a loaded one, not an error.
+  for (const stale of [
+    {isLoaded: false, generation: 7, mediaType: 'video', error: null},
+    {isLoaded: true, firstFrameReady: false, generation: 7,
+      mediaType: 'video', error: null},
+    {isLoaded: false, generation: 7, mediaType: 'video',
+      error: 'stale decode', errorCode: 'X'},
+  ]) {
+    latch.apply(stale);
+  }
+  // The gen-8 application-seek dip still reads loaded.
+  status = latch.apply({isLoaded: false, isBuffering: true,
+    generation: 8, mediaType: 'video', error: null, errorCode: null});
+  assert.equal(status.isLoaded, true, 'gen8 dip stays loaded');
+  assert.equal(status.firstFrameReady, true);
+  assert.equal(status.isBuffering, true);
+
+  // Idle AUDIO_ENGINE_NOT_LOADED (flipping to the clip unloads
+  // the audio engine on purpose) never clears the latch,
+  // whatever generation it is stamped with, and surfaces as a
+  // clean not-loaded status with no error/code/diagnostic.
+  for (const idleGen of [8, 9, 0]) {
+    const idle = latch.apply({isLoaded: false, generation: idleGen,
+      mediaType: 'audio', audioEngine: true,
+      error: 'engine not loaded',
+      errorCode: 'AUDIO_ENGINE_NOT_LOADED',
+      diagnostic: {code: 'AUDIO_ENGINE_NOT_LOADED'}});
+    assert.equal(idle.error, null, `idle gen ${idleGen} error stripped`);
+    assert.equal(idle.errorCode, null);
+    assert.equal(idle.diagnostic, null);
+  }
+  status = latch.apply({isLoaded: false, isBuffering: true,
+    generation: 8, mediaType: 'video', error: null, errorCode: null});
+  assert.equal(status.isLoaded, true, 'idle residue kept the latch');
+
+  // errorCode without an error string is the same failure:
+  // terminal for the latch, and normalize/statusError agree.
+  const codeOnly = latch.apply({isLoaded: false, generation: 8,
+    mediaType: 'video', error: null, errorCode: 'WEBVIDEO_ERROR'});
+  assert.equal(codeOnly.isLoaded, false, 'code-only error unlatched');
+  assert.equal(codeOnly.errorCode, 'WEBVIDEO_ERROR');
+  assert.ok(codeOnly.error, 'message synthesized for code-only error');
+  assert.equal(statusError(codeOnly).code, 'WEBVIDEO_ERROR');
+  assert.equal(statusError({error: null,
+    errorCode: 'WEBVIDEO_ERROR'}).code, 'WEBVIDEO_ERROR');
+  assert.equal(normalizeStatus({isLoaded: false, generation: 8,
+    errorCode: 'AUDIO_ENGINE_NOT_LOADED'}).error, null,
+    'idle code-only stays clean');
+  status = latch.apply({isLoaded: false, generation: 8,
+    mediaType: 'video', error: null, errorCode: null});
+  assert.equal(status.isLoaded, false, 'terminal error cleared latch');
+});
+
 test('native latch header compiles and holds per generation', (t) => {
   const compiler = ['g++', 'clang++', 'c++'].find((cmd) =>
     spawnSync(cmd, ['--version']).status === 0);
@@ -1096,6 +1159,20 @@ int main() {
   assert(ShouldLogLocalSlice(false, 416));
   assert(ShouldLogLocalSlice(false, 502));
   assert(!ShouldLogLocalSlice(false, 405));
+  // Remote proxy policy: first slice + failures; a successful
+  // HEAD neither logs nor consumes (caller marks firstSlice
+  // only on non-HEAD 200/206), a failed HEAD logs.
+  assert(ShouldLogProxySlice(true, 206, false));
+  assert(ShouldLogProxySlice(true, 200, false));
+  assert(!ShouldLogProxySlice(false, 206, false));
+  assert(!ShouldLogProxySlice(false, 200, false));
+  assert(!ShouldLogProxySlice(true, 206, true));
+  assert(!ShouldLogProxySlice(false, 200, true));
+  assert(ShouldLogProxySlice(false, 403, false));
+  assert(ShouldLogProxySlice(false, 410, true));
+  assert(ShouldLogProxySlice(false, 416, false));
+  assert(ShouldLogProxySlice(false, 502, false));
+  assert(ShouldLogProxySlice(false, 405, false));
   std::cout << "latch-ok\\n";
 }`);
   const exe = path.join(dir, 'latch_test');
@@ -1122,24 +1199,51 @@ test('latch wiring: native, adapter, shared defense, idle residue', () => {
     src.indexOf('void WebVideoEngine::SetResizeMode'));
   assert.match(detach, /m_currentLoadJson\.clear\(\);/);
   assert.match(detach, /WEBVIDEO_SURFACE_TORN_DOWN/);
-  // Evidence stages + local log policy.
+  // Evidence stages + slice log policy on both serve paths:
+  // first slice per generation + failures; HEAD never consumes
+  // the first-slice line on either path.
   assert.match(src, /stage\('seeked'/);
   assert.match(src, /stage\('playing'/);
   assert.match(src, /ShouldLogLocalSlice\(firstSlice, status\)/);
   assert.match(src, /lastLoggedLocalGeneration\.exchange\(generation\)/);
-  // Adapter: one latch shared by bridge and command returns.
+  assert.match(src, /ShouldLogProxySlice\(firstSlice, status, headRequest\)/);
+  assert.match(src, /lastLoggedProxyGeneration\.exchange\(generation\)/);
+  assert.match(src, /if \(!headRequest && \(status == 200 \|\| status == 206\)\)/);
+  assert.match(src, /if \(method != L"HEAD" && \(status == 200 \|\| status == 206\)\)/);
+  // seeked/playing stage lines capped to the first per load.
+  assert.match(src, /m_loggedSeekedGeneration/);
+  assert.match(src, /m_loggedPlayingGeneration/);
+  assert.match(src, /if \(logStage\) player_log::Write\(line\);/);
+  // Adapter: one latch shared by bridge and command returns,
+  // and the session generation is checked before the latch
+  // sees a status, so stale residue cannot pollute it on its
+  // way to the dispatch guard.
   const adapter = read('src/adapters/expo-av.windows.js');
   assert.match(adapter, /const loadedLatch = createLoadedLatch\(\);/);
-  assert.match(adapter, /return loadedLatch\.apply\(await native\(\)\[method\]/);
-  assert.match(adapter, /const status = loadedLatch\.apply\(raw\);/);
+  assert.match(adapter, /function applyLatchedStatus\(raw\)/);
+  assert.match(adapter,
+    /if \(!generation \|\| generation !== session\.generation\) \{\s+return normalizeStatus\(raw\);/);
+  assert.match(adapter, /return applyLatchedStatus\(await native\(\)\[method\]/);
+  assert.match(adapter, /const status = applyLatchedStatus\(raw\);/);
+  assert.doesNotMatch(adapter, /loadedLatch\.apply\(await/);
   assert.match(adapter, /if \(!generation \|\| !status\?\.generation\) return false;/);
-  // Shared JS: applied isLoaded:false throws only with an error;
+  // Dead-handle signal for shared JS.
+  assert.match(adapter, /stale: true,/);
+  // Shared JS: applied isLoaded:false is the seek dip only
+  // when it still belongs to this clip (handle identity,
+  // stale flag, generation vs gate/handle, mediaType -- each
+  // checked only when present, so Android is unaffected);
   // firstFrameReady is logged on gate-loaded and applied.
   const playback = fs.readFileSync(path.join(root,
     '../LomaTunes-app-for-Android/src/screens/player/usePlayerPlayback.js'),
     'utf8');
+  assert.match(playback, /const deadOrStaleHandle = !applied/);
+  assert.match(playback, /applied\?\.stale === true/);
+  assert.match(playback, /appliedGeneration !== gateGeneration/);
+  assert.match(playback, /appliedGeneration !== handleGeneration/);
+  assert.match(playback, /applied\.mediaType !== 'video'/);
   assert.match(playback,
-    /applied\?\.isLoaded === false\s+&& \(applied\.error \|\| applied\.errorCode\)/);
+    /\(applied\?\.error \|\| applied\?\.errorCode\s+\|\| deadOrStaleHandle\)/);
   assert.match(playback, /Videoclipe carregado \(gate\)/);
   assert.match(playback,
     /firstFrameReady: loadedStatus\?\.firstFrameReady === true/);

@@ -154,9 +154,10 @@ export default function TopTabBar({ state, navigation, bottomNavOverride }) {
             area -- visible, but outside every ancestor's frame, and
             Fabric hit-testing never reaches a child outside its
             parent's bounds, so Search/Library/Profile were dead
-            whenever a track was loaded. Windows now overlaps only
-            the now-playing bar above the tabs (App.js slot margins)
-            and this shell never leaves its parent. */}
+            whenever a track was loaded. Windows phone-like now
+            lays scene, now-playing accessory and this tab strip
+            out in one in-flow column (WindowsNavigators), and
+            this shell never leaves its parent. */}
         <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
           <View style={styles.bottomTabs}>{renderTabs(true)}</View>
         </View>
