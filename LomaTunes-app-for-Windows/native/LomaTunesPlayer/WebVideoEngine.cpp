@@ -1054,8 +1054,8 @@ winrt::fire_and_forget ProxyMediaRequest(
       bool locationOk = false;
       if (location && hop < 3) {
         try {
-          winrt::Windows::Foundation::Uri target(
-              winrt::hstring(*location));
+          winrt::Windows::Foundation::Uri target{
+              winrt::hstring{*location}};
           locationOk = IsGoogleVideoUri(target);
           if (locationOk) currentUri = std::wstring(target.AbsoluteUri());
         } catch (...) {
