@@ -264,6 +264,7 @@ Var StagingDir
 Var BackupDir
 Var HelperDir
 Var FailText
+Var FailStep
 Var Swapped
 Var HadPreviousInstall
 Var HotupdateAside
@@ -883,6 +884,7 @@ Section "Install"
   ${EndIf}
   StrCpy $Swapped "0"
   StrCpy $FailText "$(installFailed)"
+  StrCpy $FailStep "start"
   StrCpy $HadPreviousInstall "0"
   StrCpy $HotupdateAside "0"
   StrCpy $RegistryTouched "0"
@@ -1008,11 +1010,13 @@ Section "Install"
       Goto installFail
   backupClean:
   ClearErrors
+  StrCpy $FailStep "extract-staging"
   SetOutPath "$StagingDir"
   File /r "${DISTDIR}\*.*"
   IfErrors installFail
   ; Verify the staged copy byte-for-byte against the manifest
   ; the workflow generated after the last packaging mutation.
+  StrCpy $FailStep "verify-staging"
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$StagingDir"'
   Pop $0
   Pop $2
@@ -1049,6 +1053,7 @@ Section "Install"
   ; Carry user files over; obsolete app files from the previous
   ; manifest are reconciled away by the swap (never copied).
   IfFileExists "$INSTDIR\*.*" 0 preserveDone
+  StrCpy $FailStep "preserve-user-files"
     nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Preserve -Root "$INSTDIR" -Staging "$StagingDir"'
     Pop $0
     Pop $2
@@ -1071,6 +1076,7 @@ Section "Install"
       Goto installFail
     ${EndIf}
 !endif
+  StrCpy $FailStep "write-uninstaller"
   preserveDone:
   ClearErrors
   WriteUninstaller "$StagingDir\uninstall.exe"
@@ -1103,6 +1109,7 @@ Section "Install"
     IfFileExists "$BackupDir\.lomatunes-backup" 0 installFail
     IfFileExists "$INSTDIR\*.*" 0 swapStaging
       Goto installFail
+  StrCpy $FailStep "swap"
   swapStaging:
   ClearErrors
   Rename "$StagingDir" "$INSTDIR"
@@ -1121,6 +1128,7 @@ Section "Install"
       IfFileExists "$INSTDIR\.lomatunes-backup" 0 installFail
       Delete "$INSTDIR\.lomatunes-backup"
       Goto installFail
+  StrCpy $FailStep "post-verify"
   swapDone:
   StrCpy $Swapped "1"
   ; Post-copy hash verify on the installed tree itself.
@@ -1135,6 +1143,7 @@ Section "Install"
     Goto installFail
   IfFileExists "$INSTDIR\Bundle\index.windows.bundle" +2
     Goto installFail
+  StrCpy $FailStep "python-phase"
   ; Python payload phase (online download/repair or offline
   ; verification). Failure rolls the whole install back.
 !ifdef ONLINE
@@ -1179,6 +1188,7 @@ Section "Install"
   ; hotupdate folder). Re-pulling from GitHub is cheap and
   ; the version counts up again from this base. Main has no
   ; hotupdate folder. Every rename is verified.
+  StrCpy $FailStep "hotupdate-aside"
   StrCpy $HotupdateAside "1"
   !insertmacro HotupdateAsideDir current
   !insertmacro HotupdateAsideDir previous
@@ -1192,6 +1202,7 @@ Section "Install"
     IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\hotupdate\state.json.lomatunes-rollback" 0 installFail
   hotupdateStateAsideDone:
   ClearErrors
+  StrCpy $FailStep "shortcuts"
   StrCpy $ShortcutsTouched "1"
   CreateDirectory "$SMPROGRAMS"
   ClearErrors
@@ -1207,6 +1218,7 @@ Section "Install"
     Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ClearErrors
   ${EndIf}
+  StrCpy $FailStep "registry"
   StrCpy $RegistryTouched "1"
   ClearErrors
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
@@ -1240,6 +1252,7 @@ Section "Install"
   IfFileExists "$LOCALAPPDATA\${DATADIRNAME}\cache\*.*" 0 +2
     DetailPrint "cache could not be cleared; the app will retry"
   RMDir /r "$INSTDIR\python-app\ytdlp\__pycache__"
+  StrCpy $FailStep "version-marker"
   StrCpy $VersionMarkerTouched "1"
   CreateDirectory "$LOCALAPPDATA\${DATADIRNAME}"
   ClearErrors
@@ -1291,6 +1304,9 @@ Section "Install"
     ; the old unchecked renames plus unconditional staging
     ; deletion could turn one locked file into no app at all.
     DetailPrint "Installation failed; restoring the previous installation."
+    FileOpen $R8 "$TEMP\lomatunes-installer-diag.log" a
+    FileWrite $R8 "install-fail step=$FailStep text=$FailText instdir=$INSTDIR$\r$\n"
+    FileClose $R8
     StrCmp $Swapped "1" rollbackSwap
       RMDir /r "$StagingDir"
       Goto rollbackRestoreState
@@ -1424,6 +1440,7 @@ Section "Uninstall"
   StrCmp $R7 "0" unHelperFailed
   Delete "$R6"
   StrCpy $HelperDir $R6
+  ClearErrors
   SetOutPath "$HelperDir"
   File "distribution-files.ps1"
   IfErrors unHelperFailed
