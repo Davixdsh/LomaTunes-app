@@ -88,11 +88,39 @@ export function safeErrorText(value, maxLength = 2000) {
   return text.slice(0, maxLength);
 }
 
+/**
+ * FFmpeg AVERROR_HTTP_* codes: FFERRTAG(0xF8, '4', '0', '3') is
+ * -(0xF8 | '4'<<8 | '0'<<16 | '3'<<24) = -858797304 for HTTP 403
+ * (libavutil/error.h). The LomaAudioEngine reports that nativeCode
+ * with no httpStatus field; decoding the tag recovers the real
+ * status instead of "cause could not be determined" (Davi,
+ * MEGAVERSE 2026-12-29: nativeLog held the 403, the box denied it).
+ */
+export function httpStatusFromNativeCode(nativeCode) {
+  const code = Number(nativeCode);
+  if (!Number.isInteger(code) || code >= 0) return null;
+  const tag = -code;
+  if ((tag & 0xff) !== 0xf8) return null;
+  const digits = [8, 16, 24].map((shift) => (tag >> shift) & 0xff);
+  if (!digits.every((byte) => byte >= 0x30 && byte <= 0x39)) return null;
+  const status = Number(String.fromCharCode(...digits));
+  return HTTP_STATUS_CODES.has(status) ? status : null;
+}
+
 export function getHttpStatus(error) {
   const direct = Number(error?.httpStatus ?? error?.status
     ?? error?.response?.status ?? error?.diagnostic?.httpStatus);
   if (HTTP_STATUS_CODES.has(direct)) return direct;
-  const text = safeErrorText(error?.exceptionMessage || error?.message || error?.error || error);
+  const fromNative = httpStatusFromNativeCode(
+    error?.nativeCode ?? error?.diagnostic?.nativeCode);
+  if (fromNative) return fromNative;
+  const text = safeErrorText([
+    error?.exceptionMessage, error?.message, error?.error,
+    error?.nativeLog, error?.diagnostic?.nativeLog,
+  ].filter(Boolean).join(' ') || error);
+  const returned = text.match(/Server returned (400|401|403|404|408|410|416|429|500|502|503)\b/i)
+    || text.match(/\b(403) Forbidden\b/i);
+  if (returned) return Number(returned[1]);
   const match = text.match(/\b(400|401|403|404|408|410|416|429|500|502|503)\b/);
   return match ? Number(match[1]) : null;
 }
@@ -278,9 +306,12 @@ const CATEGORY_BY_CODE = {
 
 /** Safe short cause label for logs/diagnostics (never raw provider text). */
 export function errorCategory(error) {
+  const httpStatus = getHttpStatus(error);
+  if (httpStatus) return httpStatus === 403 ? 'http-forbidden' : `http-${httpStatus}`;
   const supplied = typeof error?.category === 'string'
     ? error.category.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : '';
-  return supplied || CATEGORY_BY_CODE[error?.code] || 'other';
+  if (supplied && supplied !== 'other') return supplied;
+  return CATEGORY_BY_CODE[error?.code] || supplied || 'other';
 }
 
 /**
@@ -356,7 +387,15 @@ function rangeLabel(range) {
 export function createStreamDiagnostic(input = {}, context = {}) {
   const error = input instanceof Error ? input : (input || {});
   const stage = inferStage(error, context).replace('INNERTUBE_EXTRACTION', 'INNERTUBE_EXTRACTION');
-  const source = inferSource(stage, context.source || error.source).replace(/^INNERTUBE$/, 'INNERTUBE');
+  // A LomaAudioEngine failure is never ExoPlayer/OkHttp, whatever
+  // label the caller passed: the wrong origin hid which layer
+  // actually refused the stream (Davi, MEGAVERSE 2026-12-29).
+  const isAudioEngine = error.engine === 'loma-audio-engine'
+    || error.diagnostic?.engine === 'loma-audio-engine'
+    || String(error.code || context.code || '').startsWith('AUDIO_ENGINE_');
+  const source = isAudioEngine
+    ? 'LOMA_AUDIO_ENGINE'
+    : inferSource(stage, context.source || error.source).replace(/^INNERTUBE$/, 'INNERTUBE');
   const httpStatus = getHttpStatus(error);
   const urlParts = safeUrlParts(context.url || error.url);
   const stream = context.streamDiagnostics || {};
@@ -594,6 +633,7 @@ export default {
   safeUrlParts,
   safeErrorText,
   getHttpStatus,
+  httpStatusFromNativeCode,
   getHeaderPresence,
   createStreamDiagnostic,
   errorCategory,

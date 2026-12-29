@@ -206,6 +206,27 @@ test('PYTHON_ERROR renewal recovers; diagnostic keeps native evidence', async ()
   assert.match(media, /bypassCache renewal joins an identical in-flight/);
 });
 
+test('engine 403 nativeCode classifies as HTTP 403, never undetermined', async () => {
+  const errors = await importAndroid('src/utils/errors.js');
+  // FFmpeg AVERROR_HTTP_FORBIDDEN = FFERRTAG(0xF8,'4','0','3').
+  assert.equal(errors.httpStatusFromNativeCode(-858797304), 403);
+  assert.equal(errors.httpStatusFromNativeCode(-2), null);
+  const diagnostic = errors.createStreamDiagnostic({
+    code: 'AUDIO_ENGINE_LOAD_FAILED',
+    engine: 'loma-audio-engine',
+    engineStage: 'http-open',
+    nativeCode: -858797304,
+    category: 'other',
+    nativeLog: 'Error opening input: Server returned 403 Forbidden (access denied)',
+  }, {stage: 'PLAYER_LOAD', source: 'EXOPLAYER_OKHTTP', mediaType: 'audio'});
+  assert.equal(diagnostic.httpStatus, 403);
+  assert.equal(diagnostic.category, 'http-forbidden');
+  assert.equal(diagnostic.source, 'LOMA_AUDIO_ENGINE');
+  assert.match(diagnostic.message, /Status HTTP: 403/);
+  assert.doesNotMatch(diagnostic.message, /não pôde ser determinada/);
+  assert.equal(errors.isRetryablePlayerLoadError(diagnostic), true);
+});
+
 test('PLAYER_LOAD_ERROR without native error still carries a diagnostic', () => {
   const {statusLoadError, normalizeStatus} = require(
     '../src/adapters/playerLogic.cjs');

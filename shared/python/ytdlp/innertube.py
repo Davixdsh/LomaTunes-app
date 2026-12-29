@@ -2213,12 +2213,24 @@ def _original_audio_tier(fmt) -> int:
     return 0 if _audio_track_rank(fmt) == 0 else 1
 
 
-def _pick_audio(formats: List[Dict[str, Any]], quality: str) -> Optional[Dict[str, Any]]:
+def _pick_audio(formats: List[Dict[str, Any]], quality: str,
+                exclude_format_id: str = "") -> Optional[Dict[str, Any]]:
     audio = [f for f in formats
              if str(f.get("mimeType", "")).startswith("audio/")
              and not _format_rejection(f)]
     if not audio:
         return None
+    if exclude_format_id:
+        # Recovery after the player refused the previous format
+        # (e.g. AAC 140 took a googlevideo 403 in the engine while
+        # the probe passed): a different format (opus 251, which
+        # the engine decodes) is a genuinely different route, while
+        # the same format from a sibling client is not. Only when
+        # an alternative exists -- never leave the track formatless.
+        different = [f for f in audio
+                     if str(f.get("itag", "")) != str(exclude_format_id)]
+        if different:
+            audio = different
     floor = {"low": 0, "medium": 96_000, "high": 128_000, "best": 0}.get(quality, 128_000)
 
     def score(fmt):
@@ -2401,7 +2413,12 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                 _remember(identity_error, client_name, use_account)
                 continue
             formats = _formats(data)
-            fmt = (_pick_audio(formats, quality) if media_type == "audio"
+            fmt = (_pick_audio(
+                       formats, quality,
+                       exclude_format_id=(previous[1]
+                                          if previous and not use_account
+                                          else ""))
+                   if media_type == "audio"
                    else _pick_video(formats, data, max_height))
             if fmt:
                 result = _result(fmt, data, media_type, client_name,
@@ -2432,11 +2449,18 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                     refused.reason_category = "url-refused"
                     _remember(refused, client_name, use_account)
                     continue
-                if previous is not None and same_as_previous is None \
-                        and client_name.lower() == previous[0] \
-                        and result["format_id"] == previous[1]:
-                    same_as_previous = (result, client_name,
-                                        use_account, data)
+                if previous is not None and not use_account \
+                        and result["format_id"] == previous[1] \
+                        and (media_type == "audio"
+                             or client_name.lower() == previous[0]):
+                    # Audio: the same format from a sibling client
+                    # (visionos 140 -> ios 140) is the route that
+                    # just took the player's 403, not a rotation.
+                    # The account reserve is exempt: its identity is
+                    # genuinely different even at the same format.
+                    if same_as_previous is None:
+                        same_as_previous = (result, client_name,
+                                            use_account, data)
                     _log_attempt(client_name, use_account,
                                  "alternate-same-deferred",
                                  pass_number=pass_number,

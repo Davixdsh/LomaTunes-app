@@ -1158,6 +1158,24 @@ class SelectionHardeningTest(unittest.TestCase):
             video_only(137, 1080), he_aac, lc_aac])})
         self.assertEqual(result["format_id"], "137+141")
 
+    def test_alternate_audio_excludes_refused_format(self):
+        # MEGAVERSE: AAC 140 passed the probe, then the engine took
+        # a googlevideo 403. Recovery must pick a different format
+        # (opus 251), not 140 again from a sibling client.
+        formats = [audio_only(140),
+                   audio_only(251, bitrate=160_000, codec="opus",
+                              container="webm")]
+        self.assertEqual(
+            innertube._pick_audio(formats, "high")["itag"], 140)
+        self.assertEqual(
+            innertube._pick_audio(
+                formats, "high", exclude_format_id="140")["itag"], 251)
+        # No alternative: the refused format is still returned
+        # rather than leaving the track formatless.
+        self.assertEqual(
+            innertube._pick_audio(
+                formats[:1], "high", exclude_format_id="140")["itag"], 140)
+
     def test_high10_avc_rejected_avc3_accepted(self):
         result, _ = run_windows({"ANDROID_VR": player(adaptive=[
             video_only(137, 1080, codec="avc1.6e0032"), audio_only()])})
