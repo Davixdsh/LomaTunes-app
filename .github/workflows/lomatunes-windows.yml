@@ -677,8 +677,12 @@ jobs:
       - name: Install, launch and uninstall test
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
+        env:
+          APP_VARIANT: ${{ inputs.app_variant }}
+          INSTALLER_VARIANT: ${{ inputs.installer_variant }}
+          UI_VARIANT: ${{ inputs.ui_variant }}
         run: |
-          $testing = '${{ inputs.app_variant }}' -eq 'testing'
+          $testing = $env:APP_VARIANT -eq 'testing'
           $appName = if ($testing) { 'LomaTunes Testing' } else { 'LomaTunes' }
           $exeName = if ($testing) { 'LomaTunesTesting.exe' } else { 'LomaTunes.exe' }
           $procName = if ($testing) { 'LomaTunesTesting' } else { 'LomaTunes' }
@@ -688,7 +692,7 @@ jobs:
           # this one just published from THIS build (and waited
           # until raw serves it), so the assertions below expect
           # this build's exact delivery, not the previous one.
-          $bootstrapper = $testing -and ('${{ inputs.installer_variant }}' -eq 'online')
+          $bootstrapper = $testing -and ($env:INSTALLER_VARIANT -eq 'online')
           $setupFile = if ($bootstrapper) { 'LomaTunes-Testing-Setup.exe' } elseif ($testing) { "LomaTunes-Testing-Setup-$version.exe" } else { "LomaTunes-Setup-$version.exe" }
           $setup = (Resolve-Path "installer\Output\$setupFile").Path
           # Seed disposable cache + user data before installing: setup
@@ -851,14 +855,14 @@ jobs:
           Write-Host "App process alive after launch: PID $($app.Id)"
           # Interface must actually mount (UI Automation on the installed
           # exe), not just keep a process alive.
-          $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Biblioteca' }
-          $searchQuery = if ('${{ inputs.ui_variant }}' -eq 'minimal') { '' } else { 'Hall of Fame Stray Kids' }
+          $expected = if ($env:UI_VARIANT -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Biblioteca' }
+          $searchQuery = if ($env:UI_VARIANT -eq 'minimal') { '' } else { 'Hall of Fame Stray Kids' }
           & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery -AppName $appName -ProcName $procName
           $uiOk = ($LASTEXITCODE -eq 0)
           $log = "$env:LOCALAPPDATA\$appName\logs\startup.log"
           if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
           if (-not $uiOk) { throw "Interface/search check failed (see check-ui output above; expected element '$expected')" }
-          if ('${{ inputs.ui_variant }}' -ne 'minimal') {
+          if ($env:UI_VARIANT -ne 'minimal') {
             $logText = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
             if ($logText -notmatch 'Python status:.*"search_ready":true') {
               throw 'Embedded Python not search-ready in installed app (see startup.log above)'
