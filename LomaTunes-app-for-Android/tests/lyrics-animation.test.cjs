@@ -57,20 +57,33 @@ test('effects are independent and hard-gated by TV, reduce motion, contrast and 
 
 test('line targets and cascade stay inside the subtle calibrated bounds', () => {
   const effects = animation.resolveLyricsAnimation({ enabled: true });
-  assert.deepEqual(animation.lineVisualTarget({ active: true, effects }), { opacity: 1, scale: 1 });
-  assert.deepEqual(animation.lineVisualTarget({ active: false, effects }), { opacity: 0.40, scale: 0.96 });
+  assert.deepEqual(animation.lineVisualTarget({ active: true, effects }), { opacity: 1, scale: 1.02 });
+  assert.deepEqual(animation.lineVisualTarget({ active: false, effects }), { opacity: 0.34, scale: 0.93 });
+  assert.deepEqual(
+    animation.lineVisualTarget({ active: true, effects: animation.resolveLyricsAnimation() }),
+    { opacity: 1, scale: 1 },
+  );
   assert.deepEqual(
     animation.lineVisualTarget({ active: false, effects: animation.resolveLyricsAnimation() }),
     { opacity: 0.30, scale: 1 },
   );
+  assert.deepEqual(
+    animation.lineVisualTarget({ active: true, effects, highContrast: true }),
+    { opacity: 1, scale: 1 },
+  );
   assert.equal(animation.cascadeForDistance(0, effects), null);
   assert.equal(animation.cascadeForDistance(5, effects), null);
   assert.deepEqual(animation.cascadeForDistance(4, effects), {
-    delayMs: 140, durationMs: 600, fromYPx: 6,
+    delayMs: 180, durationMs: 650, fromYPx: 10,
   });
   assert.deepEqual(animation.cascadeForDistance(-2, effects), {
-    delayMs: 70, durationMs: 600, fromYPx: -6,
+    delayMs: 90, durationMs: 650, fromYPx: -10,
   });
+  // Word emphasis calibration Davi asked to raise after his device
+  // test: visibly lifted, still capped below exaggerated references.
+  assert.equal(animation.LYRICS_ANIMATION.wordLiftPx, 4.5);
+  assert.equal(animation.LYRICS_ANIMATION.wordScale, 1.11);
+  assert.ok(animation.LYRICS_ANIMATION.wordScale <= animation.LYRICS_ANIMATION.wordMaxScale);
 });
 
 test('anchor offset is real geometry for first, middle and last lines', () => {
@@ -117,6 +130,16 @@ test('word emphasis only uses declared word timing, never syllable sums or line 
   );
   assert.equal(animation.wordEmphasisAt(words, 'word', 450, true).wordIndex, 0);
   assert.equal(animation.wordEmphasisAt(words, 'word', 1000, true), null);
+  // A real 600 ms word now qualifies (threshold lowered from 700 ms
+  // so the emphasis is actually seen); a 200 ms word still does not.
+  assert.deepEqual(
+    animation.wordEmphasisIntervals([
+      { segments: [{ text: 'held', startMs: 0, endMs: 600 }] },
+      { segments: [{ text: 'quick', startMs: 600, endMs: 800 }] },
+      { segments: [{ text: 'tail', startMs: 800, endMs: 900 }] },
+    ], 'word', true).map((item) => item.wordIndex),
+    [0, 2],
+  );
   assert.deepEqual(animation.wordEmphasisIntervals(words, 'syllable'), []);
   assert.deepEqual(animation.wordEmphasisIntervals(words, 'line'), []);
   assert.deepEqual(animation.wordEmphasisIntervals(words, 'plain'), []);
@@ -154,6 +177,9 @@ test('renderer contract: shared JS, real TV detection, no new animation dependen
   assert.doesNotMatch(view, /const isTV = adaptiveLayout\.playerSideBySide/);
   assert.match(picker, /Animação sutil das letras/);
   assert.match(lines, /useNativeDriver: true/);
+  // Scale interpolates to the active target (1.02 when enabled), not a
+  // hardcoded 1 that would silently drop the active-line emphasis.
+  assert.match(lines, /outputRange: \[inactive\.scale, activeTarget\.scale\]/);
   assert.match(karaoke, /wordEmphasisIntervals\(words, syncLevel, declaredWordTiming\)/);
   for (const source of [view, lines, karaoke]) {
     assert.doesNotMatch(source, /react-native-reanimated|@shopify\/react-native-skia/);

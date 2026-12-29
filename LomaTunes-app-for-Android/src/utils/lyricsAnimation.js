@@ -8,21 +8,25 @@
 
 export const LYRICS_ANIMATION = Object.freeze({
   activeOpacity: 1,
-  inactiveOpacity: 0.40,
+  // Calibrated up on Davi's device test (2026-12-28): the first pass
+  // was only visible when staring at it. Still deliberately below the
+  // exaggerated bouncing references he rejected.
+  inactiveOpacity: 0.34,
   legacyInactiveOpacity: 0.30,
-  inactiveScale: 0.96,
+  activeScale: 1.02,
+  inactiveScale: 0.93,
   anchorRatio: 0.38,
   legacyAnchorRatio: 0.50,
-  opacityDurationMs: 300,
+  opacityDurationMs: 350,
   cascadeDistance: 4,
-  cascadeDelayPerLineMs: 35,
-  cascadeMaxDelayMs: 140,
-  cascadeDurationMs: 600,
-  cascadeAmplitudePx: 6,
-  wordMinDurationMs: 700,
-  wordLiftPx: 2.5,
-  wordScale: 1.06,
-  wordMaxScale: 1.10,
+  cascadeDelayPerLineMs: 45,
+  cascadeMaxDelayMs: 180,
+  cascadeDurationMs: 650,
+  cascadeAmplitudePx: 10,
+  wordMinDurationMs: 500,
+  wordLiftPx: 4.5,
+  wordScale: 1.11,
+  wordMaxScale: 1.14,
   interludeMinGapMs: 4000,
 });
 
@@ -55,7 +59,13 @@ export function resolveLyricsAnimation({
 }
 
 export function lineVisualTarget({ active = false, effects, highContrast = false } = {}) {
-  if (active || highContrast) return { opacity: 1, scale: 1 };
+  if (active) {
+    return {
+      opacity: 1,
+      scale: effects?.lineEmphasis && !highContrast ? LYRICS_ANIMATION.activeScale : 1,
+    };
+  }
+  if (highContrast) return { opacity: 1, scale: 1 };
   if (effects?.lineEmphasis) {
     return {
       opacity: LYRICS_ANIMATION.inactiveOpacity,

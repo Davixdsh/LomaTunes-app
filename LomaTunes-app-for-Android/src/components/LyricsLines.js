@@ -92,13 +92,14 @@ const LineRow = React.memo(function LineRow({
   const alignment = leftAligned ? 'left' : 'center';
   const color = highContrast && active ? '#fff500' : '#ffffff';
   const inactive = lineVisualTarget({ active: false, effects, highContrast });
+  const activeTarget = lineVisualTarget({ active: true, effects, highContrast });
   const opacity = progress.interpolate({
     inputRange: [0, 1],
     outputRange: [inactive.opacity, 1],
   });
   const scale = progress.interpolate({
     inputRange: [0, 1],
-    outputRange: [inactive.scale, 1],
+    outputRange: [inactive.scale, activeTarget.scale],
   });
   const showOriginal = showTranslation && translation ? true : script !== 'romanized';
   return (
