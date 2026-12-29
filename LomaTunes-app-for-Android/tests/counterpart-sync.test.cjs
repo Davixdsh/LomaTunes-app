@@ -292,6 +292,20 @@ test('no-clip flip is a notice, audio preserved, seed absence in queue', () => {
   assert.match(playback, /STREAM_VIDEO_SEARCH_ERROR/);
   assert.match(playback,
     /diagnostic\.code === 'STREAM_VIDEO_NOT_FOUND'[\s\S]*setError\(diagnostic\.message\)/);
+  // A clip failure recovered into audio is a short auto-dismissing
+  // notice, never the full red diagnostic box over working audio
+  // (Davi kept seeing the same 403 wall after updating; the bundle
+  // was current, the box was by design). Diagnostic goes to the log.
+  assert.match(playback, /showRecoveredVideoFallback\(diagnostic, clipAudioOnly, attempts\)/);
+  // All three recovered paths: preserved audio, restored audio and
+  // error-after-load fallback. A fourth showPlaybackDiagnostic on a
+  // recovered path would bring the red box back.
+  assert.equal(
+    (playback.match(/showRecoveredVideoFallback\(/g) || []).length, 3,
+    'three recovered-fallback call sites');
+  assert.match(playback, /Videoclipe indisponível agora; tocando a versão de áudio\./);
+  assert.doesNotMatch(playback,
+    /showPlaybackDiagnostic\(withRetryContext\(\s*clipAudioOnly/);
   const queue = read('src/screens/player/usePlayerQueue.js');
   assert.match(queue, /absentAuthoritative = false/);
   assert.match(queue, /counterpartAbsentAuthoritative: true/);

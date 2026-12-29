@@ -881,6 +881,33 @@ export default function usePlayerPlayback({
     showControls();
   }, [showControls]);
 
+  // A clip failure that recovered into audio is a notice, not the
+  // full red diagnostic box: the music is playing, and the box
+  // (other-mode diagnostic) deliberately survived successful
+  // playback, so Davi kept seeing the same 403 wall over working
+  // audio. The diagnostic stays in the log with its code/attempts;
+  // the full box remains for failures with no recovery.
+  const showRecoveredVideoFallback = useCallback((diagnostic, clipAudioOnly, attempts) => {
+    logEvent('PLAYER', 'Videoclipe indisponível; áudio tocando (diagnóstico só no log)', {
+      level: 'warn',
+      detail: {
+        code: diagnostic?.code || null,
+        category: diagnostic?.category || null,
+        stage: diagnostic?.stage || null,
+        httpStatus: getHttpStatus(diagnostic) || null,
+        clipAudioOnly: clipAudioOnly === true,
+        attempts: Array.isArray(attempts) ? attempts.length : null,
+      },
+    });
+    setErrorDiagnostic(null);
+    setError(clipAudioOnly
+      ? 'Videoclipe indisponível agora; tocando o áudio do próprio videoclipe, sem versão de áudio oficial.'
+      : 'Videoclipe indisponível agora; tocando a versão de áudio.');
+    setTimeout(() => setError((prev) => (
+      prev && prev.startsWith('Videoclipe indisponível agora') ? null : prev
+    )), 6000);
+  }, []);
+
   // One-shot end-of-track advance. Pausing/resuming while a track is ending
   // can re-emit didJustFinish (or restart the track on play-after-end), so
   // the queue advances exactly once per load generation + track; duplicate
@@ -1778,10 +1805,7 @@ export default function usePlayerPlayback({
           setErrorDiagnostic(null);
           setError(diagnostic.message);
         } else {
-          showPlaybackDiagnostic(withRetryContext(
-            clipAudioOnly
-              ? { ...diagnostic, message: `${diagnostic.message} Tocando o áudio do próprio videoclipe, sem versão de áudio oficial.` }
-              : diagnostic, { attempts }));
+          showRecoveredVideoFallback(diagnostic, clipAudioOnly, attempts);
         }
         return { success: false, mediaType: 'audio', reason: 'video-failed-audio-preserved', diagnostic, preservedAudio: true, chainId };
       }
@@ -1818,10 +1842,7 @@ export default function usePlayerPlayback({
               setErrorDiagnostic(null);
               setError(diagnostic.message);
             } else {
-              showPlaybackDiagnostic(withRetryContext(
-                clipAudioOnly
-                  ? { ...diagnostic, message: `${diagnostic.message} Tocando o áudio do próprio videoclipe, sem versão de áudio oficial.` }
-                  : diagnostic, { attempts }));
+              showRecoveredVideoFallback(diagnostic, clipAudioOnly, attempts);
             }
             return { success: false, mediaType: 'audio', reason: 'video-failed-audio-restored', diagnostic, chainId };
           }
@@ -2476,8 +2497,10 @@ export default function usePlayerPlayback({
           setVideoSource(null);
           loadAndPlay(track, 'audio', { retry: true }).then((result) => {
             if (result?.success) {
-              showPlaybackDiagnostic(
-                withRetryContext(diagnostic, { attempts: [diagnostic] }));
+              showRecoveredVideoFallback(
+                diagnostic,
+                isDirectClipTrack(track) && !officialAudioCounterpart(track),
+                [diagnostic]);
             } else if (videoFallbackKeyRef.current === recoveryKey) {
               // Fallback never landed: re-arm so a later clip
               // error is not swallowed claiming audio restored.
