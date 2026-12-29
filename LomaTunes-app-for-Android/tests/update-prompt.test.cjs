@@ -1,0 +1,84 @@
+// Update pop-up (Davi 2026-12-29, corrected 17:40): with an
+// update the pop-up shows on Home; Atualizar depois dismisses
+// only that opening -- close and reopen and the same version
+// shows again; inside one opening it never repeats; no update =
+// silence. Atualizar agora applies and the app restarts by
+// itself: no "Reiniciar agora" question/button anywhere in the
+// pop-up or in Verificar atualizações.
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+
+async function main() {
+  const policy = await import(
+    '../src/services/updatePromptPolicy.js');
+  const {shouldCheckForUpdate, shouldShowUpdatePrompt} = policy;
+
+  const update = (version) => ({
+    kind: 'update', remote: {versionDisplay: version},
+  });
+  const nativeUpdate = (version) => ({
+    kind: 'native-update', remote: {versionDisplay: version},
+  });
+
+  // Opening 1: update available, nothing dismissed -> shows.
+  assert.strictEqual(shouldShowUpdatePrompt(update('0.4.80Testing'), ''), true);
+  assert.strictEqual(shouldShowUpdatePrompt(nativeUpdate('0.4.80Testing'), null), true);
+  // Atualizar depois: same opening, same version -> hidden.
+  assert.strictEqual(shouldShowUpdatePrompt(update('0.4.80Testing'), '0.4.80Testing'), false);
+  // Close and reopen: session dismissal is gone ('' again), so
+  // the SAME version shows again.
+  assert.strictEqual(shouldShowUpdatePrompt(update('0.4.80Testing'), ''), true);
+  // A still newer version in the same opening shows too.
+  assert.strictEqual(shouldShowUpdatePrompt(update('0.4.81Testing'), '0.4.80Testing'), true);
+  // No update / unavailable: silence.
+  assert.strictEqual(shouldShowUpdatePrompt({kind: 'up-to-date'}, ''), false);
+  assert.strictEqual(shouldShowUpdatePrompt({kind: 'unavailable'}, ''), false);
+  assert.strictEqual(shouldShowUpdatePrompt(null, ''), false);
+
+  // One check per opening; every opening checks again (no
+  // persisted throttle that would hide it after reopening).
+  assert.strictEqual(shouldCheckForUpdate(
+    {alreadyCheckedThisOpening: false}), true);
+  assert.strictEqual(shouldCheckForUpdate(
+    {alreadyCheckedThisOpening: true}), false);
+
+  // Component contract: grey box, both buttons, Home-only mount,
+  // session-only dismissal (nothing persisted), auto-restart.
+  const component = fs.readFileSync(path.join(
+    __dirname, '../src/components/UpdatePrompt.js'), 'utf8');
+  assert.match(component, /#282828/);
+  assert.match(component, /Há uma nova atualização disponível/);
+  assert.match(component, /Atualizar agora/);
+  assert.match(component, /Atualizar depois/);
+  assert.match(component, /applyCheckedUpdate/);
+  assert.match(component, /dismissedThisOpeningVersion/);
+  assert.doesNotMatch(component, /AsyncStorage/);
+  assert.doesNotMatch(component, /Reiniciar agora/);
+  // Applied -> restartForHotUpdate called in the same flow.
+  const appliedAt = component.indexOf("result?.kind === 'applied'");
+  const restartAt = component.indexOf('await restartForHotUpdate()');
+  assert.ok(appliedAt >= 0 && restartAt > appliedAt,
+    'applied update must auto-restart');
+  const home = fs.readFileSync(path.join(
+    __dirname, '../src/screens/Home.js'), 'utf8');
+  assert.match(home, /<UpdatePrompt \/>/);
+  const player = fs.readFileSync(path.join(
+    __dirname, '../src/screens/Player.js'), 'utf8');
+  assert.doesNotMatch(player, /UpdatePrompt/);
+
+  // Verificar atualizações (Profile): no restart button either;
+  // applied/rolled-back auto-restarts, failure stays usable.
+  const profile = fs.readFileSync(path.join(
+    __dirname, '../src/screens/profile/ProfileActions.js'), 'utf8');
+  assert.doesNotMatch(profile, /Reiniciar agora/);
+  assert.doesNotMatch(profile, /hotUpdateRestart/);
+  const runAt = profile.indexOf("result?.kind === 'applied'");
+  const profileRestartAt = profile.indexOf('await restartForHotUpdate()');
+  assert.ok(runAt >= 0 && profileRestartAt > runAt,
+    'Verificar atualizações must auto-restart after applying');
+  assert.match(profile, /continua utilizável/);
+
+  console.log('update-prompt: ok');
+}
+main().catch((error) => { console.error(error); process.exit(1); });

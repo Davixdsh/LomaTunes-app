@@ -149,7 +149,8 @@ export async function getHotUpdateStatus() {
 /**
  * Check + apply. onStatus receives Portuguese progress text for the UI.
  * Returns {kind, ...} from decideUpdate, with kind 'applied' after a
- * successful swap (restart still required to load the new files).
+ * successful swap; the caller restarts the app by itself
+ * (no restart question -- Davi 2026-12-29 17:40).
  */
 export async function getInstalledHotUpdateLine() {
   if (!isHotUpdateAvailable()) return '';
@@ -233,7 +234,7 @@ export async function checkAndApplyHotUpdate(onStatus = () => {}) {
   });
   await native('activate');
   onStatus(`Atualizado para ${decision.remote.sourceCommit.slice(0, 7)} ` +
-    `(${downloads.length} arquivo(s)). Reinicie para aplicar.`);
+    `(${downloads.length} arquivo(s)). Reiniciando…`);
   return {...decision, kind: 'applied'};
 }
 
@@ -312,7 +313,7 @@ export async function applyCheckedUpdate(decision, onStatus = () => {}) {
 export async function rollbackHotUpdate(onStatus = () => {}) {
   if (!isHotUpdateAvailable()) return {kind: 'unavailable'};
   await native('rollback');
-  onStatus('Atualização revertida. Reinicie para voltar à cópia anterior.');
+  onStatus('Atualização revertida. Reiniciando…');
   return {kind: 'rolled-back'};
 }
 

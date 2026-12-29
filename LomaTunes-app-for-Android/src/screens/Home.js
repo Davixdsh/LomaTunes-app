@@ -27,6 +27,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getActiveProfileId } from '../services/profileService';
 
 import MusicCard from '../components/MusicCard';
+import UpdatePrompt from '../components/UpdatePrompt';
 import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getCurrentUser } from '../services/userService';
@@ -532,6 +533,7 @@ export default function HomeScreen({ navigation }) {
   }
 
   return (
+    <>
     <ScrollView
       ref={pageScrollRef}
       onLayout={onHomePageLayout}
@@ -767,5 +769,9 @@ export default function HomeScreen({ navigation }) {
         )}
       </View>
     </ScrollView>
+    {/* Update pop-up (Davi 2026-12-29): Home only, never over
+        the Player; silent when there is no update. */}
+    <UpdatePrompt />
+    </>
   );
 }

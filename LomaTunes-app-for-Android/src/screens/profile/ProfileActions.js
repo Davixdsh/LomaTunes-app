@@ -54,7 +54,6 @@ export default function ProfileActions({
   }, []);
   const [hotUpdateStatus, setHotUpdateStatus] = useState('');
   const [hotUpdateBusy, setHotUpdateBusy] = useState(false);
-  const [hotUpdateRestart, setHotUpdateRestart] = useState(false);
   const [hotUpdateInstalled, setHotUpdateInstalled] = useState('');
   const [pendingUpdate, setPendingUpdate] = useState(null);
   const refreshHotUpdateInstalled = () => {
@@ -87,7 +86,18 @@ export default function ProfileActions({
     try {
       const result = await action(setHotUpdateStatus);
       if (result?.kind === 'applied' || result?.kind === 'rolled-back') {
-        setHotUpdateRestart(true);
+        // No restart question (Davi 2026-12-29 17:40): once the
+        // update finishes the app closes and reopens by itself.
+        setHotUpdateStatus('Reiniciando o aplicativo…');
+        try {
+          await restartForHotUpdate();
+        } catch (e) {
+          setHotUpdateStatus(
+            'Não consegui reiniciar sozinho: '
+            + String(e?.message ?? e)
+            + '. O aplicativo continua utilizável; feche e abra '
+            + 'o LomaTunes Testing para usar a nova versão.');
+        }
       }
     } catch (e) {
       setHotUpdateStatus('Falhou: ' + String(e?.message ?? e));
@@ -223,25 +233,6 @@ export default function ProfileActions({
               <Text style={styles.loginButtonText}>Reverter atualização</Text>
             </TouchableOpacity>
           </Focusable>
-          {hotUpdateRestart && (
-            <Focusable id="profile-hot-update-restart" group="profile" order={3.95} scrollRef={pageScrollRef}
-              scrollOffsetRef={pageOffsetRef} onPress={() => {
-                setHotUpdateStatus('Reiniciando o aplicativo…');
-                restartForHotUpdate().catch((e) => setHotUpdateStatus(
-                  'Falhou ao reiniciar: ' + String(e?.message ?? e) +
-                  '. Feche e abra o LomaTunes Testing manualmente.'));
-              }}>
-              <TouchableOpacity focusable={false} style={styles.loginButton}
-                onPress={() => {
-                  setHotUpdateStatus('Reiniciando o aplicativo…');
-                  restartForHotUpdate().catch((e) => setHotUpdateStatus(
-                    'Falhou ao reiniciar: ' + String(e?.message ?? e) +
-                    '. Feche e abra o LomaTunes Testing manualmente.'));
-                }}>
-                <Text style={styles.loginButtonText}>Reiniciar agora</Text>
-              </TouchableOpacity>
-            </Focusable>
-          )}
           {!!hotUpdateStatus && !pendingUpdate && (
             <Text accessibilityLiveRegion="polite" style={styles.infoText}>{hotUpdateStatus}</Text>
           )}

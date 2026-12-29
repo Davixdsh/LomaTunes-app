@@ -309,7 +309,7 @@ function AppNavigator() {
       return;
     }
     // CI restart proof (Testing only): F10 exercises the real native
-    // relaunch used by the Profile "Reiniciar agora" button.
+    // relaunch the updater performs by itself after applying.
     if (key === 'F10' && appIdentity?.testing === true) {
       restartForHotUpdate().catch(() => {});
       return;
