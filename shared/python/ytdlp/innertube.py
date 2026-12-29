@@ -3577,7 +3577,7 @@ def get_stream_by_format(url: str, format_id: Any,
     if deadline_at > time.monotonic() \
             and _retryable_anonymous(errors):
         result = _run([(name, False) for name in
-                       (clients[1], clients[0], clients[3], clients[2])],
+                       [clients[1], clients[0]] + clients[2:]],
                       fresh_identity=True)
         if result is not None:
             return result

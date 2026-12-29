@@ -163,11 +163,11 @@ int main() {
   assert.match(execFileSync(exe, {encoding: 'utf8'}), /range-ok/);
 });
 
-test('shared python InnerTube rotates VISIONOS and ANDROID_VR clients', () => {
+test('shared python InnerTube rotates PO-exempt clients first', () => {
   const stream = read('../shared/python/ytdlp/stream.py');
   const inner = read('../shared/python/ytdlp/innertube.py');
   assert.match(stream, /alternate_client: bool = False/);
-  assert.match(inner, /"VISIONOS", "ANDROID_VR", "IOS", "ANDROID"/);
+  assert.match(inner, /"VISIONOS", "IOS_PRODUCER", "ANDROID_VR",\s*"IOS", "ANDROID"/);
   assert.doesNotMatch(stream + inner, /import yt_dlp|from yt_dlp|ytmusicapi/);
 });
 test('player audio view layers backdrop behind full-height content on Windows', () => {
