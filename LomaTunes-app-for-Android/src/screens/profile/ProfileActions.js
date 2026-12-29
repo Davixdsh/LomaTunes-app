@@ -171,36 +171,50 @@ export default function ProfileActions({
             </TouchableOpacity>
           </Focusable>
           {!!pendingUpdate && (
-            <>
-              <Focusable id="profile-update-now" group="profile" order={3.85} scrollRef={pageScrollRef}
-                scrollOffsetRef={pageOffsetRef} onPress={() => {
-                  const decision = pendingUpdate;
-                  setPendingUpdate(null);
-                  runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus));
-                }}>
-                <TouchableOpacity focusable={false} style={styles.loginButton}
-                  disabled={hotUpdateBusy} onPress={() => {
+            <View style={styles.updatePrompt}>
+              <Text style={styles.updatePromptTitle}>
+                Atualizar para a nova versão?
+              </Text>
+              {!!pendingUpdate.label && (
+                <Text style={styles.updatePromptText}>
+                  {pendingUpdate.label.replace(/\s*Atualizar agora\?$/, '')}
+                </Text>
+              )}
+              <View style={styles.updatePromptActions}>
+                <Focusable id="profile-update-now" group="profile" order={3.85}
+                  style={styles.updatePromptAction}
+                  scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                  onPress={() => {
                     const decision = pendingUpdate;
                     setPendingUpdate(null);
                     runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus));
                   }}>
-                  <Text style={styles.loginButtonText}>Atualizar agora</Text>
-                </TouchableOpacity>
-              </Focusable>
-              <Focusable id="profile-update-later" group="profile" order={3.87} scrollRef={pageScrollRef}
-                scrollOffsetRef={pageOffsetRef} onPress={() => {
-                  setPendingUpdate(null);
-                  setHotUpdateStatus('Atualização adiada.');
-                }}>
-                <TouchableOpacity focusable={false} style={styles.loginButton}
+                  <TouchableOpacity focusable={false} style={styles.updatePromptButton}
+                    disabled={hotUpdateBusy} onPress={() => {
+                      const decision = pendingUpdate;
+                      setPendingUpdate(null);
+                      runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus));
+                    }}>
+                    <Text style={styles.loginButtonText}>Atualizar agora</Text>
+                  </TouchableOpacity>
+                </Focusable>
+                <Focusable id="profile-update-later" group="profile" order={3.87}
+                  style={styles.updatePromptAction}
+                  scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
                   onPress={() => {
                     setPendingUpdate(null);
                     setHotUpdateStatus('Atualização adiada.');
                   }}>
-                  <Text style={styles.loginButtonText}>Depois</Text>
-                </TouchableOpacity>
-              </Focusable>
-            </>
+                  <TouchableOpacity focusable={false} style={styles.updatePromptButton}
+                    onPress={() => {
+                      setPendingUpdate(null);
+                      setHotUpdateStatus('Atualização adiada.');
+                    }}>
+                    <Text style={styles.loginButtonText}>Atualizar depois</Text>
+                  </TouchableOpacity>
+                </Focusable>
+              </View>
+            </View>
           )}
           <Focusable id="profile-hot-update-rollback" group="profile" order={3.9} scrollRef={pageScrollRef}
             scrollOffsetRef={pageOffsetRef} onPress={() => runHotUpdate(rollbackHotUpdate)}>
@@ -228,7 +242,7 @@ export default function ProfileActions({
               </TouchableOpacity>
             </Focusable>
           )}
-          {!!hotUpdateStatus && (
+          {!!hotUpdateStatus && !pendingUpdate && (
             <Text accessibilityLiveRegion="polite" style={styles.infoText}>{hotUpdateStatus}</Text>
           )}
         </>

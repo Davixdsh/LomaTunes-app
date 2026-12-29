@@ -643,7 +643,10 @@ test('native update: decision, PowerShell updater, ask-first UI', () => {
   const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
   assert.match(profile, /Verificar atualizações/);
   assert.match(profile, /Atualizar agora/);
-  assert.match(profile, /Depois/);
+  assert.match(profile, /Atualizar para a nova versão\?/);
+  assert.match(profile, /Atualizar depois/);
+  assert.match(profile, /styles\.updatePrompt/);
+  assert.match(profile, /styles\.updatePromptActions/);
   const workflow = read('.github/workflows/lomatunes-windows.yml');
   assert.match(workflow, /Publish Testing native update payload/);
   assert.match(workflow, /nativeupdate-testing/);

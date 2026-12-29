@@ -123,6 +123,42 @@ const styles = StyleSheet.create({
     color: '#727272',
     lineHeight: 20,
   },
+  updatePrompt: {
+    width: '100%',
+    backgroundColor: '#282828',
+    borderRadius: 12,
+    padding: 20,
+    marginBottom: 12,
+  },
+  updatePromptTitle: {
+    fontSize: 18,
+    fontWeight: '600',
+    color: '#fff',
+    marginBottom: 8,
+  },
+  updatePromptText: {
+    fontSize: 14,
+    color: '#b3b3b3',
+    lineHeight: 20,
+    marginBottom: 16,
+  },
+  updatePromptActions: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  updatePromptAction: {
+    flex: 1,
+  },
+  updatePromptButton: {
+    backgroundColor: '#1DB954',
+    paddingVertical: 15,
+    paddingHorizontal: 8,
+    borderRadius: 25,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flex: 1,
+    minHeight: 52,
+  },
   logsButton: {
     width: '100%',
     backgroundColor: '#1DB954',
