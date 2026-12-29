@@ -2612,17 +2612,19 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         deferred_video = same_as_previous
         return _use_deferred(pass_number)
 
-    result = _run_attempts([(name, False) for name in clients], 1)
+    # Reserve a slice for the account pass from the start: the
+    # anonymous passes used to be allowed to consume the whole
+    # budget, so the reserve never ran on a slow network and the
+    # final error was the anonymous 403 with no trace of the
+    # account. Anonymous still gets the larger share.
+    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
+    result = _run_attempts([(name, False) for name in clients], 1,
+                           reserve_s=account_reserve_s)
     if result is not None:
         return result
     if deferred_video is not None:
         # Anonymous candidate in hand: no second pass, no account.
         return _use_deferred(1)
-    # Reserve a slice for the account pass: pass 2 used to be
-    # allowed to consume the whole budget, so the reserve never
-    # ran on a slow network and the final error was the
-    # anonymous 403 with no trace of the account.
-    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
     if _remaining() > account_reserve_s and _retryable_anonymous(errors):
         result = _run_attempts(
             [(name, False) for name in second_clients], 2,
@@ -3347,7 +3349,13 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
                 return result
         return None
 
-    _collect([(name, False) for name in clients], 1)
+    # Account time is reserved from the first pass, not just
+    # gated before the second: collecting every anonymous client
+    # on a slow network could eat the whole deadline and the
+    # reserve never ran.
+    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
+    _collect([(name, False) for name in clients], 1,
+             reserve_s=account_reserve_s)
     result = _select(1) or _select_rounds(1)
     if result is not None:
         return result
@@ -3356,7 +3364,6 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     # being refused, which is the same antibot answering the CDN.
     # Prefetch gets this pass too (anonymous only, inside its own
     # deadline); it never gets the account.
-    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
     if _remaining() > account_reserve_s and (_retryable_anonymous(errors)
                              or refused_sides
                              or unvalidated_anonymous):
