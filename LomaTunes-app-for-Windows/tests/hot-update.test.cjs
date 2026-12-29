@@ -624,8 +624,11 @@ test('infra: hot workflow triggers, patches and payload verification', () => {
 test('native update: decision, PowerShell updater, ask-first UI', () => {
   const nativeManifest = {
     format: 1, variant: 'testing', versionDisplay: '0.1.8Testing',
+    baseVersionDisplay: '0.1.7Testing', baseCommit: BASE_COMMIT,
+    sourceCommit: 'd'.repeat(40),
     nativeFingerprint: 'b'.repeat(64),
     files: [{path: 'LomaTunesTesting.exe', size: 1, sha256: 'c'.repeat(64)}],
+    removed: [],
   };
   assert.equal(core.decideNativeUpdate({identity, nativeManifest}).kind,
     'native-update');
@@ -637,7 +640,7 @@ test('native update: decision, PowerShell updater, ask-first UI', () => {
   }}).kind, 'up-to-date');
   const script = read('LomaTunes-app-for-Windows/installer/LomaTunes-NativeUpdate.ps1');
   assert.match(script, /nativeupdate-testing/);
-  assert.match(script, /Get-FileHash/);
+  assert.match(script, /Get-Sha256|ComputeHash/);
   assert.match(script, /Rollback|backup/);
   assert.match(script, /LomaTunesTesting\.exe/);
   const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
@@ -650,4 +653,399 @@ test('native update: decision, PowerShell updater, ask-first UI', () => {
   const workflow = read('.github/workflows/lomatunes-windows.yml');
   assert.match(workflow, /Publish Testing native update payload/);
   assert.match(workflow, /nativeupdate-testing/);
+});
+
+test('native update: 0.4.82 delivery over 0.4.44 base is offered', () => {
+  // The exact 2026-12-29 failure: delivery 0.4.82Testing, install
+  // still naming base 0.4.44Testing, fingerprint changed. The old
+  // decision compared the remote against the BASE and the manifest
+  // was stamped with the base, so nothing was ever offered.
+  const baseIdentity = {
+    testing: true, versionDisplay: '0.4.44Testing',
+    baseVersionDisplay: '0.4.44Testing', baseCommit: BASE_COMMIT,
+    nativeFingerprint: 'a'.repeat(64),
+  };
+  const delivery082 = {
+    format: 1, variant: 'testing', versionDisplay: '0.4.82Testing',
+    baseVersionDisplay: '0.4.44Testing', baseCommit: BASE_COMMIT,
+    sourceCommit: 'b'.repeat(40), nativeFingerprint: 'c'.repeat(64),
+    totalBytes: 1, removed: [],
+    files: [{path: 'LomaTunesTesting.exe', size: 1, sha256: 'd'.repeat(64)}],
+  };
+  assert.equal(core.decideNativeUpdate({
+    identity: baseIdentity, nativeManifest: delivery082,
+  }).kind, 'native-update');
+  // Old install: native-fingerprint.json without versionDisplay /
+  // sourceCommit (pre-delivery-version installs) still offers.
+  assert.equal(core.decideNativeUpdate({
+    identity: baseIdentity,
+    installedNative: {nativeFingerprint: 'a'.repeat(64)},
+    nativeManifest: delivery082,
+  }).kind, 'native-update');
+  // Installed native version is authoritative when present: a hot
+  // bundle naming a higher JS number must not mask the offer, and
+  // an installed delivery newer than the remote must not downgrade
+  // even if the bundle identity is older.
+  assert.equal(core.decideNativeUpdate({
+    identity: {...baseIdentity, versionDisplay: '0.4.90Testing'},
+    installedNative: {
+      nativeFingerprint: 'a'.repeat(64),
+      versionDisplay: '0.4.75Testing', sourceCommit: 'e'.repeat(40),
+    },
+    nativeManifest: delivery082,
+  }).kind, 'native-update');
+  const downgrade = core.decideNativeUpdate({
+    identity: baseIdentity,
+    installedNative: {
+      nativeFingerprint: 'a'.repeat(64),
+      versionDisplay: '0.4.90Testing', sourceCommit: 'e'.repeat(40),
+    },
+    nativeManifest: delivery082,
+  });
+  assert.equal(downgrade.kind, 'up-to-date');
+  assert.equal(downgrade.reason, 'native-not-newer');
+  // Already on this delivery: same fingerprint, never re-offered.
+  assert.equal(core.decideNativeUpdate({
+    identity: {...baseIdentity, versionDisplay: '0.4.82Testing',
+      nativeFingerprint: 'c'.repeat(64), sourceCommit: 'b'.repeat(40)},
+    installedNative: {
+      nativeFingerprint: 'c'.repeat(64),
+      versionDisplay: '0.4.82Testing', sourceCommit: 'b'.repeat(40),
+    },
+    nativeManifest: delivery082,
+  }).kind, 'up-to-date');
+  // Older remote over a newer install: never downgrade.
+  assert.equal(core.decideNativeUpdate({
+    identity: {...baseIdentity, versionDisplay: '0.4.82Testing'},
+    nativeManifest: {...delivery082, versionDisplay: '0.4.80Testing',
+      sourceCommit: 'f'.repeat(40)},
+  }).kind, 'up-to-date');
+  // Equal version, different commit (count reused): offers, and
+  // applying lands on the remote fingerprint so it cannot loop.
+  // Equal version AND commit with a different fingerprint: no.
+  assert.equal(core.decideNativeUpdate({
+    identity: {...baseIdentity, versionDisplay: '0.4.82Testing',
+      sourceCommit: 'e'.repeat(40)},
+    nativeManifest: delivery082,
+  }).kind, 'native-update');
+  assert.equal(core.decideNativeUpdate({
+    identity: {...baseIdentity, versionDisplay: '0.4.82Testing',
+      sourceCommit: 'b'.repeat(40)},
+    nativeManifest: delivery082,
+  }).kind, 'up-to-date');
+  // Credential / traversal in files or removed: manifest refused.
+  for (const evil of [
+    {...delivery082, files: [{path: 'python-app/ytdlp/oauth-client.json',
+      size: 1, sha256: 'd'.repeat(64)}]},
+    {...delivery082, removed: ['python-app/ytdlp/oauth-client.json']},
+    {...delivery082, files: [{path: '../evil.exe',
+      size: 1, sha256: 'd'.repeat(64)}]},
+    {...delivery082, removed: ['..\\evil.dll']},
+    {...delivery082, removed: ['LomaTunesTesting.exe']},
+  ]) {
+    assert.equal(core.validateNativeManifest(evil).ok, false);
+    assert.equal(core.decideNativeUpdate({
+      identity: baseIdentity, nativeManifest: evil,
+    }).kind, 'unavailable');
+  }
+  // update-failed.json (boot failure + rollback in the
+  // PowerShell updater): the exact version+fingerprint is never
+  // offered again; a rebuilt same version (other fingerprint)
+  // or a newer delivery still offers.
+  const failed = core.decideNativeUpdate({
+    identity: baseIdentity, nativeManifest: delivery082,
+    failedUpdate: {
+      toVersion: '0.4.82Testing',
+      nativeFingerprint: 'c'.repeat(64),
+    },
+  });
+  assert.equal(failed.kind, 'up-to-date');
+  assert.equal(failed.reason, 'previous-boot-failed');
+  assert.equal(core.decideNativeUpdate({
+    identity: baseIdentity, nativeManifest: delivery082,
+    failedUpdate: {
+      toVersion: '0.4.82Testing',
+      nativeFingerprint: '9'.repeat(64),
+    },
+  }).kind, 'native-update');
+  assert.equal(core.decideNativeUpdate({
+    identity: baseIdentity,
+    nativeManifest: {...delivery082, versionDisplay: '0.4.83Testing'},
+    failedUpdate: {
+      toVersion: '0.4.82Testing',
+      nativeFingerprint: 'c'.repeat(64),
+    },
+  }).kind, 'native-update');
+  // Adapter passes installedNative + the failure marker from the
+  // native status; native status exposes both raw files.
+  const adapter = read(
+    'LomaTunes-app-for-Windows/src/adapters/hotUpdate.windows.js');
+  assert.match(adapter, /installedNative: status\?\.installedNative/);
+  assert.match(adapter, /failedUpdate: status\?\.updateFailed/);
+  assert.match(adapter, /previous-boot-failed/);
+  const nativeHeader = read(
+    'LomaTunes-app-for-Windows/native/LomaTunesPlayer/HotUpdate.h');
+  assert.match(nativeHeader, /installedNative/);
+  assert.match(nativeHeader, /update-failed\.json/);
+  assert.match(nativeHeader, /native-fingerprint\.json/);
+});
+
+test('native payload: delivery manifest, exclusions, removed, offer proof', async () => {
+  const os = require('node:os');
+  const {buildNativePayload, simulateNativeOffer, isNativePayloadExcluded} =
+    await import('../scripts/hotupdate-manifest.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-native-'));
+  try {
+    const dist = path.join(tmp, 'dist');
+    const write = (rel, content) => {
+      const full = path.join(dist, rel);
+      fs.mkdirSync(path.dirname(full), {recursive: true});
+      fs.writeFileSync(full, content);
+    };
+    const commit = 'b'.repeat(40);
+    const fingerprint = 'c'.repeat(64);
+    const hotConfig = JSON.parse(
+      read('LomaTunes-app-for-Windows/hotupdate.json'));
+    write('LomaTunesTesting.exe', 'exe-bytes');
+    write('Bundle/index.windows.bundle', 'bundle-bytes');
+    write('Bundle/index.windows.bundle.map', 'sourcemap');
+    write('hermes.dll', 'dll');
+    write('hermes.dll.map', 'sourcemap');
+    write('LomaTunes-NativeUpdate.ps1', 'script');
+    write('python/python312.dll', 'cpython');
+    write('python-app/ytdlp/main.py', 'main');
+    write('python-app/ytdlp/oauth-client.json', 'SECRET');
+    write('native-fingerprint.json', JSON.stringify({
+      nativeFingerprint: fingerprint, versionDisplay: '0.4.82Testing',
+      baseVersionDisplay: hotConfig.versionDisplay,
+      baseCommit: hotConfig.versionBaseCommit, sourceCommit: commit,
+    }));
+    const previousManifest = {
+      files: [
+        {path: 'LomaTunesTesting.exe'},
+        {path: 'old-library.dll', sha256: 'e'.repeat(64)},
+        {path: 'Bundle/index.windows.bundle.map', sha256: 'f'.repeat(64)},
+        {path: 'python-app/ytdlp/oauth-client.json'},
+      ],
+    };
+    const payload = path.join(tmp, 'payload');
+    const manifest = buildNativePayload(dist, payload, commit, {
+      versionDisplay: '0.4.82Testing',
+      nativeFingerprint: fingerprint,
+      previousManifest,
+    });
+    assert.equal(manifest.versionDisplay, '0.4.82Testing');
+    assert.equal(manifest.baseVersionDisplay, hotConfig.versionDisplay);
+    assert.equal(manifest.baseCommit, hotConfig.versionBaseCommit);
+    assert.equal(manifest.sourceCommit, commit);
+    const paths = manifest.files.map((f) => f.path);
+    assert.ok(paths.includes('Bundle/index.windows.bundle'));
+    assert.ok(paths.includes('native-fingerprint.json'));
+    assert.ok(!paths.some((p) => p.startsWith('python/')), paths.join(','));
+    assert.ok(!paths.some((p) => p.includes('oauth')), paths.join(','));
+    assert.ok(!paths.some((p) => p.endsWith('.map')), paths.join(','));
+    // removed[]: gone files listed (incl. old sourcemap), the
+    // credential never listed for deletion.
+    assert.deepEqual(manifest.removed, [
+      {path: 'Bundle/index.windows.bundle.map', sha256: 'f'.repeat(64)},
+      {path: 'old-library.dll', sha256: 'e'.repeat(64)},
+    ]);
+    assert.equal(manifest.totalBytes,
+      manifest.files.reduce((sum, f) => sum + f.size, 0));
+    assert.equal(core.validateNativeManifest(manifest).ok, true);
+    // components[]: CPython pinned zip emitted from
+    // installer/python-payload.json in the exact shape
+    // LomaTunes-NativeUpdate.ps1 validates; validator accepts it
+    // and the offer simulation below still passes with it.
+    const pythonPayload = JSON.parse(read(
+      'LomaTunes-app-for-Windows/installer/python-payload.json'));
+    assert.deepEqual(manifest.components, [{
+      name: 'python',
+      target: 'python',
+      version: pythonPayload.version,
+      url: pythonPayload.url,
+      sha256: pythonPayload.sha256,
+      size: pythonPayload.size,
+    }]);
+    for (const badComponent of [
+      {...manifest.components[0], name: 'node'},
+      {...manifest.components[0], target: 'elsewhere'},
+      {...manifest.components[0],
+        url: 'http://github.com/x/y/releases/download/v/z.zip'},
+      {...manifest.components[0], url: 'https://example.com/z.zip'},
+      {...manifest.components[0], sha256: 'nope'},
+      {...manifest.components[0], size: 0},
+      {...manifest.components[0], size: 129 * 1024 * 1024},
+      {...manifest.components[0], version: 'bad version!'},
+    ]) {
+      assert.equal(core.validateNativeManifest(
+        {...manifest, components: [badComponent]}).ok, false,
+        JSON.stringify(badComponent));
+    }
+    assert.ok(fs.existsSync(
+      path.join(payload, 'files', 'LomaTunesTesting.exe')));
+    assert.ok(!fs.existsSync(path.join(
+      payload, 'files', 'python-app', 'ytdlp', 'oauth-client.json')));
+    // Offer proof: previous delivery/base offered, self not.
+    const sim = simulateNativeOffer(manifest);
+    assert.equal(sim.previous.kind, 'native-update');
+    assert.equal(sim.previousDelivery.kind, 'native-update');
+    assert.equal(sim.self.kind, 'up-to-date');
+    // A base-stamped manifest (the 0.4.82 defect) fails the proof:
+    // installed on the previous delivery it reads as not newer.
+    const baseStamped = {...manifest,
+      versionDisplay: hotConfig.versionDisplay};
+    assert.equal(simulateNativeOffer(baseStamped).previous.kind,
+      'up-to-date');
+    // Dist identity that does not carry this delivery refuses to
+    // publish: the applied update would not advance the install.
+    write('native-fingerprint.json', JSON.stringify({
+      nativeFingerprint: fingerprint,
+      versionDisplay: hotConfig.versionDisplay,
+      baseVersionDisplay: hotConfig.versionDisplay,
+      baseCommit: hotConfig.versionBaseCommit, sourceCommit: commit,
+    }));
+    assert.throws(() => buildNativePayload(
+      dist, path.join(tmp, 'payload2'), commit, {
+        versionDisplay: '0.4.82Testing', nativeFingerprint: fingerprint,
+      }), /does not carry this delivery/);
+    // Credential-shaped file in dist: explicit refusal.
+    write('native-fingerprint.json', JSON.stringify({
+      nativeFingerprint: fingerprint, versionDisplay: '0.4.82Testing',
+      baseVersionDisplay: hotConfig.versionDisplay,
+      baseCommit: hotConfig.versionBaseCommit, sourceCommit: commit,
+    }));
+    write('credentials.json', 'SECRET');
+    assert.throws(() => buildNativePayload(
+      dist, path.join(tmp, 'payload3'), commit, {
+        versionDisplay: '0.4.82Testing', nativeFingerprint: fingerprint,
+      }), /credential-shaped/);
+    assert.equal(isNativePayloadExcluded('python/x.dll'), true);
+    assert.equal(isNativePayloadExcluded('a/b.map'), true);
+    assert.equal(isNativePayloadExcluded('python-app/ytdlp/main.py'), false);
+  } finally {
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('native publication: no silent failure, delivery stamps, CI proof', () => {
+  const workflow = read('.github/workflows/lomatunes-windows.yml');
+  const publishStart = workflow.indexOf(
+    '- name: Publish Testing native update payload');
+  const publishEnd = workflow.indexOf('- name:', publishStart + 10);
+  const publishStep = workflow.slice(publishStart, publishEnd);
+  assert.ok(publishStart >= 0 && publishEnd > publishStart);
+  assert.doesNotMatch(publishStep, /continue-on-error/);
+  assert.match(publishStep, /hotupdate-manifest\.mjs', 'native-build'/);
+  assert.match(publishStep, /hotupdate-manifest\.mjs native-validate/);
+  assert.match(publishStep, /Push of nativeupdate-testing payload failed/);
+  // Order (Davi 2026-12-29): dist/installer built, payload
+  // published, THEN the install test -- so the bootstrapper
+  // downloads this delivery from GitHub, not the previous one.
+  // The publish step waits until raw serves this delivery and
+  // the install assertions expect it exactly.
+  const nsisAt = workflow.indexOf('- name: Build NSIS installer');
+  const installAt = workflow.indexOf(
+    '- name: Install, launch and uninstall test');
+  assert.ok(nsisAt >= 0 && nsisAt < publishStart
+    && publishStart < installAt,
+    'native payload publishes after dist/installer, before install test');
+  assert.match(publishStep, /not visible on raw\.githubusercontent\.com/);
+  assert.doesNotMatch(workflow, /published after here/);
+  assert.doesNotMatch(workflow,
+    /if \(-not \$bootstrapper -and -not \$ffmpegVersion/);
+  // Bundle identity + installed fingerprint file carry the
+  // delivery version and source commit over the unchanged base.
+  assert.match(workflow,
+    /versionDisplay = \$deliveryVersion; baseVersionDisplay = \$hotConfig\.versionDisplay/);
+  assert.match(workflow,
+    /versionDisplay = \$deliveryVersion; baseVersionDisplay = \$hotConfig\.versionDisplay; baseCommit = \$hotConfig\.versionBaseCommit; sourceCommit = \$env:GITHUB_SHA/);
+  assert.doesNotMatch(workflow,
+    /versionDisplay = \$hotConfig\.versionDisplay; baseVersionDisplay/);
+  const hotWorkflow = read('.github/workflows/lomatunes-testing-hotupdate.yml');
+  assert.match(hotWorkflow, /sourceCommit = \$env:GITHUB_SHA/);
+});
+
+test('hot update: same-commit bundle is not re-offered as hot', () => {
+  const commit = 'b'.repeat(40);
+  const remote = manifest(baseFiles, {
+    versionDisplay: '0.4.82Testing',
+    baseVersionDisplay: '0.4.44Testing',
+    sourceCommit: commit,
+  });
+  const delivered = {
+    testing: true, versionDisplay: '0.4.82Testing',
+    baseVersionDisplay: '0.4.44Testing', baseCommit: BASE_COMMIT,
+    nativeFingerprint: FP, sourceCommit: commit,
+  };
+  const decision = core.decideUpdate({
+    identity: delivered, localManifest: null, remoteManifest: remote});
+  assert.equal(decision.kind, 'up-to-date');
+  assert.equal(decision.reason, 'same-commit');
+});
+
+test('native update script: persistent backup, boot confirmation, rollback', () => {
+  const script = read(
+    'LomaTunes-app-for-Windows/installer/LomaTunes-NativeUpdate.ps1');
+  // Backup + pending marker live in the data folder, never TEMP
+  // (only the relocated script copy and downloads use TEMP).
+  assert.match(script, /update-backup/);
+  assert.match(script, /update-pending\.json/);
+  assert.match(script, /LOCALAPPDATA.*LomaTunes Testing/);
+  assert.doesNotMatch(script, /backup[^\n]*\$env:TEMP/i);
+  // Boot confirmation mirrors the hot ackBoot signal and accepts
+  // a future native update-ack.json; unconfirmed boot rolls back
+  // and reopens the previous version without asking.
+  assert.match(script, /update-ack\.json/);
+  assert.match(script, /hotupdate\\state\.json|HotStatePath/);
+  assert.match(script, /bootArmed/);
+  assert.match(script, /Wait-BootAck/);
+  assert.match(script, /did not confirm boot/);
+  assert.match(script, /Restore-FromPending/);
+  assert.match(script, /previous version reopened/);
+  // A payload that failed boot is not reapplied in a loop.
+  assert.match(script, /update-failed\.json/);
+  assert.match(script, /previously failed boot/);
+  // Recovery entry point for a leftover pending update.
+  assert.match(script, /RecoverOnly/);
+  assert.match(script, /Resolve-PendingUpdate/);
+  // Local log, no credential-bearing content.
+  assert.match(script, /logs\\native-update\.log/);
+});
+
+test('native update script: removed[], allowlist, limits, python component', () => {
+  const script = read(
+    'LomaTunes-app-for-Windows/installer/LomaTunes-NativeUpdate.ps1');
+  // removed[] only deletes proven app-owned files; the installed
+  // credential and unknown user files are never removed/replaced.
+  assert.match(script, /manifest\.removed/);
+  assert.match(script, /oauth-client\.json/);
+  assert.match(script, /not proven app-owned, kept/);
+  assert.match(script, /distribution-manifest\.json/);
+  // Allowlist + size/count limits guard a hostile manifest.
+  assert.match(script, /Test-AllowedPath/);
+  assert.match(script, /MaxFiles\s*=\s*512/);
+  assert.match(script, /MaxFileBytes\s*=\s*128MB/);
+  assert.match(script, /MaxDownloadBytes/);
+  assert.match(script, /Path not allowed in native manifest/);
+  // CPython as pinned component zip: https GitHub release URL,
+  // SHA-256 verified, marker mirrors the installer, legacy
+  // third-party packages stripped, swap only with the app closed.
+  assert.match(script, /manifest\.components/);
+  assert.match(script, /releases\/download/);
+  assert.match(script, /\.payload-sha256/);
+  assert.match(script, /Python component integrity check failed/);
+  assert.match(script, /yt_dlp/);
+  assert.ok(script.lastIndexOf('\n  Close-App\n') <
+            script.indexOf("Move-Item -LiteralPath (Join-Path $componentStage 'python')"),
+    'python tree swaps only after the app is closed');
+  // Hashes verified before closing the app; user data untouched.
+  assert.ok(script.indexOf('Integrity check failed') <
+            script.lastIndexOf('\n  Close-App\n'),
+    'downloads verify before the app closes');
+  assert.doesNotMatch(script, /Join-Path \$DataRoot '(profiles|downloads|history)/);
+  // The distribution must ship the updater (coverage gate).
+  const prepare = read(
+    'LomaTunes-app-for-Windows/scripts/prepare-distribution.ps1');
+  assert.match(prepare, /'LomaTunes-NativeUpdate\.ps1',/);
 });

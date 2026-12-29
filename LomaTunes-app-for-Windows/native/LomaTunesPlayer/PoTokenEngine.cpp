@@ -18,12 +18,26 @@
 #include <mutex>
 #include <thread>
 
-// Why a hidden Win32 window + controller on its own STA thread:
-// the same pattern the web-session login window uses (this Win32
-// app cannot create a WinUI Xaml Window). The window is never
-// shown; the controller is invisible. All mint operations
-// serialize on that thread, so a profile switch can never race a
-// mint from the previous profile.
+// Why an offscreen Win32 window + controller on its own STA
+// thread: the same pattern the web-session login window uses
+// (this Win32 app cannot create a WinUI Xaml Window). The window
+// is shown NOACTIVATE far offscreen with a visible controller:
+// a never-shown window / invisible controller makes Chromium
+// treat the page as hidden, which throttles timers, pauses
+// requestAnimationFrame and can stall BotGuard's init/snapshot
+// indefinitely -- Davi's 0.4.82Testing log paid the full 35 s
+// mint timer twice for one clip. Offscreen-but-visible keeps
+// the page live without appearing or stealing focus. All mint
+// operations serialize on that thread, so a profile switch can
+// never race a mint from the previous profile.
+//
+// Every mint stage is named and timed (surface-create, navigate,
+// navigation, inject-bundle, inject-mint, mint-ready, challenge,
+// interpreter, botguard-create, snapshot, generateit,
+// minter-create, mint): a failure resolves with its stage,
+// elapsed ms and native/JS error code, never a token, cookie or
+// URL. The whole mint budget is 9 s; on failure the clip goes
+// straight to the proof-exempt clients.
 
 namespace lomatunes {
 namespace {
@@ -32,18 +46,9 @@ namespace webview2 = winrt::Microsoft::Web::WebView2::Core;
 
 constexpr UINT kWakeMessage = WM_APP + 41;
 constexpr UINT_PTR kTimeoutTimer = 1;
-
-// WinRT projection: ExecuteScriptAsync, awaited in order so the
-// bgutils bundle always lands before the mint script that uses it.
-winrt::fire_and_forget InjectScripts(webview2::CoreWebView2 core,
-                                     winrt::hstring bundle,
-                                     winrt::hstring mintScript) {
-  try {
-    co_await core.ExecuteScriptAsync(bundle);
-    co_await core.ExecuteScriptAsync(mintScript);
-  } catch (...) {
-  }
-}
+// Whole-mint ceiling: cold WebView2 + YouTube load + BotGuard is
+// a few seconds when healthy; beyond this the clip must not wait.
+constexpr UINT kMintBudgetMs = 9000;
 
 std::wstring Utf8ToWide(const std::string& text) {
   if (text.empty()) return L"";
@@ -157,6 +162,32 @@ const char* kMintScript = R"JS(
   globalThis.__lomaMintInstalled = true;
   var minter = null, minterAt = 0;
   function post(o){ try{ chrome.webview.postMessage(JSON.stringify(o)); }catch(e){} }
+  // Named stages + hard timeouts on every network/VM step: an
+  // unbounded fetch or BotGuard init used to hang until the
+  // native 35 s timer, with no stage in the log at all.
+  function stage(s){
+    globalThis.__lomaMintStage = s;
+    post({type:'mint-stage', stage:s});
+  }
+  function withTimeout(promise, ms, label){
+    return Promise.race([promise, new Promise(function(_, reject){
+      setTimeout(function(){ reject(new Error(label + '-timeout')); }, ms);
+    })]);
+  }
+  async function fetchWithTimeout(url, opts, ms, label){
+    var controller = new AbortController();
+    var timer = setTimeout(function(){ controller.abort(); }, ms);
+    try{
+      var init = {};
+      for (var key in (opts || {})) init[key] = opts[key];
+      init.signal = controller.signal;
+      return await fetch(url, init);
+    }catch(e){
+      throw new Error(label + '-' + ((e && e.name) === 'AbortError'
+        ? 'timeout'
+        : String((e && e.message) || e).slice(0, 80)));
+    }finally{ clearTimeout(timer); }
+  }
   function visitor(){
     try{
       var cfg = globalThis.ytcfg;
@@ -171,31 +202,46 @@ const char* kMintScript = R"JS(
     return '';
   }
   async function ensureMinter(){
-    if (minter && Date.now() - minterAt < 5*60*60*1000) return minter;
+    if (minter && Date.now() - minterAt < 5*60*60*1000) {
+      stage('minter-cached');
+      return minter;
+    }
     var bg = globalThis.__lomaBg;
     if (!bg) throw new Error('bgutils-missing');
     var REQUEST_KEY = 'O43z0dpjhgX20SCx4KAo';
+    stage('challenge');
     var challenge = await bg.getChallenge({
-      requestKey: REQUEST_KEY, fetchFunction: fetch.bind(globalThis)});
+      requestKey: REQUEST_KEY,
+      fetchFunction: function(url, opts){
+        return fetchWithTimeout(url, opts, 3500, 'challenge-fetch');
+      }});
+    stage('interpreter');
     var script = challenge.interpreterJavascript &&
       challenge.interpreterJavascript
         .privateDoNotAccessOrElseSafeScriptWrappedValue;
     if (script) new Function(script)();
-    var client = await bg.BotGuardClient.create({
+    stage('botguard-create');
+    var client = await withTimeout(bg.BotGuardClient.create({
       program: challenge.program,
       globalName: challenge.globalName,
-      globalObject: globalThis});
+      globalObject: globalThis}), 4000, 'botguard-create');
+    stage('snapshot');
     var webPoSignalOutput = [];
-    var botguardResponse = await client.snapshot({webPoSignalOutput});
-    var resp = await fetch(bg.buildURL('GenerateIT', true), {
+    var botguardResponse = await withTimeout(
+      client.snapshot({webPoSignalOutput}), 4000, 'snapshot');
+    stage('generateit');
+    var resp = await fetchWithTimeout(bg.buildURL('GenerateIT', true), {
       method: 'POST', headers: bg.getHeaders(),
-      body: JSON.stringify([REQUEST_KEY, botguardResponse])});
+      body: JSON.stringify([REQUEST_KEY, botguardResponse])},
+      3500, 'generateit-fetch');
     if (!resp.ok) throw new Error('generateit-' + resp.status);
     var data = await resp.json();
-    minter = await bg.WebPoMinter.create({
+    stage('minter-create');
+    minter = await withTimeout(bg.WebPoMinter.create({
       integrityToken: data[0], estimatedTtlSecs: data[1],
       mintRefreshThreshold: data[2],
-      websafeFallbackToken: data[3]}, webPoSignalOutput);
+      websafeFallbackToken: data[3]}, webPoSignalOutput),
+      3000, 'minter-create');
     minterAt = Date.now();
     return minter;
   }
@@ -207,17 +253,23 @@ const char* kMintScript = R"JS(
     if (!msg || msg.type !== 'mint') return;
     try{
       var m = await ensureMinter();
-      var token = await m.mintAsWebsafeString(String(msg.videoId || ''));
+      stage('mint');
+      var token = await withTimeout(
+        m.mintAsWebsafeString(String(msg.videoId || '')),
+        2000, 'mint');
       post({type:'mint-result', requestId: msg.requestId,
-        success: !!token, token: token || '', visitor: visitor()});
+        success: !!token, token: token || '', visitor: visitor(),
+        stage: token ? 'mint' : 'mint-empty'});
     }catch(e){
       minter = null;
       post({type:'mint-result', requestId: msg.requestId,
         success: false, code: 'PO_TOKEN_MINT_FAILED',
+        stage: String(globalThis.__lomaMintStage || 'mint'),
         error: String((e && e.message) || e).slice(0, 160)});
     }
   });
-  post({type:'mint-ready'});
+  post({type:'mint-ready',
+    visibility: String(document.visibilityState || '')});
 })();
 )JS";
 
@@ -243,6 +295,55 @@ struct Engine {
   std::unique_ptr<Operation> current;
   uint64_t nextRequestId = 1;
   uint64_t currentRequestId = 0;
+  // Mint diagnosis: last named stage + when this mint started.
+  std::string mintStage;
+  std::chrono::steady_clock::time_point mintStarted{};
+
+  long long MintElapsedMs() const {
+    if (mintStarted.time_since_epoch().count() == 0) return 0;
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - mintStarted)
+        .count();
+  }
+
+  static std::string SafeStage(const std::string& stage) {
+    // Stage labels are ours; anything else from the page is
+    // dropped instead of logged/echoed.
+    if (stage.empty() || stage.size() > 32) return "";
+    for (char c : stage) {
+      if (!(c >= 'a' && c <= 'z') && c != '-') return "";
+    }
+    return stage;
+  }
+
+  void SetMintStage(const std::string& stage) {
+    const std::string safe = SafeStage(stage);
+    if (safe.empty()) return;
+    mintStage = safe;
+    player_log::Write("potoken mint stage=" + mintStage +
+                      " elapsedMs=" +
+                      std::to_string(MintElapsedMs()) + " profile=" +
+                      SafeProfile(current ? current->profileId : ""));
+  }
+
+  void ResolveMintFailure(const std::string& stage,
+                          const std::string& error,
+                          long long errorCode = 0) {
+    const std::string safeStage =
+        SafeStage(stage).empty() ? mintStage : SafeStage(stage);
+    player_log::Write(
+        "potoken mint failed stage=" + safeStage +
+        " elapsedMs=" + std::to_string(MintElapsedMs()) +
+        " errorCode=" + std::to_string(errorCode) + " profile=" +
+        SafeProfile(current ? current->profileId : ""));
+    ResolveCurrent(
+        "{\"success\":false,\"code\":\"PO_TOKEN_MINT_FAILED\","
+        "\"stage\":\"" +
+        JsonEscape(safeStage) + "\",\"elapsedMs\":" +
+        std::to_string(MintElapsedMs()) + ",\"errorCode\":" +
+        std::to_string(errorCode) + ",\"error\":\"" +
+        JsonEscape(error) + "\"}");
+  }
 
   void Wake() {
     if (hwnd) PostMessageW(hwnd, kWakeMessage, 0, 0);
@@ -267,6 +368,8 @@ struct Engine {
     auto op = std::move(current);
     current.reset();
     currentRequestId = 0;
+    mintStage.clear();
+    mintStarted = {};
     if (op && op->done) {
       try {
         op->done(std::move(json));
@@ -328,11 +431,16 @@ struct Engine {
                         SafeProfile(current->profileId));
       TeardownController();
     }
-    SetTimer(hwnd, kTimeoutTimer, 35000, nullptr);
+    mintStarted = std::chrono::steady_clock::now();
+    SetTimer(hwnd, kTimeoutTimer, kMintBudgetMs, nullptr);
     if (controller && pageReady) {
+      SetMintStage("mint-send");
       SendMint();
     } else if (!creating) {
+      SetMintStage("surface-create");
       CreateSurface();
+    } else {
+      SetMintStage("surface-create");
     }
   }
 
@@ -348,10 +456,69 @@ struct Engine {
           winrt::to_hstring(json));
       player_log::Write("potoken mint begin profile=" +
                         SafeProfile(current->profileId));
+    } catch (winrt::hresult_error const& error) {
+      ResolveMintFailure("mint-send",
+                         "Falha ao pedir o token anônimo.",
+                         static_cast<long long>(error.code()));
     } catch (...) {
-      ResolveCurrent(
-          "{\"success\":false,\"code\":\"PO_TOKEN_MINT_FAILED\","
-          "\"error\":\"Falha ao pedir o token anônimo.\"}");
+      ResolveMintFailure("mint-send",
+                         "Falha ao pedir o token anônimo.");
+    }
+  }
+
+  // ExecuteScriptAsync, awaited in order so the bgutils bundle
+  // always lands before the mint script that uses it. Each script
+  // is verified by its return marker and fails on its own stage:
+  // the old shared catch(...) swallowed a bundle failure, the
+  // mint script then never ran, no mint-ready ever arrived and
+  // the clip paid the full mint timer with no diagnosis.
+  winrt::fire_and_forget InjectScripts(
+      webview2::CoreWebView2 core) {
+    try {
+      SetMintStage("inject-bundle");
+      std::string bundle(
+          reinterpret_cast<const char*>(vendor::kBgUtilsJs),
+          vendor::kBgUtilsJsSize);
+      bundle += "\n;globalThis.__lomaBg?'bg-ok':'bg-missing';";
+      const winrt::hstring bundleResult =
+          co_await core.ExecuteScriptAsync(
+              winrt::to_hstring(bundle));
+      if (winrt::to_string(bundleResult) != "\"bg-ok\"") {
+        if (current) {
+          ResolveMintFailure("inject-bundle",
+                             "O gerador do token anônimo não "
+                             "carregou na página isolada.");
+        }
+        co_return;
+      }
+      SetMintStage("inject-mint");
+      std::string mintScript(kMintScript);
+      mintScript +=
+          "\n;globalThis.__lomaMintInstalled?'mint-ok':'mint-missing';";
+      const winrt::hstring mintResult =
+          co_await core.ExecuteScriptAsync(
+              winrt::to_hstring(mintScript));
+      if (winrt::to_string(mintResult) != "\"mint-ok\"") {
+        if (current) {
+          ResolveMintFailure("inject-mint",
+                             "O gerador do token anônimo não "
+                             "iniciou na página isolada.");
+        }
+        co_return;
+      }
+    } catch (winrt::hresult_error const& error) {
+      if (current) {
+        ResolveMintFailure(mintStage,
+                           "Falha ao injetar o gerador do token "
+                           "anônimo.",
+                           static_cast<long long>(error.code()));
+      }
+    } catch (...) {
+      if (current) {
+        ResolveMintFailure(mintStage,
+                           "Falha ao injetar o gerador do token "
+                           "anônimo.");
+      }
     }
   }
 
@@ -378,7 +545,9 @@ struct Engine {
       controller = co_await environment
                        .CreateCoreWebView2ControllerAsync(
                            windowReference, options);
-      controller.IsVisible(false);
+      // Visible controller on the offscreen window (see header):
+      // an invisible controller hides the page from Chromium.
+      controller.IsVisible(true);
       controller.Bounds(
           winrt::Windows::Foundation::Rect{0, 0, 800, 600});
       activeProfile = profile;
@@ -433,32 +602,51 @@ struct Engine {
           [this](auto const&,
                  webview2::CoreWebView2NavigationCompletedEventArgs const&
                      args) {
-            if (!args.IsSuccess() || !controller) return;
+            if (!controller) return;
+            if (!args.IsSuccess()) {
+              // A failed/cancelled navigation (consent redirect
+              // off the pinned origin, network error) used to be
+              // swallowed here and cost the whole mint timer.
+              // Fail on this stage immediately, with the
+              // WebErrorStatus as the error code.
+              const long long status =
+                  static_cast<long long>(args.WebErrorStatus());
+              TeardownController();
+              if (current) {
+                ResolveMintFailure(
+                    "navigation",
+                    "A página isolada do token anônimo não "
+                    "carregou.",
+                    status);
+              }
+              return;
+            }
             // Inject bgutils-js (MIT) + the mint script into the
             // anonymous YouTube page; mint-ready releases the
             // queued mint.
-            try {
-              std::string bundle(
-                  reinterpret_cast<const char*>(vendor::kBgUtilsJs),
-                  vendor::kBgUtilsJsSize);
-              InjectScripts(controller.CoreWebView2(),
-                            winrt::to_hstring(bundle),
-                            winrt::to_hstring(
-                                std::string(kMintScript)));
-            } catch (...) {
-            }
+            InjectScripts(controller.CoreWebView2());
           });
       creating = false;
+      SetMintStage("navigate");
       core.Navigate(L"https://www.youtube.com/");
+    } catch (winrt::hresult_error const& error) {
+      creating = false;
+      player_log::Write("potoken surface failed profile=" +
+                        SafeProfile(profile));
+      if (current) {
+        ResolveMintFailure("surface-create",
+                           "Não consegui abrir a superfície "
+                           "isolada do token anônimo.",
+                           static_cast<long long>(error.code()));
+      }
     } catch (...) {
       creating = false;
       player_log::Write("potoken surface failed profile=" +
                         SafeProfile(profile));
       if (current) {
-        ResolveCurrent(
-            "{\"success\":false,\"code\":\"PO_TOKEN_MINT_FAILED\","
-            "\"error\":\"Não consegui abrir a superfície isolada "
-            "do token anônimo.\"}");
+        ResolveMintFailure("surface-create",
+                           "Não consegui abrir a superfície "
+                           "isolada do token anônimo.");
       }
     }
   }
@@ -472,10 +660,23 @@ struct Engine {
       return;
     }
     const std::string type = JsonStringField(json, "type");
+    if (type == "mint-stage") {
+      if (current && current->kind == Operation::Kind::kMint) {
+        SetMintStage(JsonStringField(json, "stage"));
+      }
+      return;
+    }
     if (type == "mint-ready") {
       pageReady = true;
+      const std::string visibility =
+          SafeStage(JsonStringField(json, "visibility"));
+      player_log::Write("potoken mint-ready visibility=" +
+                        (visibility.empty() ? "unknown" : visibility) +
+                        " elapsedMs=" +
+                        std::to_string(MintElapsedMs()));
       if (current &&
           current->kind == Operation::Kind::kMint) {
+        SetMintStage("mint-send");
         SendMint();
       }
       return;
@@ -490,21 +691,24 @@ struct Engine {
       }
     }
     if (requestId != currentRequestId) return;  // stale page reply
-    const bool success = JsonBoolField(json, "success");
-    player_log::Write(std::string("potoken mint ") +
-                      (success ? "ok" : "failed") + " profile=" +
-                      SafeProfile(current->profileId));
+    const bool success = JsonBoolField(json, "success") &&
+                         !JsonStringField(json, "token").empty();
+    const std::string stage =
+        SafeStage(JsonStringField(json, "stage"));
     if (success) {
+      player_log::Write("potoken mint ok stage=mint elapsedMs=" +
+                        std::to_string(MintElapsedMs()) +
+                        " profile=" +
+                        SafeProfile(current->profileId));
       ResolveCurrent(
-          "{\"success\":true,\"token\":\"" +
+          "{\"success\":true,\"stage\":\"mint\",\"elapsedMs\":" +
+          std::to_string(MintElapsedMs()) + ",\"token\":\"" +
           JsonEscape(JsonStringField(json, "token")) +
           "\",\"visitor\":\"" +
           JsonEscape(JsonStringField(json, "visitor")) + "\"}");
     } else {
-      ResolveCurrent(
-          "{\"success\":false,\"code\":\"PO_TOKEN_MINT_FAILED\","
-          "\"error\":\"" +
-          JsonEscape(JsonStringField(json, "error")) + "\"}");
+      ResolveMintFailure(stage.empty() ? mintStage : stage,
+                         JsonStringField(json, "error"));
     }
   }
 
@@ -525,14 +729,21 @@ struct Engine {
     if (message == WM_TIMER && wParam == kTimeoutTimer && engine) {
       if (engine->current &&
           engine->current->kind == Operation::Kind::kMint) {
-        player_log::Write("potoken mint timeout profile=" +
-                          SafeProfile(engine->current->profileId));
+        // The stage in this log is where the mint was stuck when
+        // the 9 s budget ran out -- the evidence the old 35 s
+        // timeout never carried.
+        player_log::Write(
+            "potoken mint timeout stage=" + engine->mintStage +
+            " elapsedMs=" +
+            std::to_string(engine->MintElapsedMs()) + " profile=" +
+            SafeProfile(engine->current->profileId));
+        const std::string stage = engine->mintStage;
         // A stuck page/minter is torn down so the next mint
         // starts from a clean surface.
         engine->TeardownController();
-        engine->ResolveCurrent(
-            "{\"success\":false,\"code\":\"PO_TOKEN_MINT_FAILED\","
-            "\"error\":\"O token anônimo demorou demais.\"}");
+        engine->ResolveMintFailure(stage,
+                                   "O token anônimo demorou "
+                                   "demais.");
       }
       return 0;
     }
@@ -546,10 +757,15 @@ struct Engine {
     windowClass.hInstance = GetModuleHandleW(nullptr);
     windowClass.lpszClassName = L"LomaTunesPoTokenWindow";
     RegisterClassW(&windowClass);
-    hwnd = CreateWindowExW(0, windowClass.lpszClassName,
-                           L"LomaTunes PO token", WS_POPUP, 0, 0,
-                           800, 600, nullptr, nullptr,
+    // Offscreen but shown (NOACTIVATE, tool window: no taskbar or
+    // Alt-Tab entry, no focus steal) so Chromium keeps the page
+    // visible/live for BotGuard instead of hidden-throttled.
+    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                           windowClass.lpszClassName,
+                           L"LomaTunes PO token", WS_POPUP, -32000,
+                           -32000, 800, 600, nullptr, nullptr,
                            windowClass.hInstance, nullptr);
+    if (hwnd) ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     if (!hwnd) {
       // No surface: every queued mint fails honestly.
       std::lock_guard lock(mutex);

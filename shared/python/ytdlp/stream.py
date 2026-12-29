@@ -253,20 +253,24 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
     alternate extraction when the request was above 720p and the
     failure is not cancellation/unavailable/identity/disk-full.
     A remux with a validated fallback in hand gets a soft budget
-    (~60s) instead of the old 900s; without a fallback the hard
-    preparation budget is ~240s. Fallback URLs are revalidated
-    when expired/near expiry or after a long preparation.
+    (~20s); without a fallback the hard preparation budget is
+    ~30s, always inside the caller's clip deadline. Fallback URLs
+    are revalidated when expired/near expiry or after a long
+    preparation.
 
-    Deadline coherence: the caller's deadline (JS sends 230 s
-    against its 240 s bridge timeout, the slack being return
-    time, not work time) bounds extraction + preparation +
-    fallback revalidation TOGETHER. Extraction is capped and
-    reserves preparation time, preparation reserves the
-    revalidation (or a slice for the alternate stage), and no
-    stage is granted a fresh 1 s once the deadline is spent --
-    the old per-stage max(1.0, remaining) plus a fixed 8 s
-    revalidation outside the deadline is how the ladder overran
-    both numbers.
+    Deadline coherence: the caller's deadline (JS sends 50 s
+    against its 60 s bridge timeout for a clip attempt, 20 s
+    against 25 s for prefetch; the slack is return time, not work
+    time) bounds extraction + preparation + fallback revalidation
+    TOGETHER. Extraction is capped and reserves preparation time,
+    preparation reserves the revalidation (or a slice for the
+    alternate stage), and no stage is granted a fresh 1 s once the
+    deadline is spent -- the old per-stage max(1.0, remaining)
+    plus a fixed 8 s revalidation outside the deadline is how the
+    ladder overran both numbers. The caps below are the sane clip
+    ceiling from Davi's 0.4.82Testing log (37 s per attempt): the
+    in-flow DASH pair needs no download, so a preparation that
+    cannot finish inside ~30 s returns to audio instead.
     """
     started = time.monotonic()
     deadline_at = ((started + float(deadline))
@@ -276,9 +280,9 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
     except Exception as exc:
         return _error(str(exc), exc)
     requested_height = _quality_height(quality)
-    extraction_cap = 30.0 if purpose == "prefetch" else 75.0
-    revalidation_reserve = 8.0
-    preparation_reserve = 120.0 if allow_remux else 0.0
+    extraction_cap = 12.0 if purpose == "prefetch" else 20.0
+    revalidation_reserve = 4.0
+    preparation_reserve = 25.0 if allow_remux else 0.0
 
     def _remaining():
         if deadline_at is None:
@@ -465,7 +469,7 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
         # also reserves what must run after it: the fallback
         # revalidation probe, or a slice for the alternate
         # extraction stage when there is no fallback to land on.
-        budget = 60.0 if fallback else 240.0
+        budget = 20.0 if fallback else 30.0
         prepare_deadline = prepare_started + budget
         if deadline_at is not None:
             if fallback:

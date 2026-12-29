@@ -437,6 +437,282 @@ export function buildPayload(distDir, sourceCommit, options = {}) {
   return manifest;
 }
 
+// --- Native payload -------------------------------------------------
+// Whole app folder except CPython (python/, carried as the
+// pinned components[] zip from installer/python-payload.json),
+// the oauth-client.json credential (never published, never
+// deleted from the install) and sourcemaps (heavy, change every
+// build, useless on Davi's PC). The manifest carries the DELIVERY
+// version (hotVersion: base + commits), not the installer base:
+// stamping the base made decideNativeUpdate read the 0.4.82
+// delivery as "not newer" than the 0.4.44 base and the update
+// was never offered. Format contract: validateNativeManifest /
+// decideNativeUpdate in hotUpdateCore.cjs.
+const NATIVE_CREDENTIAL_BASENAME = 'oauth-client.json';
+// Anything else credential-shaped in the distribution is a build
+// accident: refuse to publish instead of quietly shipping it on
+// a public branch.
+const NATIVE_SECRET_BASENAME =
+  /^(credentials.*\.json|.*\.(pem|key|pfx|p12)|id_rsa.*|id_ed25519.*)$/i;
+
+export function isNativePayloadExcluded(relPath) {
+  if (relPath === 'python' || relPath.startsWith('python/')) return true;
+  if (path.basename(relPath).toLowerCase() === NATIVE_CREDENTIAL_BASENAME) {
+    return true;
+  }
+  return /\.map$/i.test(relPath);
+}
+
+function previousDeliveryVersion(versionDisplay) {
+  const match = /^(\d+)\.(\d+)\.(\d+)Testing$/.exec(versionDisplay);
+  if (!match) return '0.0.0Testing';
+  const patch = Number(match[3]);
+  return patch > 0
+    ? `${match[1]}.${match[2]}.${patch - 1}Testing`
+    : '0.0.0Testing';
+}
+
+/**
+ * Pre-publish proof, run by the publisher and again as an
+ * explicit CI step: an install on the previous delivery (old
+ * fingerprint file without a delivery version, identity still
+ * naming the base) must be offered this manifest, and an install
+ * already on this delivery must not. The 0.4.82 manifest stamped
+ * with the base version fails the first half.
+ */
+export function simulateNativeOffer(manifest) {
+  const {decideNativeUpdate} = hotUpdateCore;
+  const previous = decideNativeUpdate({
+    identity: {
+      testing: true,
+      versionDisplay: manifest.baseVersionDisplay,
+      baseVersionDisplay: manifest.baseVersionDisplay,
+      baseCommit: manifest.baseCommit,
+      nativeFingerprint: '0'.repeat(64),
+    },
+    // Old-style fingerprint file: no versionDisplay/sourceCommit.
+    installedNative: {nativeFingerprint: '0'.repeat(64)},
+    nativeManifest: manifest,
+  });
+  const previousDelivery = decideNativeUpdate({
+    identity: {
+      testing: true,
+      versionDisplay: previousDeliveryVersion(manifest.versionDisplay),
+      baseVersionDisplay: manifest.baseVersionDisplay,
+      baseCommit: manifest.baseCommit,
+      nativeFingerprint: '1'.repeat(64),
+      sourceCommit: '1'.repeat(40),
+    },
+    installedNative: {
+      nativeFingerprint: '1'.repeat(64),
+      versionDisplay: previousDeliveryVersion(manifest.versionDisplay),
+      sourceCommit: '1'.repeat(40),
+    },
+    nativeManifest: manifest,
+  });
+  const self = decideNativeUpdate({
+    identity: {
+      testing: true,
+      versionDisplay: manifest.versionDisplay,
+      baseVersionDisplay: manifest.baseVersionDisplay,
+      baseCommit: manifest.baseCommit,
+      nativeFingerprint: manifest.nativeFingerprint,
+      sourceCommit: manifest.sourceCommit,
+    },
+    installedNative: {
+      nativeFingerprint: manifest.nativeFingerprint,
+      versionDisplay: manifest.versionDisplay,
+      sourceCommit: manifest.sourceCommit,
+    },
+    nativeManifest: manifest,
+  });
+  return {previous, previousDelivery, self};
+}
+
+export function assertNativeOfferSimulation(manifest) {
+  const sim = simulateNativeOffer(manifest);
+  if (sim.previous.kind !== 'native-update'
+      || sim.previousDelivery.kind !== 'native-update') {
+    throw new Error(
+      'native payload: an install on the previous delivery/base ' +
+      `would not be offered ${manifest.versionDisplay} ` +
+      `(previous=${sim.previous.kind}/${sim.previous.reason || ''}, ` +
+      `previousDelivery=${sim.previousDelivery.kind}/` +
+      `${sim.previousDelivery.reason || ''}); refusing to publish ` +
+      'an update the app would never offer');
+  }
+  if (sim.self.kind !== 'up-to-date') {
+    throw new Error(
+      `native payload: install already on ${manifest.versionDisplay} ` +
+      `would be re-offered it (${sim.self.kind}); refusing to publish`);
+  }
+  return sim;
+}
+
+export function buildNativePayload(distDir, payloadDir, sourceCommit,
+                                   options = {}) {
+  const root = options.root ?? repoRoot;
+  const winRoot = path.join(root, 'LomaTunes-app-for-Windows');
+  const config = validateHotConfig(JSON.parse(fs.readFileSync(
+    path.join(winRoot, 'hotupdate.json'), 'utf8')));
+  const versionDisplay = options.versionDisplay ?? hotVersion(root);
+  const fingerprint = options.nativeFingerprint ?? nativeFingerprint(root);
+  if (!/^[0-9a-f]{40}$/.test(String(sourceCommit || ''))) {
+    throw new Error('native payload: sourceCommit must be a full SHA');
+  }
+  if (!fs.existsSync(distDir)) {
+    throw new Error(`native payload: dist missing: ${distDir}`);
+  }
+  // The payload must move the installed identity with it: the
+  // native-fingerprint.json inside the dist carries this
+  // delivery's version/commit/fingerprint over the same hot
+  // base, so after applying, the native decision and the next
+  // hot payload both match with no manual hotupdate.json edit.
+  const fingerprintFile = path.join(distDir, 'native-fingerprint.json');
+  if (!fs.existsSync(fingerprintFile)) {
+    throw new Error('native payload: dist has no native-fingerprint.json');
+  }
+  const installedIdentity = JSON.parse(
+    fs.readFileSync(fingerprintFile, 'utf8'));
+  const identityMismatches = [];
+  if (installedIdentity.nativeFingerprint !== fingerprint) {
+    identityMismatches.push('nativeFingerprint');
+  }
+  if (installedIdentity.versionDisplay !== versionDisplay) {
+    identityMismatches.push(
+      `versionDisplay ${installedIdentity.versionDisplay} != ${versionDisplay}`);
+  }
+  if (installedIdentity.sourceCommit !== sourceCommit) {
+    identityMismatches.push('sourceCommit');
+  }
+  if (installedIdentity.baseVersionDisplay !== config.versionDisplay
+      || installedIdentity.baseCommit !== config.versionBaseCommit) {
+    identityMismatches.push('base');
+  }
+  if (identityMismatches.length) {
+    throw new Error(
+      'native payload: dist/native-fingerprint.json does not carry ' +
+      `this delivery (${identityMismatches.join(', ')}); the applied ` +
+      'update would not advance the installed identity');
+  }
+  const filesDir = path.join(payloadDir, 'files');
+  fs.mkdirSync(filesDir, {recursive: true});
+  const entries = [];
+  let totalBytes = 0;
+  for (const relPath of walkFiles(distDir)) {
+    const base = path.basename(relPath);
+    if (base.toLowerCase() !== NATIVE_CREDENTIAL_BASENAME
+        && NATIVE_SECRET_BASENAME.test(base)) {
+      throw new Error(
+        `native payload: credential-shaped file must never be ` +
+        `published: ${relPath}`);
+    }
+    if (isNativePayloadExcluded(relPath)) continue;
+    // Mirror of the PowerShell updater's allowlist: a path it
+    // would reject at apply time must fail this publish, not
+    // reach Davi as an offered-but-unapplyable update.
+    if (!hotUpdateCore.isAllowedNativePath(relPath)) {
+      throw new Error(
+        `native payload: path outside the updater allowlist: ${relPath} ` +
+        '(extend Test-AllowedPath in LomaTunes-NativeUpdate.ps1 and ' +
+        'isAllowedNativePath in hotUpdateCore.cjs together)');
+    }
+    const data = fs.readFileSync(path.join(distDir, relPath));
+    if (data.length === 0) {
+      throw new Error(`native payload: empty file in dist: ${relPath}`);
+    }
+    const target = path.join(filesDir, relPath);
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.writeFileSync(target, data);
+    entries.push({path: relPath, size: data.length, sha256: sha256(data)});
+    totalBytes += data.length;
+  }
+  entries.sort((a, b) => a.path.localeCompare(b.path));
+  for (const required of [
+    'LomaTunesTesting.exe',
+    'Bundle/index.windows.bundle',
+    'native-fingerprint.json',
+    'LomaTunes-NativeUpdate.ps1',
+  ]) {
+    if (!entries.some((entry) => entry.path === required)) {
+      throw new Error(`native payload: missing required file: ${required}`);
+    }
+  }
+  // Explicit credential guard over the final entry list,
+  // independent of the exclusion filter above.
+  if (entries.some((entry) =>
+    path.basename(entry.path).toLowerCase() === NATIVE_CREDENTIAL_BASENAME)) {
+    throw new Error('native payload: credential must never be published');
+  }
+  // removed[]: paths the previous published manifest carried
+  // that this distribution no longer has. The credential is
+  // never listed (the installed copy stays), even though older
+  // manifests wrongly published it.
+  const currentPaths = new Set(entries.map((entry) => entry.path));
+  const removed = [];
+  const previous = options.previousManifest;
+  if (previous && Array.isArray(previous.files)) {
+    for (const file of previous.files) {
+      const relPath = file && file.path;
+      if (typeof relPath !== 'string' || currentPaths.has(relPath)) continue;
+      if (path.basename(relPath).toLowerCase()
+          === NATIVE_CREDENTIAL_BASENAME) continue;
+      if (!hotUpdateCore.isAllowedNativePath(relPath)) continue;
+      if (removed.some((entry) => entry.path === relPath)) continue;
+      // Carry the hash the file shipped with: the updater only
+      // deletes a removed file it can prove is app-owned (this
+      // hash, or the installed distribution-manifest).
+      removed.push(/^[0-9a-f]{64}$/.test(String(file.sha256 || ''))
+        ? {path: relPath, sha256: file.sha256}
+        : {path: relPath});
+    }
+    removed.sort((a, b) => a.path.localeCompare(b.path));
+  }
+  // components[]: the CPython tree (python/, excluded from
+  // files[]) as the pinned zip installer/python-payload.json
+  // names -- the same immutable payload the installer downloads.
+  // The PowerShell updater swaps it whole only when the
+  // installed python/.payload-sha256 marker differs, so an
+  // unchanged CPython costs no download. Shape is the contract
+  // LomaTunes-NativeUpdate.ps1 validates ({name, target,
+  // version, url, sha256, size}); validateNativeManifest below
+  // mirrors that gate, so a malformed pin fails this publish.
+  const pythonPayload = options.pythonPayload ?? JSON.parse(
+    fs.readFileSync(
+      path.join(winRoot, 'installer', 'python-payload.json'), 'utf8'));
+  const components = [{
+    name: 'python',
+    target: 'python',
+    version: pythonPayload.version,
+    url: pythonPayload.url,
+    sha256: pythonPayload.sha256,
+    size: pythonPayload.size,
+  }];
+  const manifest = {
+    format: 1,
+    variant: 'testing',
+    versionDisplay,
+    baseVersionDisplay: config.versionDisplay,
+    baseCommit: config.versionBaseCommit,
+    sourceCommit,
+    publishedAt: new Date().toISOString(),
+    nativeFingerprint: fingerprint,
+    totalBytes,
+    files: entries,
+    removed,
+    components,
+  };
+  const valid = hotUpdateCore.validateNativeManifest(manifest);
+  if (!valid.ok) {
+    throw new Error(`native payload: manifest invalid: ${valid.error}`);
+  }
+  assertNativeOfferSimulation(manifest);
+  fs.writeFileSync(path.join(payloadDir, '.gitattributes'), '* -text\n');
+  fs.writeFileSync(path.join(payloadDir, 'native-manifest.json'),
+                   JSON.stringify(manifest, null, 2) + '\n');
+  return manifest;
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   const [command, distDir, sourceCommit] = process.argv.slice(2);
   if (command === 'fingerprint') {
@@ -448,8 +724,51 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     console.log(`hotupdate payload: ${manifest.files.length} files, ` +
       `commit ${sourceCommit.slice(0, 7)}, ` +
       `fingerprint ${manifest.nativeFingerprint.slice(0, 12)}`);
+  } else if (command === 'native-build' && distDir && sourceCommit) {
+    // native-build <distDir> <payloadDir> <sourceCommit>
+    //              [previousManifest.json]
+    const payloadDir = process.argv[4];
+    const commit = process.argv[5];
+    const previousPath = process.argv[6];
+    if (!payloadDir || !commit) {
+      console.error('usage: hotupdate-manifest.mjs native-build ' +
+        '<distDir> <payloadDir> <sourceCommit> [previousManifest.json]');
+      process.exit(1);
+    }
+    let previousManifest = null;
+    if (previousPath && fs.existsSync(previousPath)) {
+      previousManifest = JSON.parse(fs.readFileSync(previousPath, 'utf8'));
+    }
+    const manifest = buildNativePayload(
+      path.resolve(distDir), path.resolve(payloadDir), commit,
+      {previousManifest});
+    console.log(`nativeupdate payload: ${manifest.versionDisplay}, ` +
+      `${manifest.files.length} files, ${manifest.removed.length} removed, ` +
+      `commit ${commit.slice(0, 7)}, ` +
+      `fingerprint ${manifest.nativeFingerprint.slice(0, 12)}`);
+  } else if (command === 'native-validate' && distDir) {
+    // native-validate <native-manifest.json>: same validation +
+    // offer simulation the publisher ran, as an explicit CI gate
+    // before the payload branch is pushed.
+    const manifest = JSON.parse(
+      fs.readFileSync(path.resolve(distDir), 'utf8'));
+    const valid = hotUpdateCore.validateNativeManifest(manifest);
+    if (!valid.ok) {
+      console.error(`native manifest invalid: ${valid.error}`);
+      process.exit(1);
+    }
+    if (manifest.files.some((file) => /\.map$/i.test(file.path))) {
+      console.error('native manifest carries sourcemaps');
+      process.exit(1);
+    }
+    assertNativeOfferSimulation(manifest);
+    console.log(`native manifest OK: ${manifest.versionDisplay} ` +
+      `offered to previous delivery, not re-offered to itself`);
   } else {
-    console.error('usage: hotupdate-manifest.mjs fingerprint | build <distDir> <sourceCommit>');
+    console.error('usage: hotupdate-manifest.mjs fingerprint | version | ' +
+      'build <distDir> <sourceCommit> | native-build <distDir> ' +
+      '<payloadDir> <sourceCommit> [previousManifest.json] | ' +
+      'native-validate <native-manifest.json>');
     process.exit(1);
   }
 }

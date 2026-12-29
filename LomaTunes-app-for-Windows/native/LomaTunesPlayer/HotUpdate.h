@@ -641,9 +641,29 @@ inline std::string HandleAction(std::string const& action,
     bool pending = false;
     int attempts = 0;
     ReadState(pending, attempts);
+    // Raw installed identity (native-fingerprint.json next to
+    // the exe) and the native updater's boot-failure marker
+    // (%LOCALAPPDATA%\LomaTunes Testing\update-failed.json,
+    // written by LomaTunes-NativeUpdate.ps1 on rollback) ride
+    // along as escaped strings, like the hot manifest: JS parses
+    // them for decideNativeUpdate (installedNative +
+    // failedUpdate), so the offer compares against the installed
+    // delivery and never re-offers a delivery that failed boot.
+    // Missing files read as empty strings; JS falls back.
+    std::string installedNative;
+    ReadTextFile(ExeDirectory() / L"native-fingerprint.json",
+                 installedNative);
+    std::string updateFailed;
+    if (!root.empty()) {
+      ReadTextFile(root.parent_path() / L"update-failed.json",
+                   updateFailed);
+    }
     return Result(true,
                   ",\"installedFingerprint\":\"" +
                   InstalledFingerprint(ExeDirectory()) + "\"" +
+                  ",\"installedNative\":\"" +
+                  JsonEscape(installedNative) + "\"" +
+                  ",\"updateFailed\":\"" + JsonEscape(updateFailed) + "\"" +
                   ",\"hasCurrent\":" + std::string(hasCurrent ? "true" : "false") +
                   ",\"hasPrevious\":" +
                   std::string(std::filesystem::exists(root / L"previous", ec)

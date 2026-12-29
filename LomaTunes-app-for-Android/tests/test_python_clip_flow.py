@@ -281,3 +281,27 @@ class ClipRouteExtractionTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClipBudgetTest(unittest.TestCase):
+    """0.4.82Testing paid 37 s per clip attempt; caps stay sane."""
+
+    def test_extraction_deadline_capped_inside_clip_budget(self):
+        seen = {}
+
+        def fake_extract(url, quality, **kwargs):
+            seen.update(kwargs)
+            raise innertube.InnerTubeError(
+                "indisponível", "INNERTUBE_VIDEO_UNAVAILABLE")
+
+        for purpose, caller_deadline, cap in (
+                ("playback", 50, 20.0), ("prefetch", 20, 12.0)):
+            seen.clear()
+            with patch.object(innertube, "get_windows_video_stream",
+                              side_effect=fake_extract):
+                result = stream.get_windows_video_stream_url(
+                    "https://www.youtube.com/watch?v=JqwPCzJnYyY",
+                    "1080p", purpose=purpose, deadline=caller_deadline)
+            self.assertFalse(result["success"])
+            self.assertLessEqual(seen["deadline"], cap)
+            self.assertGreater(seen["deadline"], 0)

@@ -173,6 +173,21 @@ export function buildPrefetchedVideoStream(prefetchedVideo, videoUri) {
     obtainedAt: prefetchedVideo.obtainedAt,
     expiresAt: prefetchedVideo.expiresAt,
     prefetched: true,
+    // In-flow DASH sides (Windows clip): dropping the manifest here
+    // left a bare protocol "dash" / ext "mpd" stream that the codec
+    // guard rightly rejects, so a prefetched clip could never play.
+    ...(prefetchedVideo.dashManifest || format.dashManifest ? {
+      dashManifest: prefetchedVideo.dashManifest || format.dashManifest,
+      dashVideoUrl: prefetchedVideo.dashVideoUrl || format.dashVideoUrl,
+      dashAudioUrl: prefetchedVideo.dashAudioUrl || format.dashAudioUrl,
+      dashVideoHeaders: prefetchedVideo.dashVideoHeaders
+        || format.dashVideoHeaders,
+      dashAudioHeaders: prefetchedVideo.dashAudioHeaders
+        || format.dashAudioHeaders,
+      preparation: 'dash-stream',
+    } : {}),
+    ...(prefetchedVideo.clipRoute || format.clipRoute
+      ? {clipRoute: prefetchedVideo.clipRoute || format.clipRoute} : {}),
   };
 }
 

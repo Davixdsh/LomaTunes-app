@@ -205,6 +205,7 @@ $required = @(
   'vcruntime140.dll',
   'vcruntime140_1.dll',
   'LomaTunes-Update.ps1',
+  'LomaTunes-NativeUpdate.ps1',
   'THIRD-PARTY-NOTICES.txt',
   # python-app\ ships inside the setup in BOTH variants (only the
   # CPython tree is downloaded online), so every module the app

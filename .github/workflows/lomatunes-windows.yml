@@ -3,7 +3,10 @@ name: LomaTunes Windows build
 # Manual dispatch only: each dispatch is one counted attempt for the
 # selected target (debug / release / installer). Pushes do not burn
 # attempts. Distribution is an unpackaged Win32 app installed by
-# LomaTunes-Setup-<version>.exe (NSIS), unpackaged Win32.
+# NSIS: main/offline embed the app (LomaTunes-Setup-<version>.exe);
+# Testing online is the single version-independent bootstrapper
+# LomaTunes-Testing-Setup.exe, which downloads the current app
+# from the nativeupdate-testing branch at install time.
 on:
   workflow_dispatch:
     inputs:
@@ -27,7 +30,7 @@ on:
         type: boolean
         default: false
       installer_variant:
-        description: Installer variant (online = small setup downloading prerequisites/Python payload; offline = everything embedded)
+        description: Installer variant (online = Testing bootstrapper downloading the current app + prerequisites/Python, main small setup; offline = everything embedded)
         type: choice
         options: [online, offline]
         default: online
@@ -255,9 +258,17 @@ jobs:
             git -C .. merge-base --is-ancestor $hotConfig.versionBaseCommit HEAD
             if ($LASTEXITCODE -ne 0) { throw "hotupdate.json versionBaseCommit $($hotConfig.versionBaseCommit) is not an ancestor of this build" }
             $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
-            $identity = @{ testing = $true; versionDisplay = $hotConfig.versionDisplay; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; nativeFingerprint = $fingerprint } | ConvertTo-Json -Compress
+            # versionDisplay is the DELIVERY version (base + commits,
+            # same count as the hot payload), base* stays the
+            # hotupdate.json base: stamping the base as the version
+            # hid native deliveries from decideNativeUpdate (the
+            # 0.4.82 payload read as "not newer" than base 0.4.44).
+            $deliveryVersion = (node scripts/hotupdate-manifest.mjs version).Trim()
+            if ($LASTEXITCODE -ne 0 -or $deliveryVersion -notmatch '^\d+\.\d+\.\d+Testing$') { throw "Bad delivery version: $deliveryVersion" }
+            $identity = @{ testing = $true; versionDisplay = $deliveryVersion; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; nativeFingerprint = $fingerprint; sourceCommit = $env:GITHUB_SHA } | ConvertTo-Json -Compress
             Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
-            Write-Host "Testing identity: $($hotConfig.versionDisplay) fingerprint $($fingerprint.Substring(0,12))"
+            Write-Host "Testing identity: $deliveryVersion (base $($hotConfig.versionDisplay)) fingerprint $($fingerprint.Substring(0,12))"
+            "LOMATUNES_DELIVERY_VERSION=$deliveryVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
             # One fingerprint for the whole build: the installer
             # step reuses this value (and asserts its recompute
             # matches), so bundle identity, installed file and
@@ -465,7 +476,16 @@ jobs:
           $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
           $version = if ($testing) { $hotConfig.versionNumeric } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
           $versionDisplay = if ($testing) { $hotConfig.versionDisplay } else { $version }
-          $setupName = if ($testing) { "LomaTunes-Testing-Setup-$versionDisplay.exe" } else { "LomaTunes-Setup-$version.exe" }
+          # Testing + online = the single bootstrapper (Davi
+          # 2026-12-29): no app inside, no version in the name, the
+          # same file installs every future delivery by downloading
+          # the nativeupdate-testing payload. It is generated here
+          # on every installer build so it can never drift from the
+          # scripts in the repo, but it only needs redistributing
+          # when the installer itself changes. Main and the offline
+          # variant keep the embedded per-version setup.
+          $bootstrapper = $testing -and ('${{ inputs.installer_variant }}' -eq 'online')
+          $setupName = if ($bootstrapper) { 'LomaTunes-Testing-Setup.exe' } elseif ($testing) { "LomaTunes-Testing-Setup-$versionDisplay.exe" } else { "LomaTunes-Setup-$version.exe" }
           New-Item -ItemType Directory -Force installer\Output | Out-Null
           $outFile = (Join-Path (Resolve-Path installer\Output).Path $setupName)
           $distDir = (Resolve-Path dist\LomaTunes).Path
@@ -486,10 +506,25 @@ jobs:
             if ($env:LOMATUNES_NATIVE_FINGERPRINT -and $env:LOMATUNES_NATIVE_FINGERPRINT -ne $fingerprint) {
               throw "Native fingerprint drifted during build: bundle $($env:LOMATUNES_NATIVE_FINGERPRINT.Substring(0,12)) vs installer $($fingerprint.Substring(0,12))"
             }
-            $fpJson = @{ nativeFingerprint = $fingerprint; versionDisplay = $versionDisplay; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit } | ConvertTo-Json -Compress
+            # versionDisplay/sourceCommit are THIS delivery's: the
+            # native decision compares the remote delivery against
+            # the installed one read from this file, and the hot
+            # gate requires a hot version newer than it. base*
+            # stays the hotupdate.json base so the next hot payload
+            # matches after a native update with no manual edit.
+            $deliveryVersion = $env:LOMATUNES_DELIVERY_VERSION
+            if (-not $deliveryVersion) { $deliveryVersion = (node scripts/hotupdate-manifest.mjs version).Trim() }
+            if ($deliveryVersion -notmatch '^\d+\.\d+\.\d+Testing$') { throw "Bad delivery version: $deliveryVersion" }
+            $fpJson = @{ nativeFingerprint = $fingerprint; versionDisplay = $deliveryVersion; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; sourceCommit = $env:GITHUB_SHA } | ConvertTo-Json -Compress
             Set-Content -Path (Join-Path $distDir 'native-fingerprint.json') -Value $fpJson -Encoding utf8
-            Write-Host "Installed native fingerprint file: $($fingerprint.Substring(0,12))"
-            $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$versionDisplay",'/DTESTING=1')
+            Write-Host "Installed native fingerprint file: $deliveryVersion $($fingerprint.Substring(0,12))"
+            # VERSIONDISPLAY is the delivery version, matching
+            # native-fingerprint.json above: the installer's staged
+            # identity check and the registry/marker it writes must
+            # name the app being installed, not the hot base. (The
+            # bootstrapper overrides this with its own version and
+            # reads the real one from the downloaded manifest.)
+            $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$deliveryVersion",'/DTESTING=1')
           } else {
             # Main never carries the Testing native updater.
             Remove-Item (Join-Path $distDir 'LomaTunes-NativeUpdate.ps1') -ErrorAction SilentlyContinue
@@ -525,17 +560,114 @@ jobs:
           if ('${{ inputs.installer_variant }}' -eq 'online') {
             $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
             Write-Host "Online installer: Python payload $($payload.version) $($payload.url)"
-            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" "/DFFMPEG_VERSION=$($ffmpegPin.version)" @identityDefs installer\LomaTunes.nsi
+            if ($bootstrapper) {
+              # No /DDISTDIR: nothing of the app is packaged. VERSION
+              # 1.0.0 is the bootstrapper's own (metadata only; bump
+              # when the installer itself changes), and PYTHON_* is
+              # only the fallback CPython pin for payloads that do
+              # not declare their own python component yet.
+              $bootstrapDefs = @($identityDefs | ForEach-Object { if ($_ -like '/DVERSIONDISPLAY=*') { '/DVERSIONDISPLAY=1.0.0' } else { $_ } })
+              & $makensis "/DVERSION=1.0.0" "/DOUTFILE=$outFile" /DBOOTSTRAPPER /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" "/DFFMPEG_VERSION=$($ffmpegPin.version)" @bootstrapDefs installer\LomaTunes.nsi
+            } else {
+              & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" "/DFFMPEG_VERSION=$($ffmpegPin.version)" @identityDefs installer\LomaTunes.nsi
+            }
           } else {
             & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" "/DFFMPEG_VERSION=$($ffmpegPin.version)" @identityDefs installer\LomaTunes.nsi
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $setup = "installer\Output\$setupName"
           if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
+          if ($bootstrapper -and (Get-Item $setup).Length -gt 2MB) {
+            throw "Bootstrapper is $((Get-Item $setup).Length) bytes; it must carry scripts only, never the app"
+          }
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
           Write-Host "$setupName (${{ inputs.installer_variant }}): $((Get-Item $setup).Length) bytes SHA256: $hash"
           "$setupName SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
           .\scripts\workflow-timing.ps1 mark installer_end
+
+      # Testing native update payload: the whole distribution
+      # (exe/DLLs/Bundle/python-app/ffmpeg/scripts) except CPython
+      # (python/, carried as the pinned components[] zip), the
+      # oauth-client.json credential and sourcemaps, published to
+      # the nativeupdate-testing branch for the shipped PowerShell
+      # updater. The manifest carries the DELIVERY version (base +
+      # commits, like the hot payload); stamping the installer base
+      # hid the 0.4.82 delivery from the app's decision. No
+      # continue-on-error: a payload that does not publish is a
+      # failed build, with the error in the log (Davi). Not a
+      # Release; publish=false Testing rule stands.
+      # Order (Davi 2026-12-29): publish BEFORE the install test
+      # below, with dist + installer already built, so the
+      # bootstrapper install test downloads THIS delivery from
+      # GitHub instead of the previously published one.
+      - name: Publish Testing native update payload
+        if: success() && inputs.app_variant == 'testing' && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dist = (Resolve-Path dist\LomaTunes).Path
+          $payload = Join-Path $env:RUNNER_TEMP 'nativeupdate-dist'
+          if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          # Previous published manifest, only to compute removed[]
+          # (files that left the distribution). A missing branch is
+          # a first publish, not a failure; anything else is logged.
+          $previousManifest = Join-Path $env:RUNNER_TEMP 'native-manifest-previous.json'
+          Remove-Item $previousManifest -Force -ErrorAction SilentlyContinue
+          try {
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/nativeupdate-testing/native-manifest.json" -OutFile $previousManifest -UseBasicParsing
+            Write-Host 'Previous native manifest fetched for removed[] computation'
+          } catch {
+            Write-Warning "Previous native manifest unavailable ($($_.Exception.Message)); removed[] will be empty"
+            Remove-Item $previousManifest -Force -ErrorAction SilentlyContinue
+          }
+          $nativeArgs = @('scripts/hotupdate-manifest.mjs', 'native-build', $dist, $payload, $env:GITHUB_SHA)
+          if (Test-Path $previousManifest) { $nativeArgs += $previousManifest }
+          node @nativeArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Native payload assembly failed (see error above)' }
+          # Explicit offer simulation before anything is pushed:
+          # installed on the previous delivery/base + this manifest
+          # must decide native-update, installed on this delivery
+          # must not. Failing here fails the build.
+          node scripts/hotupdate-manifest.mjs native-validate (Join-Path $payload 'native-manifest.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Native manifest offer simulation failed (see error above)' }
+          $manifest = Get-Content (Join-Path $payload 'native-manifest.json') -Raw | ConvertFrom-Json
+          if ($env:LOMATUNES_DELIVERY_VERSION -and $manifest.versionDisplay -ne $env:LOMATUNES_DELIVERY_VERSION) { throw "Native manifest version $($manifest.versionDisplay) != delivery $env:LOMATUNES_DELIVERY_VERSION" }
+          if ($manifest.sourceCommit -ne $env:GITHUB_SHA) { throw "Native manifest sourceCommit $($manifest.sourceCommit) != $env:GITHUB_SHA" }
+          Set-Location $payload
+          git init -q -b nativeupdate-testing
+          git config core.autocrlf false
+          git config user.name "Davixdsh"
+          git config user.email "232292695+Davixdsh@users.noreply.github.com"
+          git add -A
+          if ($LASTEXITCODE -ne 0) { throw 'git add of native payload failed' }
+          git commit -q -m "nativeupdate payload $($manifest.versionDisplay) [skip ci]"
+          if ($LASTEXITCODE -ne 0) { throw 'git commit of native payload failed' }
+          git push -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" nativeupdate-testing
+          if ($LASTEXITCODE -ne 0) { throw 'Push of nativeupdate-testing payload failed; Verificar atualizacoes would not offer this delivery' }
+          Write-Host "Published nativeupdate-testing payload $($manifest.versionDisplay) ($($manifest.files.Count) files, $($manifest.removed.Count) removed, $($manifest.components.Count) component(s))"
+          # The install test right after this downloads the payload
+          # from the plain raw URL the bootstrapper uses; wait until
+          # that URL serves THIS delivery (raw CDN can lag a force
+          # push), or the test would silently install the previous
+          # one and its exact-delivery assertions would be lying.
+          $published = $false
+          foreach ($attempt in 1..24) {
+            try {
+              $remoteFile = Join-Path $env:RUNNER_TEMP 'native-manifest-published.json'
+              Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/nativeupdate-testing/native-manifest.json" -OutFile $remoteFile -UseBasicParsing
+              $remote = Get-Content $remoteFile -Raw | ConvertFrom-Json
+              if ($remote.versionDisplay -eq $manifest.versionDisplay -and $remote.sourceCommit -eq $env:GITHUB_SHA) { $published = $true; break }
+              Write-Host "Published manifest not visible yet (saw $($remote.versionDisplay) $($remote.sourceCommit)); waiting"
+            } catch {
+              Write-Host "Published manifest fetch failed ($($_.Exception.Message)); waiting"
+            }
+            Start-Sleep -Seconds 15
+          }
+          if (-not $published) { throw "Published native manifest $($manifest.versionDisplay) not visible on raw.githubusercontent.com after waiting; the install test would download the previous delivery" }
+          Write-Host "Published manifest $($manifest.versionDisplay) visible; install test will download this delivery"
+
 
       # Real per-user install test on the runner: silent setup, Start
       # Menu and desktop shortcuts by default, app process
@@ -551,7 +683,13 @@ jobs:
           $exeName = if ($testing) { 'LomaTunesTesting.exe' } else { 'LomaTunes.exe' }
           $procName = if ($testing) { 'LomaTunesTesting' } else { 'LomaTunes' }
           $version = if ($testing) { (Get-Content hotupdate.json -Raw | ConvertFrom-Json).versionDisplay } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
-          $setupFile = if ($testing) { "LomaTunes-Testing-Setup-$version.exe" } else { "LomaTunes-Setup-$version.exe" }
+          # Bootstrapper downloads the delivery published on
+          # nativeupdate-testing -- which the step right before
+          # this one just published from THIS build (and waited
+          # until raw serves it), so the assertions below expect
+          # this build's exact delivery, not the previous one.
+          $bootstrapper = $testing -and ('${{ inputs.installer_variant }}' -eq 'online')
+          $setupFile = if ($bootstrapper) { 'LomaTunes-Testing-Setup.exe' } elseif ($testing) { "LomaTunes-Testing-Setup-$version.exe" } else { "LomaTunes-Setup-$version.exe" }
           $setup = (Resolve-Path "installer\Output\$setupFile").Path
           # Seed disposable cache + user data before installing: setup
           # must clear only cache folders and preserve user data.
@@ -588,6 +726,9 @@ jobs:
           # Installed exe must match its hash sidecar and the pin:
           # a partial overwrite (old exe, new notice) fails here.
           $ffmpegPin = Get-Content installer\ffmpeg-payload.json -Raw | ConvertFrom-Json
+          # Bootstrapper too: it installed the payload published
+          # from this build just above, so its FFmpeg is this
+          # build's pinned one.
           if (-not $ffmpegVersion.Contains("ffmpeg version $($ffmpegPin.version)")) { throw "Installed ffmpeg.exe is not the pinned $($ffmpegPin.version): $ffmpegVersion" }
           $installedHash = (Get-FileHash (Join-Path $appDir 'ffmpeg\ffmpeg.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
           $recordedHash = (Get-Content (Join-Path $appDir 'ffmpeg\ffmpeg.exe.sha256') -Raw).Trim().ToLowerInvariant()
@@ -614,8 +755,12 @@ jobs:
           }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'Installer removed user data while clearing cache' }
           $installedVersion = Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw
-          $packageVersion = $version
+          # Marker names the installed delivery: this build's,
+          # embedded or downloaded by the bootstrapper from the
+          # payload published just above.
+          $packageVersion = if ($testing -and $env:LOMATUNES_DELIVERY_VERSION) { $env:LOMATUNES_DELIVERY_VERSION } elseif ($bootstrapper) { (Get-Content (Join-Path $appDir 'native-fingerprint.json') -Raw | ConvertFrom-Json).versionDisplay } else { $version }
           if ($installedVersion.Trim() -ne $packageVersion) { throw "Installed version marker mismatch: $installedVersion vs $packageVersion" }
+          if ($bootstrapper) { Write-Host "Bootstrapper installed this build's published delivery $packageVersion" }
           if (Test-Path (Join-Path $appDir 'obsolete-app-file.dll')) { throw 'Obsolete app file survived the staged install (reconciliation failed)' }
           if (-not (Test-Path (Join-Path $appDir 'user-keep.txt'))) { throw 'User file in install folder was removed by the installer' }
           if (-not (Test-Path (Join-Path $appDir 'distribution-manifest.json'))) { throw 'Installed app missing distribution-manifest.json' }
@@ -624,7 +769,15 @@ jobs:
           if ($testing) {
             $installedIdentity = Get-Content (Join-Path $appDir 'native-fingerprint.json') -Raw | ConvertFrom-Json
             $installedFp = $installedIdentity.nativeFingerprint
+            # Embedded or bootstrapper-downloaded, the installed
+            # identity is THIS build's delivery (the payload was
+            # published from this build just above): exact base,
+            # delivery version and source commit.
             if ($installedIdentity.baseVersionDisplay -ne $version -or $installedIdentity.baseCommit -notmatch '^[0-9a-f]{40}$') { throw "Installed native-fingerprint.json base mismatch: $($installedIdentity.baseVersionDisplay) $($installedIdentity.baseCommit)" }
+            # Installed version is the DELIVERY version (base+commits),
+            # not the base: the native decision compares against it.
+            if ($env:LOMATUNES_DELIVERY_VERSION -and $installedIdentity.versionDisplay -ne $env:LOMATUNES_DELIVERY_VERSION) { throw "Installed native-fingerprint.json version $($installedIdentity.versionDisplay) != delivery $env:LOMATUNES_DELIVERY_VERSION" }
+            if ($installedIdentity.sourceCommit -ne $env:GITHUB_SHA) { throw "Installed native-fingerprint.json sourceCommit mismatch: $($installedIdentity.sourceCommit)" }
             if ($installedFp -notmatch '^[0-9a-f]{64}$') { throw "Installed native-fingerprint.json invalid: $installedFp" }
             $hotCurrent = Join-Path $dataDir 'hotupdate\current'
             # Phase 1 (Davi 0.2.0Testing): a STALE applied update --
@@ -674,7 +827,10 @@ jobs:
             # same shape so CI cannot mask the installed-python-app
             # credential lookup the hot copy depends on.
             Remove-Item (Join-Path $hotCurrent 'python-app\ytdlp\oauth-client.json') -Force -ErrorAction SilentlyContinue
-            $seedParts = $version -replace 'Testing$','' -split '\.'
+            # Seed must be newer than the INSTALLED delivery version
+            # in native-fingerprint.json (the native hot gate compares
+            # against it), not merely base+1.
+            $seedParts = $installedIdentity.versionDisplay -replace 'Testing$','' -split '\.'
             $seedVersion = "$($seedParts[0]).$($seedParts[1]).$([int]$seedParts[2] + 1)Testing"
             $seedManifest = @{ format = 1; versionDisplay = $seedVersion; baseVersionDisplay = $installedIdentity.baseVersionDisplay; baseCommit = $installedIdentity.baseCommit; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
             Set-Content (Join-Path $hotCurrent 'manifest.json') $seedManifest -Encoding utf8
@@ -794,6 +950,19 @@ jobs:
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Reinstall did not clear $cacheDir" }
           }
           Write-Host 'Reinstall with desktop shortcut opt-out OK'
+          if ($bootstrapper) {
+            # Reinstalling over the installed app with the same
+            # bootstrapper is a delta update: unchanged files are
+            # reused by hash, data/profiles survive, and the app
+            # stays installed at the published delivery.
+            $proc3 = Start-Process $setup -ArgumentList '/S','/DESKTOPICON=0' -Wait -PassThru
+            if ($proc3.ExitCode -ne 0) { throw "Bootstrapper delta reinstall failed: $($proc3.ExitCode)" }
+            if (-not (Test-Path (Join-Path $appDir $exeName))) { throw 'Delta reinstall missing exe' }
+            if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on delta reinstall' }
+            $deltaVersion = (Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw).Trim()
+            if ($deltaVersion -ne $packageVersion) { throw "Delta reinstall version marker $deltaVersion != $packageVersion" }
+            Write-Host "Bootstrapper delta reinstall OK at $deltaVersion"
+          }
           $uninstaller2 = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
           $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un2.ExitCode -ne 0) { throw "Second uninstall failed: $($un2.ExitCode)" }
@@ -873,59 +1042,13 @@ jobs:
           Write-Host "Published prerelease $tag"
           .\scripts\workflow-timing.ps1 mark publish_end
 
-      # Testing native update payload: distribution binaries (no
-      # Bundle/python-app -- those ride the JS/Python hot update)
-      # published to the nativeupdate-testing branch for the
-      # shipped PowerShell updater. Not a Release; publish=false
-      # Testing rule stands.
-      - name: Publish Testing native update payload
-        if: success() && inputs.app_variant == 'testing' && (inputs.target == 'installer' || inputs.target == 'all')
-        continue-on-error: true
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
-          $versionDisplay = $hotConfig.versionDisplay
-          $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
-          $dist = (Resolve-Path dist\LomaTunes).Path
-          $payload = Join-Path $env:RUNNER_TEMP 'nativeupdate-dist'
-          if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
-          $filesDir = Join-Path $payload 'files'
-          New-Item -ItemType Directory -Force $filesDir | Out-Null
-          $entries = @()
-          foreach ($item in (Get-ChildItem $dist -Recurse -File)) {
-            $rel = $item.FullName.Substring($dist.Length + 1) -replace '\\', '/'
-            # Bundle + python-app MUST ride along: appIdentity
-            # (base version + fingerprint) lives in the bundle;
-            # excluding it looped the native update forever over
-            # a stale identity. Only CPython tree stays out.
-            if ($rel -like 'python/*') { continue }
-            $dest = Join-Path $filesDir ($rel -replace '/', '\')
-            New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
-            Copy-Item $item.FullName $dest -Force
-            $entries += @{ path = $rel; size = $item.Length; sha256 = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
-          }
-          if (-not ($entries | Where-Object { $_.path -eq 'LomaTunesTesting.exe' })) { throw 'Native payload missing exe' }
-          $manifest = @{ format = 1; variant = 'testing'; versionDisplay = $versionDisplay; nativeFingerprint = $fingerprint; sourceCommit = $env:GITHUB_SHA; files = $entries }
-          $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $payload 'native-manifest.json') -Encoding utf8
-          Set-Location $payload
-          git init -q -b nativeupdate-testing
-          git config core.autocrlf false
-          git config user.name "Davixdsh"
-          git config user.email "232292695+Davixdsh@users.noreply.github.com"
-          git add -A
-          git commit -q -m "nativeupdate payload $versionDisplay [skip ci]"
-          git push -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" nativeupdate-testing
-          Write-Host "Published nativeupdate-testing payload $versionDisplay ($($entries.Count) files)"
-
       - name: Upload installer artifact
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
         continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: LomaTunes-Setup-${{ github.sha }}
-          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes*-Setup-*.exe
+          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes*-Setup*.exe
           if-no-files-found: error
           retention-days: 14
           compression-level: 0

@@ -545,7 +545,10 @@ test('JS Windows: platform, MP4 guards, flip 1080p, prefetch 720p fallback', () 
   const metadata = read('src/adapters/streamMetadata.windows.js');
   assert.match(metadata, /assertWindowsVideoMp4/);
   assert.match(metadata, /STREAM_INCOMPATIBLE_FORMAT/);
-  assert.match(metadata, /mediaType === 'video'\s*\n?\s*\? 'mp4'/);
+  // Progressive MP4 or the in-flow DASH pair (ext mpd only with
+  // manifest + both sides; behavioral fixture in player-js-fixes).
+  assert.match(metadata, /dash \? 'mpd' : 'mp4'/);
+  assert.match(metadata, /dashClipSides/);
   const logic = read('src/adapters/playerLogic.cjs');
   assert.match(logic, /assertWindowsVideoMp4/);
   assert.doesNotMatch(logic, /m3u8_native|http_dash_segments/);
@@ -1272,4 +1275,45 @@ test('latch wiring: native, adapter, shared defense, idle residue', () => {
         `std::string PlayerEngine::${fn}`) + 10));
     assert.match(body, /if \(AudioEngineActive\(\)\) EmitStatus\(\);/, fn);
   }
+});
+
+test('PO token mint: 9s budget, named stages, live offscreen page', () => {
+  // 0.4.82Testing: mint paid the full 35 s timer twice for one
+  // clip with no stage in the log. Pin the mechanisms: short
+  // budget, per-stage diagnosis, verified script injection,
+  // navigation failure resolving immediately, fetch/VM timeouts
+  // in the page, and a visible controller on an offscreen
+  // NOACTIVATE window (hidden page = throttled timers/rAF).
+  const src = read('native/LomaTunesPlayer/PoTokenEngine.cpp');
+  assert.match(src, /kMintBudgetMs = 9000/);
+  assert.doesNotMatch(src, /SetTimer\(hwnd, kTimeoutTimer, 35000/);
+  for (const stage of ['surface-create', 'navigate', 'navigation',
+    'inject-bundle', 'inject-mint', 'mint-send', 'challenge',
+    'interpreter', 'botguard-create', 'snapshot', 'generateit',
+    'minter-create', 'mint']) {
+    assert.ok(src.includes(`"${stage}"`) || src.includes(`'${stage}'`),
+      stage);
+  }
+  assert.match(src, /bg-ok/);
+  assert.match(src, /mint-ok/);
+  assert.match(src, /WebErrorStatus\(\)/);
+  assert.match(src, /controller\.IsVisible\(true\)/);
+  assert.doesNotMatch(src, /controller\.IsVisible\(false\)/);
+  assert.match(src, /WS_EX_NOACTIVATE/);
+  assert.match(src, /SW_SHOWNOACTIVATE/);
+  assert.match(src, /fetchWithTimeout/);
+  assert.match(src, /AbortController/);
+  assert.match(src, /elapsedMs/);
+  assert.match(src, /errorCode/);
+  // Logged-in refusal and per-profile folder isolation stand.
+  assert.match(src, /PO_TOKEN_ACCOUNT_ROUTE/);
+  assert.match(src, /po-token/);
+  // JS side: failed mint cached per profile, stage logged.
+  const media = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/services/mediaService.js'),
+    'utf8');
+  assert.match(media, /PO_TOKEN_MINT_FAILURE_COOLDOWN_MS/);
+  assert.match(media, /poTokenMintFailures\.get\(profileId\)/);
+  assert.match(media, /cachedFailure: true/);
+  assert.match(media, /stage: minted\?\.stage/);
 });

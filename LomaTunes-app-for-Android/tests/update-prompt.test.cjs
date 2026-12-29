@@ -48,9 +48,24 @@ async function main() {
   const component = fs.readFileSync(path.join(
     __dirname, '../src/components/UpdatePrompt.js'), 'utf8');
   assert.match(component, /#282828/);
-  assert.match(component, /Há uma nova atualização disponível/);
+  // Exact title, exclamation included (Davi 2026-12-29 19:31).
+  assert.match(component, /Há uma nova atualização disponível!/);
   assert.match(component, /Atualizar agora/);
   assert.match(component, /Atualizar depois/);
+  // While downloading/applying: real modal -- buttons gone,
+  // progress/state in their place, background dimmed and
+  // untouchable; failure brings buttons/background back.
+  assert.match(component, /const modal = busy \|\| applied;/);
+  assert.match(component, /pointerEvents=\{modal \? 'auto' : 'box-none'\}/);
+  assert.match(component, /overlayModal/);
+  assert.match(component, /rgba\(0, 0, 0, 0\.55\)/);
+  assert.match(component, /ActivityIndicator/);
+  const modalBranch = component.indexOf('{modal ? (');
+  const buttonsAt = component.indexOf(
+    '<TouchableOpacity style={styles.button} onPress={now}>');
+  assert.ok(modalBranch >= 0 && buttonsAt > modalBranch,
+    'buttons render only outside the modal/progress branch');
+  assert.match(component, /setApplied\(false\);/);
   assert.match(component, /applyCheckedUpdate/);
   assert.match(component, /dismissedThisOpeningVersion/);
   assert.doesNotMatch(component, /AsyncStorage/);

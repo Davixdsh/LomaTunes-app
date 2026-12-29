@@ -194,6 +194,15 @@ function decideUpdate({identity, localManifest, remoteManifest}) {
   if (remote.nativeFingerprint !== identity.nativeFingerprint) {
     return {kind: 'needs-build', reason: 'native-changed', remote};
   }
+  // The bundled files already ARE this delivery (installer or
+  // native update stamped the bundle identity with its source
+  // commit): offering the same commit as a hot update would
+  // re-download identical files just to record a local manifest.
+  if (typeof identity.sourceCommit === 'string'
+      && identity.sourceCommit
+      && identity.sourceCommit === remote.sourceCommit) {
+    return {kind: 'up-to-date', reason: 'same-commit', remote};
+  }
   const remoteVersion = parseVersionParts(remote.versionDisplay);
   const localVersion = parseVersionParts(
     (localManifest && localManifest.versionDisplay)
@@ -361,31 +370,259 @@ function describeInstalledHotUpdate(status, versionDisplay) {
 }
 
 /**
- * Native payload decision: a Testing native manifest newer than
- * the installed base whose fingerprint differs means binaries
- * changed and the PowerShell native updater can take it. Same
- * fingerprint = already on that native; older/equal = ignore.
+ * Native payload manifest (nativeupdate-testing branch):
+ * {
+ *   format: 1, variant: 'testing',
+ *   versionDisplay: '0.4.82Testing',  // DELIVERY version: the
+ *     same base+commits count the hot payload uses, never the
+ *     installer base alone (stamping the base hid the 0.4.82
+ *     delivery: remote == installed base read as "not newer").
+ *   baseVersionDisplay: '0.4.44Testing', baseCommit: '<40 hex>',
+ *     // hot-update base this delivery belongs to; the payload's
+ *     // bundle identity + native-fingerprint.json carry the same
+ *     // pair, so the next hot payload matches without anyone
+ *     // editing hotupdate.json by hand.
+ *   sourceCommit: '<40 hex>', publishedAt: '<ISO>',
+ *   nativeFingerprint: '<64 hex>', totalBytes: <int>,
+ *   files: [{path, size, sha256}],  // whole app folder except
+ *     // python/ (CPython), oauth-client.json (credential, never
+ *     // published, never deleted) and *.map sourcemaps.
+ *   removed: [{path, sha256}, ...],  // in the previous manifest,
+ *     // gone now (sha256 = hash it shipped with, so the updater
+ *     // can prove app-ownership before deleting; plain 'path'
+ *     // strings also accepted); never the credential.
+ *   components: [{name:'python', target:'python', version, url,
+ *     sha256, size}]  // optional: the CPython tree as a pinned
+ *     // zip from a GitHub release, swapped whole by the
+ *     // PowerShell updater; absent = no component update in
+ *     // this delivery. The publisher emits it from
+ *     // installer/python-payload.json.
+ * }
+ * Paths are app-folder-relative, '/'-separated, no dot segments.
  */
-function decideNativeUpdate({identity, nativeManifest}) {
+function isSafeNativePath(path) {
+  if (typeof path !== 'string' || !path || path.length > 512) return false;
+  if (path.includes('\\') || path.startsWith('/') || /^[A-Za-z]:/.test(path)) {
+    return false;
+  }
+  return path.split('/').every(
+    (segment) => segment && segment !== '.' && segment !== '..');
+}
+
+function isCredentialPath(path) {
+  return String(path || '').split('/').pop().toLowerCase()
+    === 'oauth-client.json';
+}
+
+// Allowlist of what the native payload may write, mirroring
+// Test-AllowedPath in installer/LomaTunes-NativeUpdate.ps1 --
+// keep the two in lockstep. The publisher refuses to emit a
+// path outside it, so a payload the script would reject at
+// apply time fails the CI publish instead of reaching Davi.
+function isAllowedNativePath(path) {
+  if (!isSafeNativePath(path) || isCredentialPath(path)) return false;
+  const segments = path.split('/');
+  const name = segments[segments.length - 1];
+  const dot = name.lastIndexOf('.');
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
+  if (segments.length === 1) {
+    if (path === 'LomaTunesTesting.exe'
+        || path === 'LomaTunes-NativeUpdate.ps1') return true;
+    return ['dll', 'ico', 'txt', 'pri', 'winmd', 'xbf', 'json']
+      .includes(ext);
+  }
+  switch (segments[0]) {
+    case 'Bundle':
+      return ['bundle', 'map', 'json', 'txt', 'png', 'jpg', 'jpeg',
+        'gif', 'webp', 'bmp', 'svg', 'ttf', 'otf', 'woff', 'woff2',
+        'ico'].includes(ext);
+    case 'python-app':
+      return ['py', 'json', 'txt'].includes(ext);
+    case 'ffmpeg':
+      return ['exe', 'dll', 'txt', 'sha256', 'json'].includes(ext);
+    default:
+      return false;
+  }
+}
+
+function validateNativeManifest(raw) {
+  const bad = (error) => ({ok: false, error});
+  if (!raw || typeof raw !== 'object') return bad('native-manifest-not-object');
+  if (raw.format !== 1) return bad('native-manifest-format');
+  if (raw.variant !== 'testing') return bad('native-manifest-variant');
+  if (!/^\d+\.\d+\.\d+Testing$/.test(String(raw.versionDisplay || ''))) {
+    return bad('native-manifest-version');
+  }
+  if (!isSha256(raw.nativeFingerprint)) return bad('native-manifest-fingerprint');
+  if (raw.sourceCommit !== undefined
+      && !/^[0-9a-f]{7,40}$/.test(String(raw.sourceCommit))) {
+    return bad('native-manifest-commit');
+  }
+  if (raw.baseVersionDisplay !== undefined
+      && !/^\d+\.\d+\.\d+Testing$/.test(String(raw.baseVersionDisplay))) {
+    return bad('native-manifest-base-version');
+  }
+  if (raw.baseCommit !== undefined
+      && !/^[0-9a-f]{40}$/.test(String(raw.baseCommit))) {
+    return bad('native-manifest-base-commit');
+  }
+  if (!Array.isArray(raw.files) || raw.files.length === 0) {
+    return bad('native-manifest-files');
+  }
+  const seen = new Set();
+  let totalBytes = 0;
+  for (const file of raw.files) {
+    if (!file || !isSafeNativePath(file.path)) {
+      return bad('native-manifest-path:' + String(file && file.path));
+    }
+    // Explicit credential guard: the installed oauth-client.json
+    // is never re-published and never overwritten by an update.
+    if (isCredentialPath(file.path)) {
+      return bad('native-manifest-credential:' + file.path);
+    }
+    if (!isAllowedNativePath(file.path)) {
+      return bad('native-manifest-not-allowed:' + file.path);
+    }
+    if (seen.has(file.path)) return bad('native-manifest-duplicate:' + file.path);
+    seen.add(file.path);
+    if (!isSha256(file.sha256)) return bad('native-manifest-hash:' + file.path);
+    if (!Number.isInteger(file.size) || file.size <= 0) {
+      return bad('native-manifest-size:' + file.path);
+    }
+    totalBytes += file.size;
+  }
+  if (raw.totalBytes !== undefined && raw.totalBytes !== totalBytes) {
+    return bad('native-manifest-total-mismatch');
+  }
+  if (raw.removed !== undefined) {
+    if (!Array.isArray(raw.removed)) return bad('native-manifest-removed');
+    const removedSeen = new Set();
+    for (const entry of raw.removed) {
+      // Entries are 'path' or {path, sha256}; the hash lets the
+      // updater prove the installed file is the app-owned one
+      // the previous manifest shipped before deleting it.
+      const path = typeof entry === 'string' ? entry
+        : entry && entry.path;
+      if (!isSafeNativePath(path) || isCredentialPath(path)
+          || seen.has(path) || removedSeen.has(path)
+          || (entry && typeof entry === 'object'
+            && entry.sha256 !== undefined && !isSha256(entry.sha256))) {
+        return bad('native-manifest-removed:' + String(path));
+      }
+      removedSeen.add(path);
+    }
+  }
+  if (raw.components !== undefined) {
+    // Mirror of the components[] gate in
+    // installer/LomaTunes-NativeUpdate.ps1 (MaxComponents = 2,
+    // MaxComponentZipBytes = 128MB): only the CPython tree, as a
+    // pinned zip from a GitHub release. A component the script
+    // would reject at apply time must fail validation here, so
+    // the publisher never emits an offered-but-unapplyable one.
+    if (!Array.isArray(raw.components) || raw.components.length > 2) {
+      return bad('native-manifest-components');
+    }
+    const componentSeen = new Set();
+    for (const entry of raw.components) {
+      if (!entry || typeof entry !== 'object'
+          || entry.name !== 'python'
+          || (entry.target !== undefined && entry.target !== 'python')
+          || componentSeen.has(entry.name)
+          || !/^[A-Za-z0-9._+-]+$/.test(String(entry.version || ''))
+          || !/^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\//
+            .test(String(entry.url || ''))
+          || !isSha256(entry.sha256)
+          || !Number.isInteger(entry.size) || entry.size <= 0
+          || entry.size > 128 * 1024 * 1024) {
+        return bad('native-manifest-component:'
+          + String(entry && entry.name));
+      }
+      componentSeen.add(entry.name);
+    }
+  }
+  return {ok: true, manifest: raw};
+}
+
+/**
+ * Native payload decision: offer when the delivery's fingerprint
+ * differs from the INSTALLED native and its delivery version is
+ * newer than the installed native version. The installed version
+ * comes from native-fingerprint.json next to the exe
+ * (installedNative: {nativeFingerprint, versionDisplay,
+ * sourceCommit, baseVersionDisplay, baseCommit}) when the caller
+ * provides it; the bundle identity carries the same delivery
+ * version/commit, so it is the fallback. Installations from
+ * before the fingerprint file carried a delivery version fall
+ * back to the identity/base version: delivery 0.4.82 over base
+ * 0.4.44 with a different fingerprint must offer (the exact case
+ * the old base comparison hid). Same fingerprint = already on
+ * that native; older delivery = never downgrade. An equal
+ * version from a different commit (count reused after a rewrite)
+ * still offers, mirroring the hot collision rule; applying it
+ * lands on the remote fingerprint, so it cannot loop.
+ *
+ * failedUpdate is the parsed update-failed.json the PowerShell
+ * updater writes in the Testing data folder when a delivery
+ * fails boot confirmation and is rolled back ({toVersion,
+ * nativeFingerprint}): that exact version+fingerprint is never
+ * offered again (the script also refuses to reapply it), while
+ * a newer delivery -- or the same version rebuilt with another
+ * fingerprint -- still offers normally.
+ */
+function decideNativeUpdate(
+    {identity, nativeManifest, installedNative, failedUpdate}) {
   if (!identity || identity.testing !== true) {
     return {kind: 'unavailable', reason: 'not-testing'};
   }
-  const m = nativeManifest;
-  if (!m || m.format !== 1 || m.variant !== 'testing'
-      || !isSha256(m.nativeFingerprint)
-      || !Array.isArray(m.files) || m.files.length === 0) {
-    return {kind: 'unavailable', reason: 'native-manifest-invalid'};
+  const valid = validateNativeManifest(nativeManifest);
+  if (!valid.ok) {
+    return {kind: 'unavailable', reason: 'native-manifest-invalid',
+      error: valid.error};
   }
-  if (m.nativeFingerprint === identity.nativeFingerprint) {
-    return {kind: 'up-to-date', reason: 'same-native', remote: m};
+  const m = valid.manifest;
+  const installed = installedNative && typeof installedNative === 'object'
+    ? installedNative : null;
+  const installedFingerprint = installed
+      && isSha256(installed.nativeFingerprint)
+    ? installed.nativeFingerprint : identity.nativeFingerprint;
+  const installedVersionDisplay =
+    (installed && parseVersionParts(installed.versionDisplay)
+      && installed.versionDisplay)
+    || (parseVersionParts(identity.versionDisplay)
+      && identity.versionDisplay)
+    || (parseVersionParts(identity.baseVersionDisplay)
+      && identity.baseVersionDisplay)
+    || null;
+  if (m.nativeFingerprint === installedFingerprint) {
+    return {kind: 'up-to-date', reason: 'same-native', remote: m,
+      installedVersionDisplay};
+  }
+  if (failedUpdate && typeof failedUpdate === 'object'
+      && String(failedUpdate.toVersion
+          || failedUpdate.versionDisplay || '') === m.versionDisplay
+      && failedUpdate.nativeFingerprint === m.nativeFingerprint) {
+    return {kind: 'up-to-date', reason: 'previous-boot-failed',
+      remote: m, installedVersionDisplay};
   }
   const remoteVersion = parseVersionParts(m.versionDisplay);
-  const baseVersion = parseVersionParts(identity.baseVersionDisplay);
-  if (!remoteVersion || !baseVersion
-      || compareVersionParts(remoteVersion, baseVersion) <= 0) {
-    return {kind: 'up-to-date', reason: 'native-not-newer', remote: m};
+  const installedVersion = parseVersionParts(installedVersionDisplay);
+  if (!remoteVersion || !installedVersion) {
+    return {kind: 'up-to-date', reason: 'native-not-newer', remote: m,
+      installedVersionDisplay};
   }
-  return {kind: 'native-update', remote: m};
+  const cmp = compareVersionParts(remoteVersion, installedVersion);
+  if (cmp > 0) {
+    return {kind: 'native-update', remote: m, installedVersionDisplay};
+  }
+  const installedCommit = (installed && installed.sourceCommit)
+    || identity.sourceCommit || null;
+  if (cmp === 0 && m.sourceCommit && installedCommit
+      && m.sourceCommit !== installedCommit) {
+    return {kind: 'native-update', reason: 'same-version-new-commit',
+      remote: m, installedVersionDisplay};
+  }
+  return {kind: 'up-to-date', reason: 'native-not-newer', remote: m,
+    installedVersionDisplay};
 }
 
 module.exports = {
@@ -393,6 +630,9 @@ module.exports = {
   HOTUPDATE_MANIFEST_URL,
   NATIVEUPDATE_MANIFEST_URL,
   decideNativeUpdate,
+  validateNativeManifest,
+  isSafeNativePath,
+  isAllowedNativePath,
   HOTUPDATE_LIMITS,
   isAllowedHotUpdatePath,
   isTextHotUpdatePath,

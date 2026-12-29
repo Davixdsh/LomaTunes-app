@@ -8,6 +8,21 @@
 ; script as ANSI and every non-ASCII LangString below turns into
 ; mojibake in the Unicode installer.
 ;
+; Bootstrapper build (/DBOOTSTRAPPER, Davi 2026-12-29): the single
+; version-independent LomaTunes-Testing-Setup.exe. It carries NO
+; app files -- only these scripts -- so the same installer serves
+; every future version: prerequisites from the official links,
+; then LomaTunes-Bootstrap.ps1 downloads the current Testing
+; payload manifest + files from the nativeupdate-testing branch
+; (anonymous HTTPS, SHA-256 per file, unchanged files reused from
+; the current install, so reinstalling is a delta update) into
+; staging, and the staged swap below installs it with the Testing
+; identity. The installed version shown everywhere (registry,
+; version marker, the app itself) is the downloaded payload's
+; version, never this installer's own VERSION. No network on a
+; first install aborts before the app is closed or anything is
+; overwritten; running the installer again retries cleanly.
+;
 ; Online build (/DONLINE): small setup; downloads only what is
 ; missing -- Windows App SDK Runtime 1.8 from the official aka.ms
 ; link (Authenticode verified) and the embedded-Python payload from
@@ -28,13 +43,21 @@
 ; failure after the swap renames the previous install back.
 ; FFmpeg (minimal static LGPL build from pinned source, see
 ; ffmpeg-payload.json and tools/build-ffmpeg.ps1) rides in the
-; distribution's ffmpeg subfolder in both variants, with its
-; LICENSE.txt and
-; FFMPEG-NOTICE.txt; see docs/ffmpeg-license.md.
+; distribution's ffmpeg subfolder in both embedded variants
+; (bootstrapper: downloaded with the payload, same hash/sidecar/
+; license/notice checks in the download stage), with its
+; LICENSE.txt and FFMPEG-NOTICE.txt; see docs/ffmpeg-license.md.
 ; User data in %LOCALAPPDATA%\LomaTunes survives update/uninstall;
 ; only disposable cache folders are cleared on install.
 ;
-; Build: makensis /DVERSION=0.7.2 /DDISTDIR=..\dist\LomaTunes ^
+; Build (bootstrapper, the single Testing installer):
+;   makensis /DBOOTSTRAPPER /DPYTHON_URL=<url> ^
+;     /DPYTHON_SHA256=<sha256> LomaTunes.nsi
+;   -> Output\LomaTunes-Testing-Setup.exe (no version in the
+;      name, no app inside; PYTHON_* is only the fallback CPython
+;      pin for payloads that do not declare their own yet)
+; Build (embedded, main/offline): makensis /DVERSION=0.7.2 ^
+;   /DDISTDIR=..\dist\LomaTunes ^
 ;   /DOUTFILE=Output\LomaTunes-Setup-0.7.2.exe /DONLINE ^
 ;   /DPYTHON_URL=<url> /DPYTHON_SHA256=<sha256> LomaTunes.nsi
 
@@ -43,14 +66,31 @@ ManifestDPIAware True
 ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 
-!ifndef VERSION
-  !define VERSION "0.7.2"
+!ifdef BOOTSTRAPPER
+  ; Online-only by construction: everything is downloaded.
+  !ifndef ONLINE
+    !define ONLINE
+  !endif
+  ; VERSION is the BOOTSTRAPPER's own version (file metadata
+  ; only); bump it only when the installer itself changes. The
+  ; app version always comes from the downloaded payload.
+  !ifndef VERSION
+    !define VERSION "1.0.0"
+  !endif
+!else
+  !ifndef VERSION
+    !define VERSION "0.7.2"
+  !endif
 !endif
 !ifndef DISTDIR
   !define DISTDIR "..\dist\LomaTunes"
 !endif
 !ifndef OUTFILE
-  !define OUTFILE "Output\LomaTunes-Setup-${VERSION}.exe"
+  !ifdef BOOTSTRAPPER
+    !define OUTFILE "Output\LomaTunes-Testing-Setup.exe"
+  !else
+    !define OUTFILE "Output\LomaTunes-Setup-${VERSION}.exe"
+  !endif
 !endif
 !ifdef ONLINE
   !ifndef PYTHON_URL
@@ -65,21 +105,55 @@ SetCompressor /SOLID lzma
 ; them (/DPRODUCTNAME="LomaTunes Testing" /DEXENAME=LomaTunesTesting.exe
 ; /DDATADIRNAME="LomaTunes Testing" /DINSTALLDIRNAME="LomaTunes Testing"
 ; /DVERSIONDISPLAY=0.1.7Testing). Testing versions ALWAYS end in
-; "Testing"; VERSION stays numeric for Windows metadata.
+; "Testing"; VERSION stays numeric for Windows metadata. The
+; bootstrapper downloads the Testing payload, so its defaults ARE
+; the Testing identity (the workflow still passes them explicitly)
+; and its VERSIONDISPLAY is only the bootstrapper metadata version
+; until the payload's real version replaces it at install time.
 !ifndef PRODUCTNAME
-  !define PRODUCTNAME "LomaTunes"
+  !ifdef BOOTSTRAPPER
+    !define PRODUCTNAME "LomaTunes Testing"
+  !else
+    !define PRODUCTNAME "LomaTunes"
+  !endif
 !endif
 !ifndef EXENAME
-  !define EXENAME "LomaTunes.exe"
+  !ifdef BOOTSTRAPPER
+    !define EXENAME "LomaTunesTesting.exe"
+  !else
+    !define EXENAME "LomaTunes.exe"
+  !endif
 !endif
 !ifndef DATADIRNAME
-  !define DATADIRNAME "LomaTunes"
+  !ifdef BOOTSTRAPPER
+    !define DATADIRNAME "LomaTunes Testing"
+  !else
+    !define DATADIRNAME "LomaTunes"
+  !endif
 !endif
 !ifndef INSTALLDIRNAME
-  !define INSTALLDIRNAME "LomaTunes"
+  !ifdef BOOTSTRAPPER
+    !define INSTALLDIRNAME "LomaTunes Testing"
+  !else
+    !define INSTALLDIRNAME "LomaTunes"
+  !endif
 !endif
 !ifndef VERSIONDISPLAY
   !define VERSIONDISPLAY "${VERSION}"
+!endif
+!ifdef BOOTSTRAPPER
+  !ifndef TESTING
+    !define TESTING 1
+  !endif
+  ; Where the current app comes from: anonymous read of the
+  ; native payload branch, same source the in-app native updater
+  ; uses. Defines only so a mirror/test build can point elsewhere.
+  !ifndef BOOTSTRAP_REPO
+    !define BOOTSTRAP_REPO "Davixdsh/LomaTunes-app"
+  !endif
+  !ifndef BOOTSTRAP_BRANCH
+    !define BOOTSTRAP_BRANCH "nativeupdate-testing"
+  !endif
 !endif
 ; Pinned FFmpeg version (installer/ffmpeg-payload.json); the
 ; workflow passes /DFFMPEG_VERSION from the pin so the two cannot
@@ -91,12 +165,15 @@ SetCompressor /SOLID lzma
 !define UNINSTKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCTNAME}"
 !define ICONFILE "..\windows\LomaTunesWindows\LomaTunesWindows.ico"
 
-; Compile-time payload verification: an installer must never be
-; built from a distribution missing the FFmpeg payload (exe,
-; license, notice, hash sidecar) or the lazily-imported Python
-; modules -- at install time the previous installation's copies
-; would mask the gap and the broken payload would only surface
-; when a videoclip or audio decode was attempted.
+; Compile-time payload verification (embedded builds only; the
+; bootstrapper carries no distribution, and its download stage
+; refuses an incomplete payload at install time instead): an
+; installer must never be built from a distribution missing the
+; FFmpeg payload (exe, license, notice, hash sidecar) or the
+; lazily-imported Python modules -- at install time the previous
+; installation's copies would mask the gap and the broken payload
+; would only surface when a videoclip or audio decode was attempted.
+!ifndef BOOTSTRAPPER
 !if /FileExists "${DISTDIR}\ffmpeg\ffmpeg.exe"
 !else
   !error "Distribution is missing ffmpeg\ffmpeg.exe (run tools/build-ffmpeg.ps1)"
@@ -128,6 +205,7 @@ SetCompressor /SOLID lzma
 !if /FileExists "${DISTDIR}\distribution-manifest.json"
 !else
   !error "Distribution is missing distribution-manifest.json (run scripts/distribution-manifest.mjs write)"
+!endif
 !endif
 
 !include MUI2.nsh
@@ -263,6 +341,15 @@ Var DesktopIcon
 Var StagingDir
 Var BackupDir
 Var HelperDir
+; Runtime identity of what is being installed: the embedded
+; builds know it at compile time (${VERSIONDISPLAY} + the baked
+; CPython pin); the bootstrapper replaces all three from the
+; downloaded payload's result file before anything is swapped.
+Var AppVersionDisplay
+Var PythonUrl
+Var PythonSha256
+Var ResultLine
+Var ResultValue
 Var FailText
 Var FailStep
 Var Swapped
@@ -301,6 +388,68 @@ Var ProtProgramFiles64
 Function CreateDesktopShortcut
   CreateShortCut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${EXENAME}" "" "$INSTDIR\LomaTunes.ico"
 FunctionEnd
+
+!ifdef BOOTSTRAPPER
+; Trim trailing CR/LF from $ResultValue (FileRead keeps them).
+Function TrimResultValue
+  trimResultLoop:
+    StrLen $R0 $ResultValue
+    IntCmp $R0 0 trimResultDone trimResultDone trimResultBody
+  trimResultBody:
+    IntOp $R0 $R0 - 1
+    StrCpy $R1 $ResultValue 1 $R0
+    StrCmp $R1 "$\r" trimResultCut
+    StrCmp $R1 "$\n" trimResultCut
+    Goto trimResultDone
+  trimResultCut:
+    StrCpy $ResultValue $ResultValue $R0
+    Goto trimResultLoop
+  trimResultDone:
+FunctionEnd
+
+; Read the bootstrapper download stage's result file
+; (key=value lines in $HelperDir): the payload's real version
+; replaces the compile-time placeholder everywhere below, and a
+; CPython pin declared by the payload overrides the baked one.
+; Returns 1 in $R7 when a version was read.
+Function ReadBootstrapResult
+  StrCpy $R7 0
+  ClearErrors
+  FileOpen $0 "$HelperDir\bootstrap-result.txt" r
+  IfErrors readBootstrapDone
+  readBootstrapLoop:
+    ClearErrors
+    FileRead $0 $ResultLine
+    IfErrors readBootstrapClose
+    StrCpy $R2 $ResultLine 15
+    StrCmp $R2 "versionDisplay=" 0 readBootstrapPythonUrl
+      StrCpy $ResultValue $ResultLine "" 15
+      Call TrimResultValue
+      StrCmp $ResultValue "" readBootstrapLoop
+      StrCpy $AppVersionDisplay $ResultValue
+      StrCpy $R7 1
+      Goto readBootstrapLoop
+    readBootstrapPythonUrl:
+    StrCpy $R2 $ResultLine 10
+    StrCmp $R2 "pythonUrl=" 0 readBootstrapPythonSha
+      StrCpy $ResultValue $ResultLine "" 10
+      Call TrimResultValue
+      StrCmp $ResultValue "" readBootstrapLoop
+      StrCpy $PythonUrl $ResultValue
+      Goto readBootstrapLoop
+    readBootstrapPythonSha:
+    StrCpy $R2 $ResultLine 13
+    StrCmp $R2 "pythonSha256=" 0 readBootstrapLoop
+      StrCpy $ResultValue $ResultLine "" 13
+      Call TrimResultValue
+      StrCmp $ResultValue "" readBootstrapLoop
+      StrCpy $PythonSha256 $ResultValue
+      Goto readBootstrapLoop
+  readBootstrapClose:
+    FileClose $0
+  readBootstrapDone:
+FunctionEnd
+!endif
 
 ; Map a Windows LANGID ($R8 full id, $R9 primary id) to one of the
 ; nine installer languages in $R7, or 0 when unsupported. Decimal
@@ -797,6 +946,13 @@ FunctionEnd
 ; mismatched payload aborts with the previous installation (and
 ; the running app) still untouched.
 Function VerifyFFmpegPayload
+!ifdef BOOTSTRAPPER
+  ; No carried FFmpeg payload to verify: the download stage
+  ; hash-verifies the staged ffmpeg.exe and checks its sidecar,
+  ; notice and license before the swap (LomaTunes-Bootstrap.ps1).
+  DetailPrint "FFmpeg payload arrives with the downloaded app; verified during download."
+  Return
+!endif
   ClearErrors
   ; Unique temp dir per installer run (GetTempFileName reserves
   ; a name atomically; the file is deleted and the name reused
@@ -885,6 +1041,17 @@ Section "Install"
   StrCpy $Swapped "0"
   StrCpy $FailText "$(installFailed)"
   StrCpy $FailStep "start"
+  ; Compile-time identity until the bootstrapper download stage
+  ; replaces it with the payload's real version/pin (embedded
+  ; builds keep these values for the whole install).
+  StrCpy $AppVersionDisplay "${VERSIONDISPLAY}"
+!ifdef ONLINE
+  StrCpy $PythonUrl "${PYTHON_URL}"
+  StrCpy $PythonSha256 "${PYTHON_SHA256}"
+!else
+  StrCpy $PythonUrl ""
+  StrCpy $PythonSha256 ""
+!endif
   StrCpy $HadPreviousInstall "0"
   StrCpy $HotupdateAside "0"
   StrCpy $RegistryTouched "0"
@@ -940,6 +1107,9 @@ Section "Install"
   SetOutPath "$HelperDir"
   File "install-prerequisites.ps1"
   File "distribution-files.ps1"
+!ifdef BOOTSTRAPPER
+  File "LomaTunes-Bootstrap.ps1"
+!endif
 !ifndef ONLINE
   File /oname=windowsappruntimeinstall-x64.exe "prereqs\windowsappruntimeinstall-x64.exe"
   File /oname=MicrosoftEdgeWebview2Setup.exe "prereqs\MicrosoftEdgeWebview2Setup.exe"
@@ -954,7 +1124,7 @@ Section "Install"
   ; previous installation and hot update completely untouched.
   ; The Python payload phase runs after the staged swap.
 !ifdef ONLINE
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Prerequisites -Destination "$INSTDIR" -PythonUrl "${PYTHON_URL}" -PythonSha256 "${PYTHON_SHA256}"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Prerequisites -Destination "$INSTDIR" -PythonUrl "$PythonUrl" -PythonSha256 "$PythonSha256"'
 !else
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Prerequisites -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
 !endif
@@ -965,6 +1135,35 @@ Section "Install"
     RMDir /r "$HelperDir"
     Abort "$(componentsFailed)"
   ${EndIf}
+!ifdef BOOTSTRAPPER
+  ; Download stage, still before the app is closed or anything
+  ; overwritten: manifest + changed files from GitHub into the
+  ; staging sibling, every file SHA-256 verified, unchanged
+  ; files reused from the current install (reinstall = delta
+  ; update). No network / bad payload aborts here with the
+  ; previous installation, hot update and user data untouched
+  ; and no half-installed folder; the script removes its staging
+  ; on failure and this block removes any remainder.
+  StrCpy $StagingDir "$INSTDIR.lomatunes-staging"
+  DetailPrint "Downloading the current ${PRODUCTNAME} from GitHub..."
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\LomaTunes-Bootstrap.ps1" -StagingDir "$StagingDir" -InstallDir "$INSTDIR" -Repo "${BOOTSTRAP_REPO}" -Branch "${BOOTSTRAP_BRANCH}" -ExeName "${EXENAME}" -ResultFile "$HelperDir\bootstrap-result.txt"'
+  Pop $0
+  Pop $2
+  DetailPrint "$2"
+  ${If} $0 != 0
+    RMDir /r "$StagingDir"
+    RMDir /r "$HelperDir"
+    Abort "$(componentsFailed)"
+  ${EndIf}
+  Call ReadBootstrapResult
+  ${If} $R7 != 1
+    DetailPrint "Downloaded payload did not report its version."
+    RMDir /r "$StagingDir"
+    RMDir /r "$HelperDir"
+    Abort "$(componentsFailed)"
+  ${EndIf}
+  DetailPrint "Installing ${PRODUCTNAME} $AppVersionDisplay"
+!endif
   ; Kill any running copy and CONFIRM it is gone before the swap:
   ; an ignored taskkill left a partial overwrite (new bundle,
   ; old exe/fingerprint) and the old JS kept running over the
@@ -996,10 +1195,18 @@ Section "Install"
   ; install folder means the swap had completed.
   StrCpy $StagingDir "$INSTDIR.lomatunes-staging"
   StrCpy $BackupDir "$INSTDIR.lomatunes-backup"
+!ifdef BOOTSTRAPPER
+  ; Staging is the verified download from above, not a leftover:
+  ; it must still be there, and it is never deleted here.
+  IfFileExists "$StagingDir\${EXENAME}" stagingClean
+    Goto installFail
+  stagingClean:
+!else
   RMDir /r "$StagingDir"
   IfFileExists "$StagingDir\*.*" 0 stagingClean
     Goto installFail
   stagingClean:
+!endif
   IfFileExists "$BackupDir\*.*" 0 backupClean
   IfFileExists "$INSTDIR\*.*" backupBesideInstall
     Rename "$BackupDir" "$INSTDIR"
@@ -1011,11 +1218,19 @@ Section "Install"
   backupClean:
   ClearErrors
   StrCpy $FailStep "extract-staging"
+!ifdef BOOTSTRAPPER
+  ; Nothing embedded to extract: staging already holds the
+  ; downloaded, hash-verified app (see the download stage).
+  DetailPrint "Staged downloaded app $AppVersionDisplay"
+!else
   SetOutPath "$StagingDir"
   File /r "${DISTDIR}\*.*"
   IfErrors installFail
+!endif
   ; Verify the staged copy byte-for-byte against the manifest
-  ; the workflow generated after the last packaging mutation.
+  ; the workflow generated after the last packaging mutation
+  ; (bootstrapper: the distribution manifest the payload carried
+  ; or the download stage synthesized from the native manifest).
   StrCpy $FailStep "verify-staging"
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$StagingDir"'
   Pop $0
@@ -1031,13 +1246,23 @@ Section "Install"
 !ifdef TESTING
   IfFileExists "$StagingDir\native-fingerprint.json" +2
     Goto installFail
-  nsExec::ExecToStack 'cmd /c findstr /C:"versionDisplay" "$StagingDir\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
+  ; The staged identity must name the version being installed:
+  ; embedded builds know it at compile time, the bootstrapper
+  ; read it from the downloaded payload's manifest.
+  nsExec::ExecToStack 'cmd /c findstr /C:"versionDisplay" "$StagingDir\native-fingerprint.json" | findstr /C:"$AppVersionDisplay"'
   Pop $R4
   Pop $R5
   StrCmp $R4 "0" stagedVersionOk
     Goto installFail
   stagedVersionOk:
+!ifdef BOOTSTRAPPER
+  ; The payload's hot-update base may be older than the delivery
+  ; version (that is the point of updating without a new
+  ; installer); it only has to be declared, with its commit.
+  nsExec::ExecToStack 'cmd /c findstr /C:"baseVersionDisplay" "$StagingDir\native-fingerprint.json"'
+!else
   nsExec::ExecToStack 'cmd /c findstr /C:"baseVersionDisplay" "$StagingDir\native-fingerprint.json" | findstr /C:"${VERSIONDISPLAY}"'
+!endif
   Pop $R4
   Pop $R5
   StrCmp $R4 "0" stagedBaseVersionOk
@@ -1090,7 +1315,7 @@ Section "Install"
   ClearErrors
   FileOpen $0 "$StagingDir\.lomatunes-new-install" w
   IfErrors installFail
-  FileWrite $0 "${VERSIONDISPLAY}"
+  FileWrite $0 "$AppVersionDisplay"
   FileClose $0
   ; The swap: previous install -> backup, staging -> install.
   ; Either rename failing restores the previous install, and
@@ -1103,7 +1328,7 @@ Section "Install"
     ClearErrors
     FileOpen $0 "$INSTDIR\.lomatunes-backup" w
     IfErrors installFail
-    FileWrite $0 "${VERSIONDISPLAY}"
+    FileWrite $0 "$AppVersionDisplay"
     FileClose $0
     StrCpy $FailStep "backup-rename"
     SetOutPath "$TEMP"
@@ -1154,7 +1379,7 @@ Section "Install"
   ; Python payload phase (online download/repair or offline
   ; verification). Failure rolls the whole install back.
 !ifdef ONLINE
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Python -Destination "$INSTDIR" -PythonUrl "${PYTHON_URL}" -PythonSha256 "${PYTHON_SHA256}"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Python -Destination "$INSTDIR" -PythonUrl "$PythonUrl" -PythonSha256 "$PythonSha256"'
 !else
   nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Python -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
 !endif
@@ -1229,7 +1454,7 @@ Section "Install"
   StrCpy $RegistryTouched "1"
   ClearErrors
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
-  WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "${VERSIONDISPLAY}"
+  WriteRegStr HKCU "${UNINSTKEY}" "DisplayVersion" "$AppVersionDisplay"
   WriteRegStr HKCU "${UNINSTKEY}" "Publisher" "${PUBLISHER}"
   WriteRegStr HKCU "${UNINSTKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTKEY}" "DisplayIcon" "$INSTDIR\LomaTunes.ico"
@@ -1239,9 +1464,10 @@ Section "Install"
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTKEY}" "NoRepair" 1
   IfErrors installFail
-  ; The registered version must read back as this installer's.
+  ; The registered version must read back as the version being
+  ; installed (bootstrapper: the downloaded payload's version).
   ReadRegStr $R6 HKCU "${UNINSTKEY}" "DisplayVersion"
-  StrCmp $R6 "${VERSIONDISPLAY}" registryVersionOk
+  StrCmp $R6 "$AppVersionDisplay" registryVersionOk
     Goto installFail
   registryVersionOk:
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
@@ -1265,15 +1491,15 @@ Section "Install"
   ClearErrors
   FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" w
   IfErrors installFail
-  FileWrite $0 "${VERSIONDISPLAY}"
+  FileWrite $0 "$AppVersionDisplay"
   FileClose $0
-  ; The version marker must read back as this installer's.
+  ; The version marker must read back as the installed version.
   ClearErrors
   FileOpen $0 "$LOCALAPPDATA\${DATADIRNAME}\installed-version.txt" r
   IfErrors installFail
   FileRead $0 $R6
   FileClose $0
-  StrCmp $R6 "${VERSIONDISPLAY}" versionMarkerReadOk
+  StrCmp $R6 "$AppVersionDisplay" versionMarkerReadOk
     Goto installFail
   versionMarkerReadOk:
   ; Commit point: everything recoverable has verified

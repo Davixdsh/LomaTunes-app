@@ -211,6 +211,19 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
 // never spends the account. A mint failure never blocks the clip:
 // the proof-exempt clients still play in flow, and the log says
 // honestly which route ran. The token value is never logged.
+//
+// A failed mint is cached briefly per profile (session only): the
+// 0.4.82Testing log paid the full 35 s native mint timeout twice
+// for one track (1080p, then the 720p retry) before extraction
+// even started. Inside the cooldown the clip goes straight to the
+// proof-exempt clients; a success clears the entry, and the entry
+// is keyed by profile so one profile's failure never suppresses
+// (or lends anything to) another profile's mint.
+const PO_TOKEN_MINT_FAILURE_COOLDOWN_MS = 3 * 60 * 1000;
+const poTokenMintFailures = new Map(); // profileId -> {until, code, stage}
+export function __resetPoTokenMintFailureCacheForTests() {
+  poTokenMintFailures.clear();
+}
 async function ensureClipPoToken(mediaUrl, purpose) {
   if (purpose === 'prefetch' || Platform.OS !== 'windows') return;
   try {
@@ -219,6 +232,18 @@ async function ensureClipPoToken(mediaUrl, purpose) {
     if (route.loggedIn) {
       logEvent('CLIP_ROUTE', 'Videoclipe pela conta do perfil (sem token anônimo)', {
         detail: {route: 'account', profileId: route.profileId || null},
+      });
+      return;
+    }
+    const profileId = String(route.profileId || 'principal');
+    const cachedFailure = poTokenMintFailures.get(profileId);
+    if (cachedFailure && cachedFailure.until > Date.now()) {
+      logEvent('CLIP_ROUTE', 'Token anônimo em espera após falha; clipe segue pelos clientes sem prova', {
+        level: 'warn',
+        detail: {route: 'anonymous-token', profileId,
+          code: cachedFailure.code, stage: cachedFailure.stage,
+          cachedFailure: true,
+          retryInMs: cachedFailure.until - Date.now()},
       });
       return;
     }
@@ -232,18 +257,36 @@ async function ensureClipPoToken(mediaUrl, purpose) {
       return;
     }
     const videoId = (String(mediaUrl).match(/[?&]v=([A-Za-z0-9_-]{11})/) || [])[1] || '';
+    const mintStartedAt = monotonicNowMs();
     const minted = await YtDlpBridge.mintPoTokenNative?.(
       route.profileId, videoId, false);
+    const mintMs = elapsedSince(mintStartedAt);
     if (minted?.success && minted.token) {
+      poTokenMintFailures.delete(profileId);
       await YtDlpBridge.poTokenStore?.(
         route.profileId, videoId, minted.token, minted.visitor || '');
       logEvent('CLIP_ROUTE', 'Token anônimo gerado no perfil deslogado', {
-        detail: {route: 'anonymous-token', profileId: route.profileId || null},
+        durationMs: mintMs,
+        detail: {route: 'anonymous-token', profileId: route.profileId || null,
+          stage: minted.stage || null,
+          elapsedMs: Number(minted.elapsedMs) || mintMs},
       });
     } else {
+      // Stage + native/JS error code + elapsed, never the token,
+      // cookie or any URL: which mint stage died is the evidence
+      // the 0.4.82Testing log did not carry.
+      poTokenMintFailures.set(profileId, {
+        until: Date.now() + PO_TOKEN_MINT_FAILURE_COOLDOWN_MS,
+        code: minted?.code || 'PO_TOKEN_MINT_FAILED',
+        stage: minted?.stage || null,
+      });
       logEvent('CLIP_ROUTE', 'Token anônimo falhou; clipe segue pelos clientes sem prova', {
         level: 'warn',
-        detail: {route: 'anonymous-token', code: minted?.code || null},
+        durationMs: mintMs,
+        detail: {route: 'anonymous-token', code: minted?.code || null,
+          stage: minted?.stage || null,
+          errorCode: minted?.errorCode ?? null,
+          elapsedMs: Number(minted?.elapsedMs) || mintMs},
       });
     }
   } catch (_) { /* route plumbing must never break playback */ }

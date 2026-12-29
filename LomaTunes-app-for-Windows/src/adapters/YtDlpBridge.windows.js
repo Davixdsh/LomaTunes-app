@@ -101,7 +101,11 @@ function logTiming(result) {
 // this one. The timer itself is cleared when the request
 // settles first, instead of lingering for the full budget.
 const ACTION_TIMEOUTS_MS = {
-  audio_stream: 240000, video_stream: 240000, stream_url: 240000,
+  // Clip attempt ceiling (2026-12-29 log: 37 s per attempt, twice):
+  // mint is capped separately below, extraction in Python, and this
+  // watchdog is the outer bound -- a clip that cannot start inside
+  // it returns to audio instead of spinning. Audio keeps its budget.
+  audio_stream: 240000, video_stream: 60000, stream_url: 240000,
   search: 45000, youtube_home: 45000, youtube_radio: 45000,
   youtube_history: 45000, youtube_playlists: 45000,
   youtube_playlist: 45000, youtube_artist: 45000,
@@ -115,8 +119,11 @@ const ACTION_TIMEOUTS_MS = {
   // they are long transfers with their own status/cancel surface.
 };
 function timeoutFor(action, payload) {
-  if ((action === 'audio_stream' || action === 'video_stream'
-      || action === 'stream_url') && payload?.purpose === 'prefetch') {
+  if (action === 'video_stream' && payload?.purpose === 'prefetch') {
+    return 25000;
+  }
+  if ((action === 'audio_stream' || action === 'stream_url')
+      && payload?.purpose === 'prefetch') {
     return 45000;
   }
   return ACTION_TIMEOUTS_MS[action] || 0;
@@ -155,9 +162,9 @@ export function verifyStreamIdentity(result, expectedVideoId) {
       : 'Stream sem identidade comprovada recusado.'};
 }
 // Exported for tests/callers: the stream-extraction budget is the
-// same per-action timeout above (playback 240s covers the Python
-// remux hard budget; prefetch 45s), never a second shorter race
-// that would kill a legitimate remux or blind-cancel a lane.
+// same per-action timeout above (clip playback 60s / prefetch 25s,
+// audio 240s / 45s), never a second shorter race that would kill a
+// legitimate preparation or blind-cancel a lane.
 export function bridgeTimeoutMs(action, payload = {}) {
   if (!['video_stream', 'audio_stream', 'stream_url'].includes(action)) return 0;
   return timeoutFor(action, payload ?? {});
@@ -295,7 +302,9 @@ export async function getVideoStream(url, quality = '1080p', options = {}) {
   const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
   const result = await request('video_stream', {url, quality,
     platform: 'windows', expectedVideoId,
-    deadlineSeconds: purpose === 'prefetch' ? 40 : 230,
+    // Python deadline inside the JS watchdog (60 s / 25 s): the
+    // slack is return time, not extra work time.
+    deadlineSeconds: purpose === 'prefetch' ? 20 : 50,
     alternateClient: options?.alternateClient === true,
     allowRemux: options?.allowRemux !== false, purpose});
   return verifyStreamIdentity(result, expectedVideoId);
@@ -661,21 +670,56 @@ export async function poTokenForgetProfile(profileId) {
   } catch (_) { /* Python forget already landed */ }
   return result;
 }
+// Native mint budget is 9 s (PoTokenEngine); this race is the JS
+// backstop so a wedged native surface can never again hold the
+// clip for 35 s before extraction starts. The result is rebuilt
+// field by field: stage/elapsed/errorCode are the safe diagnosis,
+// the token only ever crosses on success toward Python storage.
+export const PO_TOKEN_MINT_TIMEOUT_MS = 10000;
 export async function mintPoTokenNative(profileId, videoId, loggedIn) {
   if (!NativeLomaTunesPlayer?.mintPoToken) {
     return {success: false, code: 'PO_TOKEN_NATIVE_PENDING',
+      stage: 'native-missing',
       error: 'Mint nativo indisponível neste build.'};
   }
+  const startedAt = Date.now();
   try {
-    const raw = await NativeLomaTunesPlayer.mintPoToken(JSON.stringify({
-      profileId: String(profileId || ''),
-      videoId: String(videoId || ''),
-      loggedIn: loggedIn === true,
-    }));
-    return JSON.parse(raw);
+    const raw = await Promise.race([
+      NativeLomaTunesPlayer.mintPoToken(JSON.stringify({
+        profileId: String(profileId || ''),
+        videoId: String(videoId || ''),
+        loggedIn: loggedIn === true,
+      })),
+      new Promise((resolve) => {
+        setTimeout(() => resolve(null), PO_TOKEN_MINT_TIMEOUT_MS);
+      }),
+    ]);
+    if (raw == null) {
+      return {success: false, code: 'PO_TOKEN_MINT_FAILED',
+        stage: 'bridge-timeout',
+        elapsedMs: Date.now() - startedAt,
+        error: 'O token anônimo demorou demais.'};
+    }
+    const parsed = JSON.parse(raw);
+    const result = {
+      success: parsed?.success === true,
+      code: String(parsed?.code || ''),
+      stage: String(parsed?.stage || ''),
+      errorCode: Number.isFinite(parsed?.errorCode)
+        ? parsed.errorCode : null,
+      elapsedMs: Number(parsed?.elapsedMs) || (Date.now() - startedAt),
+      error: safeAccountError(parsed?.error),
+    };
+    if (result.success) {
+      result.token = String(parsed?.token || '');
+      result.visitor = String(parsed?.visitor || '');
+    }
+    return result;
   } catch (e) {
     return {success: false, code: 'PO_TOKEN_MINT_FAILED',
-      error: String(e?.message ?? e).slice(0, 200)};
+      stage: 'bridge-error',
+      elapsedMs: Date.now() - startedAt,
+      error: safeAccountError(e?.message ?? e)};
   }
 }
 export async function youtubeAuthStatus() {

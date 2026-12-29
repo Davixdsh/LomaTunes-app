@@ -626,3 +626,239 @@ test('infra: CI codegen gate, log paths, F11 gate, clip honesty', () => {
   assert.match(checkUi, /presenterAfter=fullscreen/);
   assert.match(checkUi, /presenterAfter=overlapped/);
 });
+
+test('bootstrapper: single version-less installer, app downloaded by difference', () => {
+  const nsi = read('installer/LomaTunes.nsi');
+  const bootstrap = read('installer/LomaTunes-Bootstrap.ps1');
+  const workflow = read('../.github/workflows/lomatunes-windows.yml');
+  // One stable name, no app version in it; VERSION is the
+  // bootstrapper's own metadata version, identity defaults are
+  // the Testing identity the payload carries.
+  assert.match(nsi, /!define OUTFILE "Output\\LomaTunes-Testing-Setup\.exe"/);
+  assert.match(nsi, /!ifdef BOOTSTRAPPER[\s\S]{0,600}!define VERSION "1\.0\.0"/);
+  assert.match(nsi, /!define PRODUCTNAME "LomaTunes Testing"/);
+  assert.match(nsi, /!define EXENAME "LomaTunesTesting\.exe"/);
+  assert.match(nsi, /!define BOOTSTRAP_BRANCH "nativeupdate-testing"/);
+  assert.match(nsi, /!define BOOTSTRAP_REPO "Davixdsh\/LomaTunes-app"/);
+  // No distribution is packaged or compile-checked in this mode:
+  // the DISTDIR checks and the File /r extraction are both behind
+  // the embedded branch, and only the helper scripts ride along.
+  assert.match(nsi, /!ifndef BOOTSTRAPPER\n!if \/FileExists "\$\{DISTDIR\}\\ffmpeg\\ffmpeg\.exe"/);
+  assert.match(nsi, /File "LomaTunes-Bootstrap\.ps1"/);
+  assert.match(nsi, /DetailPrint "Staged downloaded app \$AppVersionDisplay"/);
+  // Download stage order: prerequisites, then download into
+  // staging, only then close the app and swap. A failed download
+  // (no network on first install) aborts with the localized
+  // components error before anything is overwritten.
+  const prereqAt = nsi.indexOf('-Phase Prerequisites');
+  const bootstrapAt = nsi.indexOf('LomaTunes-Bootstrap.ps1" -StagingDir');
+  const killAt = nsi.indexOf('taskkill /IM "${EXENAME}"');
+  assert.ok(prereqAt > 0 && prereqAt < bootstrapAt && bootstrapAt < killAt,
+    'prerequisites -> bootstrap download -> kill/swap');
+  const bootstrapBlock = nsi.slice(bootstrapAt, killAt);
+  assert.match(bootstrapBlock, /RMDir \/r "\$StagingDir"/);
+  assert.match(bootstrapBlock, /Abort "\$\(componentsFailed\)"/);
+  assert.match(bootstrapBlock, /Call ReadBootstrapResult/);
+  // The downloaded staging is never deleted by the leftover
+  // reconciliation, and the installed version everywhere is the
+  // payload's, read at runtime.
+  assert.match(nsi, /Staging is the verified download from above/);
+  assert.match(nsi, /WriteRegStr HKCU "\$\{UNINSTKEY\}" "DisplayVersion" "\$AppVersionDisplay"/);
+  assert.match(nsi, /FileWrite \$0 "\$AppVersionDisplay"/);
+  assert.doesNotMatch(nsi, /"DisplayVersion" "\$\{VERSIONDISPLAY\}"/);
+  // Nine languages preserved, no new installer texts: the
+  // bootstrapper reuses componentsFailed (check connection, try
+  // again) in all nine, diagnostics stay in the detail log.
+  const langKeys = [...new Set([...nsi.matchAll(/LangString (\w+) \$\{LANG_/g)]
+    .map((m) => m[1]))].sort();
+  assert.deepEqual(langKeys, [
+    'closeAppFailed', 'componentsFailed', 'createDesktop',
+    'ffmpegIncomplete', 'installFailed', 'pythonIncomplete',
+    'removeUserData', 'uninstallFailed',
+  ]);
+  for (const lang of ['ENGLISH', 'PORTUGUESEBR', 'SPANISH', 'FRENCH',
+      'GERMAN', 'ITALIAN', 'JAPANESE', 'KOREAN', 'SIMPCHINESE']) {
+    assert.ok(nsi.includes(`LangString componentsFailed \${LANG_${lang}}`),
+      `componentsFailed ${lang}`);
+  }
+  // Download stage contract: anonymous manifest from the payload
+  // branch, SHA-256 per file, reuse by hash (delta reinstall),
+  // staging removed on any failure, install folder untouched.
+  assert.match(bootstrap, /raw\.githubusercontent\.com\/\$Repo\/\$Branch\/native-manifest\.json/);
+  assert.match(bootstrap, /nativeupdate-testing/);
+  assert.doesNotMatch(bootstrap, /Authorization|access-token|GH_TOKEN/);
+  assert.match(bootstrap, /Get-Sha256 \$candidate/);
+  assert.match(bootstrap, /reused from the current install/);
+  assert.match(bootstrap, /Integrity check failed/);
+  assert.match(bootstrap, /Staged file failed verification/);
+  assert.match(bootstrap, /Remove-Item -LiteralPath \$stagingFull -Recurse -Force/);
+  assert.match(bootstrap, /refusing to downgrade/);
+  // Credential never rides the payload and the installed copy is
+  // carried over; removed[] objects and a missing distribution
+  // manifest are both handled; optional python/requires fields
+  // let the payload evolve without a new bootstrapper.
+  assert.match(bootstrap, /Payload must not carry oauth-client\.json/);
+  assert.match(bootstrap, /kept installed oauth-client\.json/);
+  assert.match(bootstrap, /\$removed\.path/);
+  assert.match(bootstrap, /distribution-manifest\.json/);
+  assert.match(bootstrap, /\$manifest\.python/);
+  assert.match(bootstrap, /\$manifest\.requires/);
+  assert.match(bootstrap, /versionDisplay=\$\(\$manifest\.versionDisplay\)/);
+  for (const required of ['Bundle/index.windows.bundle',
+      'native-fingerprint.json', 'ffmpeg/ffmpeg.exe',
+      'python-app/ytdlp/windows_video.py']) {
+    assert.ok(bootstrap.includes(required),
+      `bootstrap must require ${required} in the payload`);
+  }
+  // CI generates the bootstrapper in the installer step (scripts
+  // only, size-gated), installs it in the install test including
+  // a delta reinstall, and uploads it under its version-less name.
+  assert.match(workflow, /'LomaTunes-Testing-Setup\.exe'/);
+  assert.match(workflow, /\/DBOOTSTRAPPER/);
+  assert.match(workflow, /must carry scripts only, never the app/);
+  assert.match(workflow, /Bootstrapper delta reinstall OK/);
+  assert.match(workflow, /Output\/LomaTunes\*-Setup\*\.exe/);
+  assert.match(workflow, /\/DVERSIONDISPLAY=\$deliveryVersion/);
+});
+
+test('bootstrapper download stage is behavioral (PowerShell)', () => {
+  const os = require('node:os');
+  const crypto = require('node:crypto');
+  const {spawnSync} = require('node:child_process');
+  const ps = ['powershell.exe', 'pwsh'].find((candidate) =>
+    spawnSync(candidate, ['-NoProfile', '-Command', 'exit 0'],
+      {timeout: 30000}).status === 0);
+  if (!ps) {
+    // Linux dev/CI-less runs have no PowerShell; the Windows
+    // workflow's npm test is where this executes for real.
+    console.log('skip: no PowerShell on this platform');
+    return;
+  }
+  const sha = (text) => crypto.createHash('sha256')
+    .update(text).digest('hex');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-bootstrap-'));
+  try {
+    const contents = {
+      'LomaTunesTesting.exe': 'exe-v2',
+      'Bundle/index.windows.bundle': 'bundle-v2',
+      'native-fingerprint.json': JSON.stringify({
+        nativeFingerprint: 'a'.repeat(64),
+        versionDisplay: '0.4.82Testing',
+        baseVersionDisplay: '0.4.44Testing',
+        baseCommit: 'b'.repeat(40),
+        sourceCommit: 'c'.repeat(40),
+      }),
+      'LomaTunes.ico': 'ico',
+      'ffmpeg/ffmpeg.exe': 'ffmpeg-binary',
+      'ffmpeg/LICENSE.txt': 'GNU LESSER GENERAL PUBLIC LICENSE',
+      'ffmpeg/FFMPEG-NOTICE.txt': 'FFmpeg 8.1 for LomaAudioEngine',
+      'python-app/ytdlp/main.py': 'main',
+      'python-app/ytdlp/innertube.py': 'innertube',
+      'python-app/ytdlp/windows_video.py': 'windows_video',
+      // The payload's own distribution manifest describes the CI
+      // tree (including excluded files); the bootstrapper must
+      // replace it with one listing exactly the staged payload.
+      'distribution-manifest.json': JSON.stringify({format: 1, files: [
+        {path: 'gone.dll', size: 1, sha256: '0'.repeat(64)}]}),
+    };
+    contents['ffmpeg/ffmpeg.exe.sha256'] = sha(contents['ffmpeg/ffmpeg.exe']);
+    const filesDir = path.join(dir, 'files');
+    const entries = [];
+    for (const [rel, text] of Object.entries(contents)) {
+      const dest = path.join(filesDir, rel);
+      fs.mkdirSync(path.dirname(dest), {recursive: true});
+      fs.writeFileSync(dest, text);
+      entries.push({path: rel, size: Buffer.byteLength(text),
+        sha256: sha(text)});
+    }
+    const manifest = {
+      format: 1, variant: 'testing', versionDisplay: '0.4.82Testing',
+      sourceCommit: 'c'.repeat(40), nativeFingerprint: 'a'.repeat(64),
+      removed: [{path: 'old.dll', sha256: '0'.repeat(64)}],
+      files: entries,
+    };
+    const manifestPath = path.join(dir, 'native-manifest.json');
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    // Previous install: bundle already current (reused), exe
+    // stale (downloaded), credential + older identity present.
+    const installDir = path.join(dir, 'Programs', 'LomaTunes Testing');
+    fs.mkdirSync(path.join(installDir, 'Bundle'), {recursive: true});
+    fs.mkdirSync(path.join(installDir, 'python-app/ytdlp'),
+      {recursive: true});
+    fs.writeFileSync(path.join(installDir, 'Bundle/index.windows.bundle'),
+      contents['Bundle/index.windows.bundle']);
+    fs.writeFileSync(path.join(installDir, 'LomaTunesTesting.exe'), 'exe-v1');
+    fs.writeFileSync(
+      path.join(installDir, 'python-app/ytdlp/oauth-client.json'),
+      '{"installed":true}');
+    fs.writeFileSync(path.join(installDir, 'native-fingerprint.json'),
+      JSON.stringify({versionDisplay: '0.4.80Testing'}));
+    const script = path.join(root, 'installer/LomaTunes-Bootstrap.ps1');
+    const run = (staging, manifestArg) => spawnSync(ps, [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', script,
+      '-StagingDir', staging,
+      '-InstallDir', installDir,
+      '-ManifestUrl', manifestArg,
+      '-FilesBaseUrl', filesDir,
+      '-ResultFile', path.join(dir, 'result.txt'),
+    ], {encoding: 'utf8', timeout: 120000,
+      env: {...process.env, TEMP: dir, TMP: dir}});
+
+    const staging = `${installDir}.lomatunes-staging`;
+    const ok = run(staging, manifestPath);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.equal(fs.readFileSync(
+      path.join(staging, 'LomaTunesTesting.exe'), 'utf8'), 'exe-v2');
+    assert.equal(fs.readFileSync(
+      path.join(staging, 'python-app/ytdlp/oauth-client.json'), 'utf8'),
+      '{"installed":true}', 'installed credential carried over');
+    const distribution = JSON.parse(fs.readFileSync(
+      path.join(staging, 'distribution-manifest.json'), 'utf8'));
+    assert.ok(distribution.files.some(
+      (f) => f.path === 'LomaTunesTesting.exe'),
+      'distribution manifest synthesized for verify/uninstall');
+    assert.ok(!distribution.files.some((f) => f.path === 'gone.dll'),
+      'synthesized manifest must not list excluded payload files');
+    assert.ok(!distribution.files.some(
+      (f) => f.path === 'distribution-manifest.json'),
+      'synthesized manifest never lists itself');
+    const result = fs.readFileSync(path.join(dir, 'result.txt'), 'utf8');
+    assert.match(result, /versionDisplay=0\.4\.82Testing/);
+    assert.match(result, /filesReused=[1-9]/);
+    assert.match(result, /filesDownloaded=[1-9]/);
+    // Install folder untouched by the download stage.
+    assert.equal(fs.readFileSync(
+      path.join(installDir, 'LomaTunesTesting.exe'), 'utf8'), 'exe-v1');
+
+    // Hash mismatch: fails, staging removed, install untouched.
+    const badManifest = JSON.parse(JSON.stringify(manifest));
+    badManifest.files[0].sha256 = sha('something else');
+    const badPath = path.join(dir, 'bad-manifest.json');
+    fs.writeFileSync(badPath, JSON.stringify(badManifest));
+    const badStaging = path.join(dir, 'bad-staging');
+    const bad = run(badStaging, badPath);
+    assert.notEqual(bad.status, 0, 'hash mismatch must fail');
+    assert.equal(fs.existsSync(badStaging), false,
+      'failed staging is removed, nothing half-installed');
+    assert.equal(fs.readFileSync(
+      path.join(installDir, 'LomaTunesTesting.exe'), 'utf8'), 'exe-v1');
+
+    // No network on the manifest fetch: same honest failure.
+    const offlineStaging = path.join(dir, 'offline-staging');
+    const offline = run(offlineStaging,
+      'https://127.0.0.1:9/native-manifest.json');
+    assert.notEqual(offline.status, 0, 'unreachable manifest must fail');
+    assert.equal(fs.existsSync(offlineStaging), false);
+
+    // Downgrade refusal: installed newer than published.
+    fs.writeFileSync(path.join(installDir, 'native-fingerprint.json'),
+      JSON.stringify({versionDisplay: '0.4.99Testing'}));
+    const downStaging = path.join(dir, 'down-staging');
+    const down = run(downStaging, manifestPath);
+    assert.notEqual(down.status, 0, 'downgrade must be refused');
+    assert.equal(fs.existsSync(downStaging), false);
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

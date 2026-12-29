@@ -12,10 +12,17 @@
  * opening it never repeats. No update or no network: total
  * silence, normal Home. Mounted only on Home, never over the
  * Player.
+ *
+ * While downloading/applying (Davi 2026-12-29 19:31) it is a
+ * real modal: the Atualizar agora/depois buttons disappear,
+ * progress/state takes their place, the background dims a
+ * little and cannot be touched. Finished: closes and reopens
+ * by itself. Failed: honest error, buttons and background use
+ * come back.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  View, Text, TouchableOpacity, StyleSheet,
+  View, Text, TouchableOpacity, StyleSheet, ActivityIndicator,
 } from 'react-native';
 import {
   isHotUpdateAvailable, checkForUpdates, applyCheckedUpdate,
@@ -72,6 +79,7 @@ export default function UpdatePrompt() {
   const now = async () => {
     if (busy || applied) return;
     setBusy(true);
+    setStatus('Baixando e aplicando a atualização…');
     try {
       const result = await applyCheckedUpdate(decision, setStatus);
       if (result?.kind === 'applied') {
@@ -83,7 +91,9 @@ export default function UpdatePrompt() {
         try {
           await restartForHotUpdate();
         } catch (e) {
-          // Honest failure, app stays usable on this version.
+          // Honest failure: buttons and background use return,
+          // app stays usable on this version.
+          setApplied(false);
           setStatus('Atualização aplicada, mas não consegui '
             + 'reiniciar sozinho. Feche e abra o LomaTunes '
             + 'Testing para usar a nova versão.');
@@ -92,8 +102,14 @@ export default function UpdatePrompt() {
         setApplied(true);
         setStatus('O aplicativo vai fechar, atualizar e reabrir '
           + 'sozinho.');
+      } else {
+        // Nothing was applied: honest state, buttons return.
+        setStatus('Não consegui atualizar agora. O aplicativo '
+          + 'continua utilizável nesta versão; tente de novo em '
+          + 'Perfil > Verificar atualizações.');
       }
     } catch (e) {
+      setApplied(false);
       setStatus('Não consegui atualizar agora. O aplicativo '
         + 'continua utilizável nesta versão; tente de novo em '
         + 'Perfil > Verificar atualizações.');
@@ -102,30 +118,46 @@ export default function UpdatePrompt() {
     }
   };
 
+  // Downloading/applying (or waiting for the automatic close):
+  // a real modal -- dimmed background that takes every touch,
+  // no buttons, progress/state in their place.
+  const modal = busy || applied;
   return (
-    <View style={styles.overlay} pointerEvents="box-none">
+    <View
+      style={[styles.overlay, modal && styles.overlayModal]}
+      pointerEvents={modal ? 'auto' : 'box-none'}
+      accessibilityViewIsModal={modal}>
       <View style={styles.box}>
         <Text style={styles.title}>
-          Há uma nova atualização disponível
+          Há uma nova atualização disponível!
         </Text>
         <Text style={styles.text}>
           {version
             ? `Versão ${version} do LomaTunes Testing.`
             : 'Nova versão do LomaTunes Testing.'}
         </Text>
-        {!!status && <Text style={styles.text}>{status}</Text>}
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={styles.button} onPress={now} disabled={busy || applied}>
-            <Text style={styles.buttonText}>
-              Atualizar agora
+        {modal ? (
+          <View style={styles.progress}>
+            <ActivityIndicator color="#1DB954" />
+            <Text style={[styles.text, styles.progressText]}>
+              {status || 'Baixando e aplicando a atualização…'}
             </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.button} onPress={later} disabled={busy}>
-            <Text style={styles.buttonText}>Atualizar depois</Text>
-          </TouchableOpacity>
-        </View>
+          </View>
+        ) : (
+          <>
+            {!!status && <Text style={styles.text}>{status}</Text>}
+            <View style={styles.actions}>
+              <TouchableOpacity style={styles.button} onPress={now}>
+                <Text style={styles.buttonText}>
+                  Atualizar agora
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.button} onPress={later}>
+                <Text style={styles.buttonText}>Atualizar depois</Text>
+              </TouchableOpacity>
+            </View>
+          </>
+        )}
       </View>
     </View>
   );
@@ -142,6 +174,21 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
     zIndex: 50,
+  },
+  overlayModal: {
+    // A little dim while the update runs; with
+    // pointerEvents="auto" the background cannot be used.
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+  },
+  progress: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 52,
+  },
+  progressText: {
+    flex: 1,
+    marginBottom: 0,
   },
   box: {
     width: '100%',

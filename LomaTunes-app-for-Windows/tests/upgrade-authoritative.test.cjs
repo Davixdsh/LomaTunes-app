@@ -142,7 +142,10 @@ test('installer kill check fails closed and removals/files are verified', () => 
   assert.match(nsi, /hotupdate\\state\.json" 0 \+2/);
   // File errors and post-install version readback.
   assert.match(nsi, /File \/r "\$\{DISTDIR\}\\\*\.\*"\s+IfErrors installFail/);
-  assert.match(nsi, /findstr \/C:.*versionDisplay.*VERSIONDISPLAY/);
+  // Staged identity names the version being installed: compile
+  // time for embedded builds, the downloaded payload's version
+  // ($AppVersionDisplay) for the bootstrapper.
+  assert.match(nsi, /findstr \/C:.*versionDisplay.*\$AppVersionDisplay/);
   assert.match(nsi, /ReadRegStr \$R6 HKCU "\$\{UNINSTKEY\}" "DisplayVersion"/);
   assert.match(nsi, /installed-version\.txt" r/);
   // Abort messages exist in all nine installer languages.

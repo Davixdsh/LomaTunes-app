@@ -10,29 +10,72 @@ const { test, mock } = require('node:test');
 const root = path.join(__dirname, '..');
 const repo = path.join(root, '..');
 
-function loadBridge(native = null) {
+function loadBridge(native = null, playerNative = null) {
   const source = fs.readFileSync(
     path.join(root, 'src/adapters/YtDlpBridge.windows.js'), 'utf8')
     .replace(/^import[\s\S]*?;\s*$/gm, '')
     .replace(/^export\s+default\s+/gm, 'const __default = ')
     .replace(/^export\s+/gm, '');
   return new Function(
-    'NativeLomaTunesPython', 'packageVersion', 'appIdentity',
+    'NativeLomaTunesPython', 'NativeLomaTunesPlayer',
+    'packageVersion', 'appIdentity',
     'cleanArtistName', 'cleanArtistList', 'cleanTrackArtistFields',
     'sanitizeCounterpart',
     `${source}; return { bridgeTimeoutMs, verifyStreamIdentity,
-      getAudioStream };`,
-  )(native, '0.0.0', {}, (v) => v || '', () => [],
+      getAudioStream, mintPoTokenNative, PO_TOKEN_MINT_TIMEOUT_MS };`,
+  )(native, playerNative, '0.0.0', {}, (v) => v || '', () => [],
     (track) => track, () => null);
 }
 
-test('bridge watchdog bounds playback extraction, not prefetch', () => {
+test('bridge watchdog bounds clip attempt well under the 37s log', () => {
   const { bridgeTimeoutMs } = loadBridge();
-  assert.equal(bridgeTimeoutMs('video_stream', {}), 240000);
+  assert.equal(bridgeTimeoutMs('video_stream', {}), 60000);
   assert.equal(bridgeTimeoutMs('audio_stream', {}), 240000);
   assert.equal(bridgeTimeoutMs('video_stream',
+    { purpose: 'prefetch' }), 25000);
+  assert.equal(bridgeTimeoutMs('audio_stream',
     { purpose: 'prefetch' }), 45000);
   assert.equal(bridgeTimeoutMs('search', {}), 0);
+});
+
+test('mint bridge race caps a wedged native mint at 10s with stage', async () => {
+  const playerNative = {
+    mintPoToken: () => new Promise(() => {}), // wedged surface
+  };
+  const { mintPoTokenNative, PO_TOKEN_MINT_TIMEOUT_MS } =
+    loadBridge(null, playerNative);
+  assert.equal(PO_TOKEN_MINT_TIMEOUT_MS, 10000);
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const pending = mintPoTokenNative('principal', 'E8i32NXMxnc', false);
+    mock.timers.tick(10000);
+    const result = await pending;
+    assert.equal(result.success, false);
+    assert.equal(result.code, 'PO_TOKEN_MINT_FAILED');
+    assert.equal(result.stage, 'bridge-timeout');
+    assert.equal(result.token, undefined);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('mint bridge rebuilds result: stage/elapsed kept, extras dropped', async () => {
+  const playerNative = {
+    mintPoToken: async () => JSON.stringify({
+      success: false, code: 'PO_TOKEN_MINT_FAILED',
+      stage: 'snapshot', elapsedMs: 9123, errorCode: -2147467259,
+      error: 'snapshot-timeout', token: 'must-not-cross',
+      cookie: 'must-not-cross',
+    }),
+  };
+  const { mintPoTokenNative } = loadBridge(null, playerNative);
+  const result = await mintPoTokenNative(
+    'principal', 'E8i32NXMxnc', false);
+  assert.equal(result.stage, 'snapshot');
+  assert.equal(result.elapsedMs, 9123);
+  assert.equal(result.errorCode, -2147467259);
+  assert.equal(result.token, undefined);
+  assert.equal(result.cookie, undefined);
 });
 
 test('windows view gate helpers: first frame required, overlay bounded', () => {

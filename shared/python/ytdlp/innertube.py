@@ -2970,8 +2970,10 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             rank = next_rank
             next_rank += 1
             # _remaining() > reserve is proven above; exactly
-            # that difference is this client's budget.
-            client_timeout = min(12.0, _remaining() - reserve)
+            # that difference is this client's budget. Per-client
+            # cap 6 s: one stalled client must not eat the whole
+            # clip attempt (37 s attempts in Davi's 0.4.82 log).
+            client_timeout = min(6.0, _remaining() - reserve)
             # Davi's abuse limiter: every player call on the clip
             # path counts (account route included). A block raises
             # CLIP_ABUSE_BLOCKED before any network call happens.
@@ -3129,7 +3131,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
         _clip_acquire("probe")
         ok, status = _url_status(
             url, _CLIENTS[entry["client"]]["user_agent"],
-            timeout=min(8.0, _remaining()),
+            timeout=min(5.0, _remaining()),
             require_mp4=True)
         if not ok and not status:
             return None, 0, True
@@ -3423,7 +3425,11 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     # on a slow network could eat the whole deadline and the
     # reserve never ran. (Logged-out profiles have no account to
     # reserve; logged-in ones already ran it above.)
-    account_reserve_s = (25.0 if _account_attempts(purpose)
+    # Reserve scales with the extraction budget actually granted:
+    # a fixed 25 s inside the new 20 s clip extraction cap would
+    # reserve more than exists and no anonymous client would run.
+    account_reserve_s = (min(25.0, max(0.0, _remaining() * 0.4))
+                         if _account_attempts(purpose)
                          and not account_first else 0.0)
     _collect([(name, False) for name in clients], 1,
              reserve_s=account_reserve_s)

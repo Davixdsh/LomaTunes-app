@@ -137,13 +137,30 @@ export async function ackHotUpdateBoot() {
   try { await native('ackBoot'); } catch (e) { /* never block startup */ }
 }
 
+function parseNativeJson(text) {
+  try {
+    const parsed = text ? JSON.parse(text) : null;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (e) { return null; }
+}
+
 export async function getHotUpdateStatus() {
   if (!isHotUpdateAvailable()) return null;
   const status = await native('status');
-  let localManifest = null;
-  try { localManifest = status.manifest ? JSON.parse(status.manifest) : null; }
-  catch (e) { localManifest = null; }
-  return {...status, localManifest};
+  const localManifest = parseNativeJson(status.manifest);
+  // Installed delivery identity from native-fingerprint.json
+  // next to the exe, exposed raw by the native status; older
+  // native builds only carry the fingerprint, which still
+  // anchors the same-native check.
+  const installedNative = parseNativeJson(status.installedNative)
+    || (status.installedFingerprint
+      ? {nativeFingerprint: status.installedFingerprint} : null);
+  // Boot-failure marker the PowerShell updater writes on
+  // rollback (%LOCALAPPDATA%\LomaTunes Testing\
+  // update-failed.json): that version+fingerprint must not be
+  // offered again.
+  const updateFailed = parseNativeJson(status.updateFailed);
+  return {...status, localManifest, installedNative, updateFailed};
 }
 
 /**
@@ -248,15 +265,39 @@ export async function checkAndApplyHotUpdate(onStatus = () => {}) {
 export async function checkForUpdates(onStatus = () => {}) {
   if (!isHotUpdateAvailable()) return {kind: 'unavailable'};
   onStatus('Verificando atualizações no GitHub…');
+  // Installed identity + boot-failure marker first: the native
+  // decision compares against the installed delivery (not the
+  // bundle/base version) and suppresses a delivery that already
+  // failed boot and was rolled back. A status failure must not
+  // hide an update: fall back to the bundle identity alone.
+  let status = null;
+  try { status = await getHotUpdateStatus(); } catch (e) { status = null; }
   let nativeDecision = {kind: 'unavailable'};
   try {
     const r = await fetch(NATIVEUPDATE_MANIFEST_URL, {cache: 'no-store'});
     if (r.ok) {
       nativeDecision = decideNativeUpdate({
-        identity: appIdentity, nativeManifest: await r.json(),
+        identity: appIdentity,
+        nativeManifest: await r.json(),
+        installedNative: status?.installedNative ?? null,
+        failedUpdate: status?.updateFailed ?? null,
       });
     }
   } catch (e) { nativeDecision = {kind: 'unavailable', reason: 'native-fetch-failed'}; }
+  if (nativeDecision.reason === 'previous-boot-failed') {
+    // Never re-offer (pop-up or here) the exact delivery that
+    // failed boot; a newer published one offers normally. The
+    // hot payload for it is not a way around the rollback.
+    return {
+      kind: 'up-to-date',
+      reason: 'previous-boot-failed',
+      remote: nativeDecision.remote,
+      label: `A atualização ${nativeDecision.remote.versionDisplay} ` +
+        'falhou ao iniciar e foi revertida; ela não será oferecida ' +
+        'de novo. Uma versão mais nova será oferecida quando for ' +
+        'publicada.',
+    };
+  }
   if (nativeDecision.kind === 'native-update') {
     return {
       ...nativeDecision,
@@ -268,7 +309,6 @@ export async function checkForUpdates(onStatus = () => {}) {
   const response = await fetch(HOTUPDATE_MANIFEST_URL, {cache: 'no-store'});
   if (!response.ok) throw new Error(`GitHub respondeu ${response.status}`);
   const remoteManifest = await response.json();
-  const status = await getHotUpdateStatus();
   const decision = decideUpdate({
     identity: appIdentity,
     localManifest: status?.localManifest ?? null,

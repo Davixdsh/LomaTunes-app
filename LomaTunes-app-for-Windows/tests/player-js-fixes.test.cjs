@@ -261,6 +261,75 @@ test('streamMetadata: guard, preserved metadata, duration, same uri', () => {
     'https://www.youtube.com/watch?v=abcdefghijk'), false);
 });
 
+test('in-flow DASH clip (real 0.4.82 formats) passes every JS guard', () => {
+  // Fixture from real extraction 2026-12-29: DIVINE E8i32NXMxnc
+  // visionos 137+140 1920x818 avc1.640028+aac and Social Path
+  // M0c04xfBtyc 137+140 1920x1080; Python returns dash-stream
+  // protocol "dash" ext "mpd" mime application/dash+xml. The
+  // Windows streamMetadata guard rejected exactly this shape, so
+  // every clip died STREAM_INCOMPATIBLE_FORMAT before the player.
+  const meta = loadStreamMetadataWindows();
+  const dashResult = (width, height) => ({
+    success: true, preparation: 'dash-stream', protocol: 'dash',
+    ext: 'mpd', playback_ext: 'mpd', container: 'mpd',
+    mime_type: 'application/dash+xml',
+    mimeType: 'application/dash+xml',
+    url: 'https://lomatunes-video.local/manifest.mpd',
+    dashManifest: '<MPD></MPD>',
+    dashVideoUrl: 'https://rr1.googlevideo.com/videoplayback?itag=137',
+    dashAudioUrl: 'https://rr1.googlevideo.com/videoplayback?itag=140',
+    dashVideoHeaders: {'User-Agent': 'visionos'},
+    dashAudioHeaders: {'User-Agent': 'visionos'},
+    format_id: '137+140', width, height, fps: 24,
+    vcodec: 'avc1.640028', acodec: 'aac',
+    codecs: 'avc1.640028,mp4a.40.2', duration: 187,
+    clipRoute: 'anonymous-token',
+  });
+  for (const [width, height] of [[1920, 818], [1920, 1080],
+    [1280, 544], [1280, 720]]) {
+    const result = dashResult(width, height);
+    // mediaService validation shape: {...result, format: result}.
+    meta.createPlaybackSource({...result, format: result}, 'video');
+    const source = meta.createPlaybackSource(result, 'video',
+      {title: 'DIVINE', artist: 'Stray Kids'});
+    assert.equal(source.ext, 'mpd');
+    assert.equal(source.dashManifest, '<MPD></MPD>');
+    assert.equal(source.dashVideoUrl, result.dashVideoUrl);
+    assert.equal(source.dashAudioUrl, result.dashAudioUrl);
+    assert.equal(source.preparation, 'dash-stream');
+    const request = logic.buildLoadRequest(source, {}, 'video');
+    assert.equal(request.dashManifest, '<MPD></MPD>');
+    assert.equal(request.preparation, 'dash-stream');
+    assert.equal(request.height, height);
+  }
+  // Prefetched DASH keeps its sides through the rebuild.
+  const helpers = loadPlaybackHelpers();
+  const prefetched = helpers.buildPrefetchedVideoStream({
+    ...dashResult(1920, 818),
+    mediaUrl: 'https://www.youtube.com/watch?v=E8i32NXMxnc',
+    format: dashResult(1920, 818),
+  }, 'https://www.youtube.com/watch?v=E8i32NXMxnc');
+  assert.equal(prefetched.dashManifest, '<MPD></MPD>');
+  assert.ok(prefetched.dashVideoUrl && prefetched.dashAudioUrl);
+  meta.createPlaybackSource(prefetched, 'video');
+  // Still rejected: manifest without sides, remote .mpd alone,
+  // HLS in any form, non-AVC/non-AAC DASH sides.
+  for (const stream of [
+    {...dashResult(1920, 1080), dashAudioUrl: ''},
+    {...dashResult(1920, 1080), dashManifest: ''},
+    {url: 'https://cdn.example/manifest.mpd', protocol: 'dash',
+      ext: 'mpd', mimeType: 'application/dash+xml'},
+    {...dashResult(1920, 1080), protocol: 'm3u8',
+      mimeType: 'application/vnd.apple.mpegurl'},
+    {...dashResult(1920, 1080), vcodec: 'vp09.00.40.08'},
+    {...dashResult(1920, 1080), acodec: 'opus'},
+    {...dashResult(1920, 1080), vcodec: 'av01.0.08M.08'},
+  ]) {
+    assert.equal(codeOf(() => meta.createPlaybackSource(stream, 'video')),
+      'STREAM_INCOMPATIBLE_FORMAT', JSON.stringify(stream));
+  }
+});
+
 test('counterpartSync: timeline clamp and segment bounds', () => {
   const sync = loadCounterpartSync();
   assert.equal(sync.clampTimelinePositionMs(5000, 800, {endMarginMs: 1000}), 0);

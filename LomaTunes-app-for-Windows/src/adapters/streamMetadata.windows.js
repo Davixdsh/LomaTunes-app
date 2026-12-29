@@ -12,10 +12,15 @@
  *   (the range reader sets its own).
  * - createPlaybackSource preserves mimeType/protocol/ext/mediaType so the
  *   native player can distinguish progressive and local sources instead
- *   of guessing from the URL alone. The Windows videoclip is progressive
- *   MP4 only (H.264/AAC, muxed or locally remuxed): adaptive manifests,
- *   WebM/other containers and known non-AVC/non-AAC codecs are rejected
- *   here with STREAM_INCOMPATIBLE_FORMAT, before any native load.
+ *   of guessing from the URL alone. The Windows videoclip is H.264/AAC:
+ *   progressive MP4 (muxed or locally remuxed) or the in-flow DASH pair
+ *   (local MPD + separate AVC/AAC sides joined by Shaka, Davi
+ *   2026-12-29). HLS, a remote manifest, WebM/other containers and known
+ *   non-AVC/non-AAC codecs are rejected here with
+ *   STREAM_INCOMPATIBLE_FORMAT, before any native load. This guard was
+ *   the 0.4.82Testing clip failure: Python returned a valid dash-stream
+ *   (137+140 avc1/aac) and this file still rejected protocol "dash" /
+ *   ext "mpd" from the remux-only era, so every clip died here.
  */
 import {cleanArtistName} from '../../../LomaTunes-app-for-Android/src/services/artistService';
 // Same duration parsing as the shared module (duplicated: the
@@ -99,20 +104,38 @@ function codecOf(stream, format, key) {
   return String(format?.[key] || stream?.[key] || '').trim().toLowerCase();
 }
 
+// In-flow DASH clip: the local manifest plus BOTH signed sides.
+// A manifest without sides (or sides without a manifest) is not a
+// playable source and stays rejected below as a bare manifest.
+function dashClipSides(stream, format) {
+  const manifest = String(stream.dashManifest || format.dashManifest || '');
+  const videoUrl = String(stream.dashVideoUrl || format.dashVideoUrl || '');
+  const audioUrl = String(stream.dashAudioUrl || format.dashAudioUrl || '');
+  return manifest && videoUrl && audioUrl
+    ? {manifest, videoUrl, audioUrl} : null;
+}
+
 function assertWindowsVideoMp4(stream, format, uri) {
   const protocol = String(stream.protocol || format.protocol || '').toLowerCase();
   const mimeType = String(stream.mimeType || stream.mime_type ||
     format.mime_type || format.mimeType || '').toLowerCase();
   const path = uri.split(/[?#]/)[0].toLowerCase();
-  if (/m3u8|mpegurl|dash|mpd|webm/.test(`${protocol} ${mimeType}`) ||
-      /\.(?:m3u8|mpd|webm|mkv|mov|avi|html?)$/.test(path)) {
+  const dash = dashClipSides(stream, format);
+  // HLS is rejected in every form; DASH only as our local in-flow
+  // manifest with both sides, never a remote .mpd fetched alone.
+  if (/m3u8|mpegurl|webm/.test(`${protocol} ${mimeType}`) ||
+      /\.(?:m3u8|webm|mkv|mov|avi|html?)$/.test(path) ||
+      (!dash && (/dash|mpd/.test(`${protocol} ${mimeType}`) ||
+        /\.mpd$/.test(path)))) {
     throw incompatibleVideoError();
   }
   const knownExt = String(stream.playback_ext || format.playback_ext ||
     stream.ext || format.ext || '').trim().toLowerCase().replace(/^\.+/, '');
   const pathExt = (path.match(/\.([a-z0-9]{2,5})$/) || [])[1] || '';
   const ext = knownExt || pathExt;
-  if (ext && ext !== 'mp4') throw incompatibleVideoError();
+  if (ext && ext !== 'mp4' && !(dash && ext === 'mpd')) {
+    throw incompatibleVideoError();
+  }
   const vcodec = codecOf(stream, format, 'vcodec');
   const acodec = codecOf(stream, format, 'acodec');
   // Declared 'none' is a known missing side, not unknown metadata:
@@ -132,8 +155,10 @@ function assertWindowsVideoMp4(stream, format, uri) {
     throw incompatibleVideoError();
   }
   // A declared codecs list must name both sides of the muxed MP4.
+  // The DASH pair is separate by design (one side per AdaptationSet),
+  // so its vcodec/acodec fields above are the proof, not one mime.
   const mimeCodecs = (mimeType.match(/codecs\s*=\s*"?([^";]+)"?/) || [])[1] || '';
-  if (mimeCodecs && !(/avc1|avc3/.test(mimeCodecs)
+  if (!dash && mimeCodecs && !(/avc1|avc3/.test(mimeCodecs)
       && /mp4a|aac/.test(mimeCodecs))) {
     throw incompatibleVideoError();
   }
@@ -171,8 +196,9 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   }
   const protocol = stream.protocol || format.protocol || '';
   const mimeType = stream.mimeType || stream.mime_type || format.mime_type || format.mimeType || '';
+  const dash = mediaType === 'video' ? dashClipSides(stream, format) : null;
   const extension = mediaType === 'video'
-    ? 'mp4'
+    ? (dash ? 'mpd' : 'mp4')
     : String(stream.playback_ext || format.playback_ext || stream.ext
       || format.ext || 'm4a').trim().toLowerCase().replace(/^\.+/, '') || 'm4a';
   // Prefer the raw extraction headers (format.http_headers) over an
@@ -201,6 +227,22 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
       || format.formatId || format.format_id || ''),
   };
   if (headers) source.headers = headers;
+  // In-flow DASH sides ride to the native proxy/Shaka page exactly
+  // as the shared module forwards them; dropping them here made
+  // playerLogic see a bare .mpd and reject the clip a second time.
+  if (dash) {
+    source.dashManifest = dash.manifest;
+    source.dashVideoUrl = dash.videoUrl;
+    source.dashAudioUrl = dash.audioUrl;
+    source.dashVideoHeaders = normalizePlayerHeaders(
+      stream.dashVideoHeaders || format.dashVideoHeaders) || {};
+    source.dashAudioHeaders = normalizePlayerHeaders(
+      stream.dashAudioHeaders || format.dashAudioHeaders) || {};
+    source.preparation = 'dash-stream';
+  }
+  if (stream.clipRoute || format.clipRoute) {
+    source.clipRoute = String(stream.clipRoute || format.clipRoute);
+  }
   // Track identity for the SMTC flyout: the shared callers pass trackMeta
   // (usePlayerPlayback/mediaService), but this Windows adapter used to drop
   // the third argument, so buildLoadRequest only ever saw the fallback
