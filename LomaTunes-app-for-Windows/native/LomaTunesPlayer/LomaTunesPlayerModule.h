@@ -5,6 +5,7 @@
 // events stream through onPlaybackStatus, SMTC next/previous through
 // onMediaButton so the shared JS queue stays in charge.
 #include "PlayerEngine.h"
+#include "PoTokenEngine.h"
 
 #include "JSValue.h"
 #include "NativeModules.h"
@@ -220,6 +221,51 @@ struct LomaTunesPlayerModule {
   REACT_METHOD(skipToNext)
   void skipToNext(::React::ReactPromise<std::string>&& result) noexcept {
     result.Resolve(lomatunes::PlayerEngine::Instance().SkipToNext());
+  }
+  REACT_METHOD(mintPoToken)
+  void mintPoToken(std::string requestJson,
+                   ::React::ReactPromise<std::string>&& result) noexcept {
+    // {profileId, videoId, loggedIn}: tiny field readers, the
+    // token value only ever travels in the resolved JSON.
+    auto stringField = [&requestJson](const char* key) {
+      std::string needle = std::string("\"") + key + "\"";
+      size_t pos = requestJson.find(needle);
+      if (pos == std::string::npos) return std::string{};
+      pos = requestJson.find(':', pos + needle.size());
+      if (pos == std::string::npos) return std::string{};
+      pos = requestJson.find('"', pos);
+      if (pos == std::string::npos) return std::string{};
+      std::string value;
+      for (size_t i = pos + 1; i < requestJson.size(); ++i) {
+        if (requestJson[i] == '\\' && i + 1 < requestJson.size()) {
+          value += requestJson[++i];
+        } else if (requestJson[i] == '"') {
+          break;
+        } else {
+          value += requestJson[i];
+        }
+      }
+      return value;
+    };
+    const bool loggedIn =
+        requestJson.find("\"loggedIn\":true") != std::string::npos ||
+        requestJson.find("\"loggedIn\": true") != std::string::npos;
+    auto promise = result;
+    lomatunes::MintPoToken(
+        stringField("profileId"), stringField("videoId"), loggedIn,
+        [promise](std::string json) mutable {
+          promise.Resolve(json);
+        });
+  }
+  REACT_METHOD(forgetPoTokenProfile)
+  void forgetPoTokenProfile(
+      std::string profileId,
+      ::React::ReactPromise<std::string>&& result) noexcept {
+    auto promise = result;
+    lomatunes::ForgetPoTokenProfile(
+        profileId, [promise](std::string json) mutable {
+          promise.Resolve(json);
+        });
   }
   REACT_METHOD(cancelPrepareNext)
   void cancelPrepareNext(

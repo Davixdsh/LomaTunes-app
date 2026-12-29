@@ -166,6 +166,7 @@
     <ClCompile Include="..\..\native\LomaTunesPlayer\PlayerEngine.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\LomaTunesVideoView.cpp" />
     <ClCompile Include="..\..\native\LomaTunesPlayer\WebVideoEngine.cpp" />
+    <ClCompile Include="..\..\native\LomaTunesPlayer\PoTokenEngine.cpp" />
     <!-- LomaAudioEngine shared core (Testing opt-in audio; the
          default MediaPlayer/WebView2 paths are untouched). No PCH:
          miniaudio's implementation TU must not see WinRT headers. -->

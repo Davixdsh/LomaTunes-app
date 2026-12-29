@@ -35,6 +35,15 @@ export interface Spec extends TurboModule {
   prepareNext(trackJson: string): Promise<string>;
   cancelPrepareNext(): Promise<string>;
   skipToNext(): Promise<string>;
+  // Anonymous PO token (Davi 2026-12-29): requestJson
+  // {profileId, videoId, loggedIn}. Logged-in profiles are
+  // refused natively (account route, no token generated);
+  // logged-out profiles mint in an isolated hidden WebView2
+  // with a per-profile user-data folder. Resolves JSON
+  // {success, token?, visitor?, code?, error?}; the token is
+  // never logged.
+  mintPoToken(requestJson: string): Promise<string>;
+  forgetPoTokenProfile(profileId: string): Promise<string>;
   readonly onPlaybackStatus: EventEmitter<string>;
   readonly onMediaButton: EventEmitter<string>;
   readonly onTransition: EventEmitter<string>;
