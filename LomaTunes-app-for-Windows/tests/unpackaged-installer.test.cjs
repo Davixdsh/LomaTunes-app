@@ -8,7 +8,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+// Windows checkouts may carry CRLF; contracts below are written with LF.
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
+  .replace(/\r\n/g, '\n');
 const exists = (rel) => fs.existsSync(path.join(root, rel));
 
 test('app project is unpackaged and produces LomaTunes.exe', () => {
@@ -814,7 +816,8 @@ test('bootstrapper download stage is behavioral (PowerShell)', () => {
       path.join(staging, 'python-app/ytdlp/oauth-client.json'), 'utf8'),
       '{"installed":true}', 'installed credential carried over');
     const distribution = JSON.parse(fs.readFileSync(
-      path.join(staging, 'distribution-manifest.json'), 'utf8'));
+      path.join(staging, 'distribution-manifest.json'), 'utf8')
+      .replace(/^\uFEFF/, ''));
     assert.ok(distribution.files.some(
       (f) => f.path === 'LomaTunesTesting.exe'),
       'distribution manifest synthesized for verify/uninstall');

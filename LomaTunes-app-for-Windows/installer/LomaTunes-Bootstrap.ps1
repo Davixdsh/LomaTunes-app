@@ -398,9 +398,12 @@ try {
          sha256 = ([string]$_.sha256).ToLowerInvariant() }
     })
   }
-  $distribution | ConvertTo-Json -Depth 4 |
-    Set-Content -LiteralPath (Join-Path $stagingFull `
-      'distribution-manifest.json') -Encoding utf8
+  # UTF-8 without BOM: PS 5.1 -Encoding utf8 writes a BOM that
+  # strict JSON parsers (the app's JS) reject.
+  [System.IO.File]::WriteAllText(
+    (Join-Path $stagingFull 'distribution-manifest.json'),
+    ($distribution | ConvertTo-Json -Depth 4),
+    (New-Object System.Text.UTF8Encoding($false)))
 
   # FFmpeg license/notice/sidecar proof on the staged bytes, the
   # same checks the embedded installer ran on its carried payload

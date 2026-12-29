@@ -5,7 +5,9 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 
 const root = path.resolve(__dirname, '..', '..');
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
+// Windows checkouts may carry CRLF; contracts below are written with LF.
+const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
+  .replace(/\r\n/g, '\n');
 const core = require('../src/services/hotUpdateCore.cjs');
 
 const FP = 'a'.repeat(64);
