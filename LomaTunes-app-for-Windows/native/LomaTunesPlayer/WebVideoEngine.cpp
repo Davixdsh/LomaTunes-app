@@ -5,6 +5,7 @@
 #include "PlayerLog.h"
 #include "WebVideoPolicy.h"
 #include "WebVideoStatusLatch.h"
+#include "vendor/ShakaDashJs.h"
 
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.h>
@@ -19,6 +20,7 @@
 #include <chrono>
 #include <coroutine>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <memory>
 #include <atomic>
@@ -115,6 +117,7 @@ if(globalThis.addEventListener)globalThis.addEventListener('unhandledrejection',
 </head>
 <body>
 <video id="v" playsinline preload="auto"></video>
+<script src="shaka-player.dash.js"></script>
 <script>
 (function(){
   var v=document.getElementById('v');
@@ -125,6 +128,7 @@ if(globalThis.addEventListener)globalThis.addEventListener('unhandledrejection',
   var frameWatchArmed=false,frameWatchGen=0,frameWatchToken=0;
   var seekTimer=0,playAttempt=0,lastMousePost=0;
   var notAllowedAttempts=0;
+  var shakaPlayer=null,shakaGen=0,manifestUrl='';
   function post(obj){ obj.generation=generation; obj.v=1;
     try{ chrome.webview.postMessage(JSON.stringify(obj)); }catch(e){} }
   function clampVolume(x){ x=Number(x); if(!isFinite(x)) return 1;
@@ -155,8 +159,67 @@ if(globalThis.addEventListener)globalThis.addEventListener('unhandledrejection',
     if(extra) for(var k in extra) o[k]=extra[k]; post(o); }
   function clearSource(){
     clearing=true;
-    try{ v.pause(); v.removeAttribute('src'); v.load(); }
-    finally{ clearing=false; }
+    try{
+      if(shakaPlayer){ var sp=shakaPlayer; shakaPlayer=null;
+        try{ sp.destroy(); }catch(e){} }
+      if(manifestUrl){ try{ URL.revokeObjectURL(manifestUrl); }catch(e){}
+        manifestUrl=''; }
+      v.pause(); v.removeAttribute('src'); v.load();
+    } finally{ clearing=false; }
+  }
+  // In-flow DASH (Davi 2026-12-29): Shaka joins the separate
+  // AVC+AAC sides from the local SegmentBase MPD; segment Ranges
+  // go through the native proxy (client UA, 403 retry there).
+  // One Representation per side in the MPD, ABR disabled: the
+  // extraction's 1080p/720p choice is what plays. Start time is
+  // the flip position, so no post-load seek is needed; later
+  // seeks are plain element seeks Shaka serves by Range.
+  function loadDash(msg,gen){
+    if(!globalThis.shaka||!shaka.Player||!shaka.Player.isBrowserSupported()){
+      fail('WEBVIDEO_DASH_UNSUPPORTED',0); return;
+    }
+    shaka.polyfill.installAll();
+    var player=new shaka.Player();
+    shakaPlayer=player; shakaGen=gen;
+    player.configure({
+      abr:{enabled:false},
+      streaming:{bufferingGoal:30,rebufferingGoal:2,
+        retryParameters:{maxAttempts:4,baseDelay:500,
+          backoffFactor:2,fuzzFactor:0.5,timeout:20000}},
+      manifest:{retryParameters:{maxAttempts:2,baseDelay:500,
+        backoffFactor:2,fuzzFactor:0.5,timeout:10000}}
+    });
+    player.addEventListener('error',function(ev){
+      if(gen!==generation||failed||unloading) return;
+      var detail=(ev&&ev.detail)||{};
+      stage('shaka-error',{detail:'cat'+(detail.category||0)+
+        '-code'+(detail.code||0)});
+      // A settled clip keeps its position for the JS studio
+      // fallback; an unsettled load fails so audio restores.
+      fail('WEBVIDEO_DASH_ERROR',0);
+    });
+    player.attach(v).then(function(){
+      if(gen!==generation||shakaPlayer!==player) return null;
+      var blob=new Blob([msg.dashManifest],
+        {type:'application/dash+xml'});
+      manifestUrl=URL.createObjectURL(blob);
+      var start=Math.max(0,(Number(msg.positionMs)||0)/1000);
+      stage('dash-load',{positionMs:Math.round(start*1000)});
+      return player.load(manifestUrl,start);
+    }).then(function(){
+      if(gen!==generation||shakaPlayer!==player) return;
+      stage('dash-loaded',{readyState:v.readyState,
+        durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0});
+      // Shaka already started at the flip position: settle the
+      // seek gate here instead of waiting for a seeked event
+      // that no element seek will produce.
+      pendingSeek=-1; seekSettled=true;
+      watchFrame(gen); tryPlay(); state();
+    }).catch(function(err){
+      if(gen!==generation||failed||unloading) return;
+      stage('dash-load-error',{detail:(err&&err.code)||'error'});
+      fail('WEBVIDEO_DASH_ERROR',0);
+    });
   }
   function fail(code,http){
     if(failed||unloading) return;
@@ -360,10 +423,13 @@ if(globalThis.addEventListener)globalThis.addEventListener('unhandledrejection',
     v.muted=!!msg.muted;
     v.playbackRate=clampRate(msg.rate);
     applyResizeMode(msg.resizeMode);
-    stage('load',{positionMs:Math.round(pendingSeek*1000)});
-    v.src=msg.uri;
+    stage('load',{positionMs:Math.round(pendingSeek*1000),
+      detail:msg.dashManifest?'dash-stream':'mp4'});
+    if(msg.dashManifest){ loadDash(msg,gen); }
+    else { v.src=msg.uri; }
   }
   v.addEventListener('loadedmetadata',function(){
+    if(shakaPlayer){ state(); return; }
     stage('loadedmetadata',{positionMs:Math.round((v.currentTime||0)*1000),
       durationMs:isFinite(v.duration)?Math.round(v.duration*1000):0,
       width:v.videoWidth||0,height:v.videoHeight||0});
@@ -549,6 +615,29 @@ bool ReadFileBytes(std::wstring const& path, std::string& out) {
 // unique temp file in the same folder and is moved over the old
 // one, so a concurrent instance / a navigation already reading
 // the folder can never observe a partial page.
+bool WriteFileIfChanged(std::wstring const& target,
+                        const void* data, size_t size) {
+  std::string existing;
+  if (ReadFileBytes(target, existing) && existing.size() == size &&
+      (size == 0 || std::memcmp(existing.data(), data, size) == 0)) {
+    return true;
+  }
+  std::wstring temp = target + L"." +
+                      std::to_wstring(GetCurrentProcessId()) + L"." +
+                      std::to_wstring(GetTickCount64()) + L".tmp";
+  if (!WriteFileBytes(temp, data, size)) return false;
+  if (!MoveFileExW(temp.c_str(), target.c_str(),
+                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    DeleteFileW(temp.c_str());
+    // Another instance may have just installed the same file.
+    return ReadFileBytes(target, existing) &&
+           existing.size() == size &&
+           (size == 0 ||
+            std::memcmp(existing.data(), data, size) == 0);
+  }
+  return true;
+}
+
 std::wstring WritePageFiles() {
   std::wstring base = lomatunes_identity::DataDir();
   if (base.empty()) return {};
@@ -556,22 +645,15 @@ std::wstring WritePageFiles() {
   CreateDirectoryW(base.c_str(), nullptr);
   CreateDirectoryW(folder.c_str(), nullptr);
   std::string html(kPageHtml);
-  std::wstring target = folder + L"\\index.html";
-  std::string existing;
-  if (ReadFileBytes(target, existing) && existing == html) {
-    return folder;
+  if (!WriteFileIfChanged(folder + L"\\index.html", html.data(),
+                          html.size())) {
+    return {};
   }
-  std::wstring temp = folder + L"\\index." +
-                      std::to_wstring(GetCurrentProcessId()) + L"." +
-                      std::to_wstring(GetTickCount64()) + L".tmp";
-  if (!WriteFileBytes(temp, html.data(), html.size())) return {};
-  if (!MoveFileExW(temp.c_str(), target.c_str(),
-                   MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-    DeleteFileW(temp.c_str());
-    // Another instance may have just installed the same page.
-    if (ReadFileBytes(target, existing) && existing == html) {
-      return folder;
-    }
+  // Shaka Player DASH-only build (Apache-2.0, vendored): the
+  // in-flow clip page loads it from this same virtual host.
+  if (!WriteFileIfChanged(folder + L"\\shaka-player.dash.js",
+                          vendor::kShakaDashJs,
+                          vendor::kShakaDashJsSize)) {
     return {};
   }
   return folder;
@@ -913,7 +995,9 @@ winrt::fire_and_forget ProxyMediaRequest(
     std::vector<std::pair<std::wstring, std::wstring>> headers,
     uint64_t generation,
     std::function<void(int, uint64_t)> onHttpStatus,
-    std::function<bool()> isCurrent) {
+    std::function<bool()> isCurrent,
+    std::string upstreamUri = "",
+    std::string kind = "mp4") {
   // Everything read from the event args happens here, on the UI
   // STA that raised the event. The fetch and the response stream
   // are then built on a background thread (Microsoft: the content
@@ -922,6 +1006,10 @@ winrt::fire_and_forget ProxyMediaRequest(
   // UI-STA stream can stall that read). Setting the response and
   // completing the deferral resume on the UI thread.
   std::wstring uri(args.Request().Uri());
+  // DASH segments arrive on the virtual host; the signed
+  // googlevideo URL they map to is the upstream (never logged).
+  bool const dashSegment = !upstreamUri.empty();
+  if (dashSegment) uri = winrt::to_hstring(upstreamUri).c_str();
   std::wstring method(args.Request().Method());
   std::wstring range;
   try {
@@ -949,7 +1037,7 @@ winrt::fire_and_forget ProxyMediaRequest(
   // non-HEAD 200/206 marks it); failures always log.
   bool const headRequest = method == L"HEAD";
   static std::atomic<uint64_t> lastLoggedProxyGeneration{0};
-  auto logProxy = [generation, headRequest](int status, uint64_t bytes,
+  auto logProxy = [generation, headRequest, kind](int status, uint64_t bytes,
                                             int64_t rangeStart) {
     bool firstSlice = false;
     if (!headRequest && (status == 200 || status == 206)) {
@@ -959,7 +1047,8 @@ winrt::fire_and_forget ProxyMediaRequest(
     if (!web_video::ShouldLogProxySlice(firstSlice, status, headRequest)) {
       return;
     }
-    player_log::Write(std::string("webvideo proxy kind=mp4 status=") +
+    player_log::Write(std::string("webvideo proxy kind=") + kind +
+                      " status=" +
                       std::to_string(status) + " bytes=" +
                       std::to_string(bytes) + " rangeStart=" +
                       std::to_string(rangeStart) +
@@ -1003,9 +1092,18 @@ winrt::fire_and_forget ProxyMediaRequest(
       co_return;
     }
     // Smaller opening slice (first byte sooner), 4 MiB after.
-    uint64_t const sliceCap = web_video::ProxySliceCap(
+    // DASH segments are exact byte ranges Shaka computed from the
+    // sidx: capping below the requested range would hand MSE a
+    // partial segment, so a dash fetch serves the whole Range
+    // (bounded at 32 MiB against a runaway request).
+    uint64_t sliceCap = web_video::ProxySliceCap(
         parsed.present && !parsed.suffix ? parsed.start : 0,
         parsed.suffix);
+    if (dashSegment && parsed.present && !parsed.suffix &&
+        parsed.end >= parsed.start) {
+      sliceCap = std::min<uint64_t>(parsed.end - parsed.start + 1,
+                                    32ull * 1024 * 1024);
+    }
     auto const capped = http_range::CapRangeRequest(parsed, sliceCap);
     int64_t const logRangeStart =
         capped.suffix ? -1 : static_cast<int64_t>(capped.start);
@@ -1024,6 +1122,13 @@ winrt::fire_and_forget ProxyMediaRequest(
     // are sent to it (auto-redirect is off in SharedHttpClient).
     http::HttpResponseMessage response{nullptr};
     std::wstring currentUri = uri;
+    // A 403/410 on a segment Range is retried in place (bounded,
+    // growing pause) before Shaka ever sees it: the signed URL is
+    // usually fine and one edge refused, and failing here would
+    // drop the clip to audio mid-position. Exhausted retries
+    // surface the status and JS re-resolves/falls back honestly.
+    for (int attempt = 0;; ++attempt) {
+    currentUri = uri;
     for (int hop = 0;; ++hop) {
       http::HttpRequestMessage request(
           head ? http::HttpMethod::Head() : http::HttpMethod::Get(),
@@ -1075,6 +1180,18 @@ winrt::fire_and_forget ProxyMediaRequest(
         deferral.Complete();
         co_return;
       }
+    }
+    int const attemptStatus = static_cast<int>(response.StatusCode());
+    if ((attemptStatus == 403 || attemptStatus == 410) &&
+        attempt < 2 && isCurrent()) {
+      player_log::Write("webvideo proxy retry kind=" + kind +
+                        " status=" + std::to_string(attemptStatus) +
+                        " attempt=" + std::to_string(attempt + 1));
+      std::this_thread::sleep_for(
+          std::chrono::milliseconds(attempt == 0 ? 400 : 900));
+      continue;
+    }
+    break;
     }
     int const status = static_cast<int>(response.StatusCode());
     if (status >= 400 && onHttpStatus) onHttpStatus(status, generation);
@@ -1947,6 +2064,10 @@ bool WebVideoEngine::Detach(
     m_pendingLoadJson.clear();
     m_currentLoadJson.clear();
     m_proxyUri.clear();
+    m_dashVideoUri.clear();
+    m_dashAudioUri.clear();
+    m_dashVideoHeaders.clear();
+    m_dashAudioHeaders.clear();
     m_headers.clear();
     m_localMediaPath.clear();
     m_localMediaSegment.clear();
@@ -2717,6 +2838,12 @@ bool WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
           std::wstring localPath;
           std::string localSegment;
           std::string proxyUri;
+          std::string dashVideoUri;
+          std::string dashAudioUri;
+          std::vector<std::pair<std::wstring, std::wstring>>
+              dashVideoHeaders;
+          std::vector<std::pair<std::wstring, std::wstring>>
+              dashAudioHeaders;
           {
             std::lock_guard lock(m_mutex);
             headers = m_headers;
@@ -2725,6 +2852,10 @@ bool WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
             localPath = m_localMediaPath;
             localSegment = m_localMediaSegment;
             proxyUri = m_proxyUri;
+            dashVideoUri = m_dashVideoUri;
+            dashAudioUri = m_dashAudioUri;
+            dashVideoHeaders = m_dashVideoHeaders;
+            dashAudioHeaders = m_dashAudioHeaders;
           }
           auto isCurrent = [this, generation] {
             std::lock_guard lock(m_mutex);
@@ -2738,6 +2869,25 @@ bool WebVideoEngine::ConfigureCore(webview2::CoreWebView2 const& core) {
             // another cache file and never a DNS lookup.
             std::string segment =
                 winrt::to_string(winrt::hstring(uri.substr(localPrefix.size())));
+            // In-flow DASH sides: exact virtual segments map to
+            // this load's signed URLs with each side's own client
+            // headers. Anything else on the host stays a 404.
+            if ((segment == "dash-video" && !dashVideoUri.empty()) ||
+                (segment == "dash-audio" && !dashAudioUri.empty())) {
+              bool const videoSide = segment == "dash-video";
+              ProxyMediaRequest(
+                  sender.Environment(), args, args.GetDeferral(),
+                  dispatcher,
+                  videoSide ? dashVideoHeaders : dashAudioHeaders,
+                  generation,
+                  [this](int status, uint64_t proxyGeneration) {
+                    RecordProxyHttpStatus(status, proxyGeneration);
+                  },
+                  isCurrent,
+                  videoSide ? dashVideoUri : dashAudioUri,
+                  videoSide ? "dash-video" : "dash-audio");
+              return;
+            }
             bool const matches =
                 !localSegment.empty() && segment == localSegment;
             ServeLocalMediaRequest(
@@ -3134,6 +3284,10 @@ void WebVideoEngine::OnPageMessage(std::string json) {
           m_localMediaPath.clear();
           m_localMediaSegment.clear();
           m_proxyUri.clear();
+          m_dashVideoUri.clear();
+          m_dashAudioUri.clear();
+          m_dashVideoHeaders.clear();
+          m_dashAudioHeaders.clear();
           m_currentLoadJson.clear();
           m_state.playing = false;
           m_state.buffering = false;
@@ -3224,6 +3378,10 @@ uint64_t WebVideoEngine::FailLocked(std::string code,
   m_localMediaPath.clear();
   m_localMediaSegment.clear();
   m_proxyUri.clear();
+  m_dashVideoUri.clear();
+  m_dashAudioUri.clear();
+  m_dashVideoHeaders.clear();
+  m_dashAudioHeaders.clear();
   m_currentLoadJson.clear();
   m_state.active = false;
   // A queued load must never be released by a page-ready that
@@ -3659,7 +3817,8 @@ WebVideoState WebVideoEngine::Load(
     std::vector<std::pair<std::wstring, std::wstring>> headers,
     double positionMs, bool shouldPlay, double volume, bool muted,
     double rate, std::string title, std::string artist,
-    std::string album, std::string artworkUrl) {
+    std::string album, std::string artworkUrl,
+    WebVideoDashSource dash) {
   // Sanitize numeric inputs once: NaN/negative/huge values in
   // the hand-built JSON lost the load command entirely.
   positionMs = web_video::FiniteClamp(positionMs, 0,
@@ -3671,7 +3830,26 @@ WebVideoState WebVideoEngine::Load(
   if (artworkUrl.rfind("https://", 0) != 0 || artworkUrl.size() > 2048) {
     artworkUrl.clear();
   }
-  auto const resolved = ResolveSource(uri);
+  // In-flow DASH: both sides must be signed googlevideo URLs
+  // (the proxy intercepts nothing else); the manifest itself is
+  // local text with virtual-host BaseURLs, handed to the page.
+  bool const dashLoad = dash.present();
+  ResolvedSource resolved;
+  if (dashLoad) {
+    auto const videoCheck = ResolveSource(dash.videoUri);
+    auto const audioCheck = ResolveSource(dash.audioUri);
+    if (!videoCheck.errorCode.empty() ||
+        !audioCheck.errorCode.empty() ||
+        dash.manifest.size() > 256 * 1024) {
+      resolved.errorCode = "STREAM_INCOMPATIBLE_FORMAT";
+      resolved.error =
+          "O videoclipe em fluxo precisa de video e audio MP4.";
+    } else {
+      resolved.pageUri = uri;
+    }
+  } else {
+    resolved = ResolveSource(uri);
+  }
   uint64_t generation;
   std::string resizeMode;
   bool pageReady = false;
@@ -3687,7 +3865,17 @@ WebVideoState WebVideoEngine::Load(
     m_headers = http_range::SanitizeWebHeaders(headers);
     m_localMediaPath = resolved.mediaPath;
     m_localMediaSegment = resolved.mediaSegment;
-    m_proxyUri = resolved.mediaPath.empty() ? resolved.pageUri : "";
+    m_proxyUri = dashLoad || !resolved.mediaPath.empty()
+                     ? ""
+                     : resolved.pageUri;
+    m_dashVideoUri = dashLoad ? dash.videoUri : "";
+    m_dashAudioUri = dashLoad ? dash.audioUri : "";
+    m_dashVideoHeaders = dashLoad
+        ? http_range::SanitizeWebHeaders(dash.videoHeaders)
+        : std::vector<std::pair<std::wstring, std::wstring>>{};
+    m_dashAudioHeaders = dashLoad
+        ? http_range::SanitizeWebHeaders(dash.audioHeaders)
+        : std::vector<std::pair<std::wstring, std::wstring>>{};
     m_lastProxyHttpStatus = 0;
     m_lastProxyGeneration = 0;
     resizeMode = m_resizeMode;
@@ -3730,6 +3918,10 @@ WebVideoState WebVideoEngine::Load(
       m_localMediaPath.clear();
       m_localMediaSegment.clear();
       m_proxyUri.clear();
+      m_dashVideoUri.clear();
+      m_dashAudioUri.clear();
+      m_dashVideoHeaders.clear();
+      m_dashAudioHeaders.clear();
       m_state.active = false;
       m_state.buffering = false;
       if (!resolved.errorCode.empty()) {
@@ -3776,7 +3968,11 @@ WebVideoState WebVideoEngine::Load(
                      "\",\"artist\":\"" + JsonEscape(artist) +
                      "\",\"album\":\"" + JsonEscape(album) +
                      "\",\"artworkUrl\":\"" + JsonEscape(artworkUrl) +
-                     "\"}";
+                     "\"" +
+                     (dashLoad ? ",\"dashManifest\":\"" +
+                                     JsonEscape(dash.manifest) + "\""
+                               : "") +
+                     "}";
   // Hide before the load command is queued/posted, and stay
   // hidden until the first-frame status reveals the surface:
   // showing at load start painted the grey empty WebView2
@@ -3784,7 +3980,9 @@ WebVideoState WebVideoEngine::Load(
   SetSurfaceVisible(false, generation);
   player_log::Write(
       std::string("webvideo load begin kind=") +
-      (resolved.mediaPath.empty() ? "remote-mp4" : "local-mp4") +
+      (dashLoad ? "dash-stream"
+                : resolved.mediaPath.empty() ? "remote-mp4"
+                                             : "local-mp4") +
       " generation=" + std::to_string(generation));
   {
     std::lock_guard lock(m_mutex);
@@ -3848,6 +4046,10 @@ WebVideoState WebVideoEngine::Load(
       m_localMediaPath.clear();
       m_localMediaSegment.clear();
       m_proxyUri.clear();
+      m_dashVideoUri.clear();
+      m_dashAudioUri.clear();
+      m_dashVideoHeaders.clear();
+      m_dashAudioHeaders.clear();
       player_log::Write("webvideo load surface not mounted");
       return m_state;
     }
@@ -3884,6 +4086,10 @@ WebVideoState WebVideoEngine::Load(
     m_localMediaPath.clear();
     m_localMediaSegment.clear();
     m_proxyUri.clear();
+    m_dashVideoUri.clear();
+    m_dashAudioUri.clear();
+    m_dashVideoHeaders.clear();
+    m_dashAudioHeaders.clear();
     m_state.active = false;
     player_log::Write("webvideo load timeout generation=" +
                       std::to_string(generation) + " coreReady=" +
@@ -3941,6 +4147,10 @@ void WebVideoEngine::CancelPendingLoad() {
     m_localMediaPath.clear();
     m_localMediaSegment.clear();
     m_proxyUri.clear();
+    m_dashVideoUri.clear();
+    m_dashAudioUri.clear();
+    m_dashVideoHeaders.clear();
+    m_dashAudioHeaders.clear();
     m_commandQueue.Clear();
     m_seekStartedMs = 0;
     m_loadedMs = 0;
@@ -4014,6 +4224,10 @@ void WebVideoEngine::Unload() {
     m_currentLoadJson.clear();
     m_headers.clear();
     m_proxyUri.clear();
+    m_dashVideoUri.clear();
+    m_dashAudioUri.clear();
+    m_dashVideoHeaders.clear();
+    m_dashAudioHeaders.clear();
     m_localMediaPath.clear();
     m_localMediaSegment.clear();
     m_state = WebVideoState{};

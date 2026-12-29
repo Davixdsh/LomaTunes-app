@@ -1213,6 +1213,37 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
         }
       }
     }
+    // In-flow DASH clip (Davi 2026-12-29): local MPD + separate
+    // AVC/AAC signed sides. Headers per side, allowlisted exactly
+    // like the progressive clip headers; never logged.
+    WebVideoDashSource dashSource;
+    dashSource.manifest = GetString(request, L"dashManifest");
+    dashSource.videoUri = GetString(request, L"dashVideoUrl");
+    dashSource.audioUri = GetString(request, L"dashAudioUrl");
+    auto parseSideHeaders = [&request](const wchar_t* key) {
+      std::vector<std::pair<std::wstring, std::wstring>> sideHeaders;
+      if (request.HasKey(key) &&
+          request.GetNamedValue(key).ValueType() ==
+              JsonValueType::Object) {
+        for (auto const& pair : request.GetNamedObject(key)) {
+          if (pair.Value().ValueType() == JsonValueType::String) {
+            std::wstring name(pair.Key().c_str());
+            std::wstring lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](wchar_t c) { return std::towlower(c); });
+            if (lower == L"user-agent" || lower == L"referer" ||
+                lower == L"origin") {
+              sideHeaders.emplace_back(
+                  name, pair.Value().GetString().c_str());
+            }
+          }
+        }
+      }
+      return sideHeaders;
+    };
+    dashSource.videoHeaders = parseSideHeaders(L"dashVideoHeaders");
+    dashSource.audioHeaders = parseSideHeaders(L"dashAudioHeaders");
+    bool const dashClip = dashSource.present();
     auto webMime = GetString(request, L"mimeType");
     auto webProtocol = GetString(request, L"protocol");
     auto webExt = GetString(request, L"ext");
@@ -1237,13 +1268,18 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
              webPath.compare(webPath.size() - tail.size(), tail.size(),
                              tail) == 0;
     };
+    // HLS stays rejected; DASH is approved only as our local
+    // in-flow manifest with both sides present (dashClip), never
+    // as a remote .mpd the page would fetch on its own.
     bool const incompatibleVideo =
         Contains(webProtocol, "m3u8") || Contains(webProtocol, "hls") ||
-        Contains(webProtocol, "dash") || Contains(webMime, "mpegurl") ||
-        Contains(webMime, "dash+xml") || Contains(webMime, "webm") ||
-        pathEnds(".m3u8") || pathEnds(".mpd") || pathEnds(".webm") ||
+        (!dashClip && (Contains(webProtocol, "dash") ||
+                       Contains(webMime, "dash+xml") ||
+                       pathEnds(".mpd") ||
+                       (!webExt.empty() && webExt != "mp4"))) ||
+        Contains(webMime, "mpegurl") || Contains(webMime, "webm") ||
+        pathEnds(".m3u8") || pathEnds(".webm") ||
         pathEnds(".mkv") || pathEnds(".mov") || pathEnds(".avi") ||
-        (!webExt.empty() && webExt != "mp4") ||
         (Contains(webMime, "codecs") && !Contains(webMime, "avc1") &&
          !Contains(webMime, "avc3")) ||
         Contains(webMime, "opus") || Contains(webMime, "vorbis");
@@ -1337,7 +1373,8 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
             Widen(GetString(request, L"artist"))))),
         Narrow(winrt::hstring(SmtcAlbumLine(
             Widen(GetString(request, L"album"))))),
-        GetString(request, L"artworkUrl"));
+        GetString(request, L"artworkUrl"),
+        std::move(dashSource));
     {
       bool supersededWeb = false;
       {

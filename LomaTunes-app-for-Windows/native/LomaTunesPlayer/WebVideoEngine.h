@@ -10,6 +10,13 @@
 // status and JS restoring audio, never the shell. MP4 only: no
 // adaptive manifest, no MSE player library, one <video src>.
 //
+// In-flow DASH (Davi 2026-12-29): the separate AVC video + AAC
+// audio streams play joined by Shaka Player (Apache-2.0, vendored
+// DASH-only build) from a locally generated SegmentBase MPD whose
+// BaseURLs are the two virtual-host segments below; the proxy maps
+// each segment to the current load's signed URL + client headers.
+// No remux on the main clip path; progressive/local MP4 remains.
+//
 // Scope is only the clip surface: audio keeps the single
 // MediaPlayer in PlayerEngine (SMTC, queue, position), and this
 // engine sits behind the same TurboModule status contract, so
@@ -73,6 +80,17 @@ struct WebVideoState {
   // as activity and restores the cursor.
   int64_t lastMouseActivityMs = 0;
   bool cursorHidden = false;
+};
+
+struct WebVideoDashSource {
+  std::string manifest;  // local MPD, virtual-host BaseURLs only
+  std::string videoUri;  // signed googlevideo URL, never logged
+  std::string audioUri;
+  std::vector<std::pair<std::wstring, std::wstring>> videoHeaders;
+  std::vector<std::pair<std::wstring, std::wstring>> audioHeaders;
+  bool present() const {
+    return !manifest.empty() && !videoUri.empty() && !audioUri.empty();
+  }
 };
 
 class WebVideoEngine {
@@ -161,7 +179,8 @@ class WebVideoEngine {
                      bool muted, double rate,
                      std::string title = "", std::string artist = "",
                      std::string album = "",
-                     std::string artworkUrl = "");
+                     std::string artworkUrl = "",
+                     WebVideoDashSource dash = {});
   // A superseding load/unload cancels a Load still parked in
   // its wait immediately (generation bump + settle + headers/
   // local cleared + page unload), instead of the new load
@@ -347,6 +366,13 @@ class WebVideoEngine {
   // stale request can never reach another clip's file.
   std::wstring m_localMediaPath;
   std::string m_localMediaSegment;
+  // In-flow DASH sides for the current load (dash-video /
+  // dash-audio virtual segments). Cleared with the local binding
+  // on unload/failure/detach, replaced per load.
+  std::string m_dashVideoUri;
+  std::string m_dashAudioUri;
+  std::vector<std::pair<std::wstring, std::wstring>> m_dashVideoHeaders;
+  std::vector<std::pair<std::wstring, std::wstring>> m_dashAudioHeaders;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
       WebMessageReceived_revoker m_message;
   winrt::Microsoft::Web::WebView2::Core::CoreWebView2::
