@@ -4,8 +4,11 @@ No third-party extractor: stream URLs come from innertube.py and files are
 downloaded from those URLs with the standard library. Video files are the
 muxed source the player uses; separate HD audio/video are not merged here,
 except on the Windows videoclip path (get_windows_video_stream_url),
-where an AVC+AAC pair is remuxed to a local MP4 by windows_video.py
-because the Windows clip is progressive MP4 only.
+where an AVC+AAC pair plays in flow through a locally generated DASH
+manifest (dash_manifest.py + Shaka in the WebView2 page, Davi
+2026-12-29), falling back to the local MP4 remux in windows_video.py
+only when a side lacks the SegmentBase ranges. Downloads/offline keep
+using the remux/file paths unchanged.
 """
 import os
 import re
@@ -166,6 +169,72 @@ def get_video_stream_url(url: str, quality: str = "1080p", alternate_client: boo
         return _error("Extração cancelada", innertube.InnerTubeError("Extração cancelada", "CANCELLED"))
     except Exception as exc:
         return _error(str(exc), exc)
+
+def _dash_result(plan, expected):
+    """In-flow DASH source from a remux plan, or None.
+
+    The manifest carries only virtual-host BaseURLs; the signed
+    googlevideo URLs and their client headers travel in dedicated
+    fields for the native Range proxy (never logged, same as the
+    progressive URL today). One Representation per side: the
+    extraction's 1080p/720p choice is what plays, no ABR switch.
+    """
+    from . import dash_manifest
+    manifest = dash_manifest.build_mpd(
+        plan.get("dash_video"), plan.get("dash_audio"),
+        plan.get("duration") or 0)
+    if not manifest:
+        return None
+    if not innertube.is_googlevideo_url(str(plan.get("video_url") or "")) \
+            or not innertube.is_googlevideo_url(
+                str(plan.get("audio_url") or "")):
+        return None
+    result = {
+        "success": True,
+        "preparation": "dash-stream",
+        "protocol": "dash",
+        "ext": "mpd",
+        "playback_ext": "mpd",
+        "container": "mpd",
+        "mime_type": "application/dash+xml",
+        "mimeType": "application/dash+xml",
+        "url": "https://lomatunes-video.local/manifest.mpd",
+        "dashManifest": manifest,
+        "dashVideoUrl": plan["video_url"],
+        "dashAudioUrl": plan["audio_url"],
+        "dashVideoHeaders": plan.get("video_headers") or {},
+        "dashAudioHeaders": plan.get("audio_headers") or {},
+        "http_headers": plan.get("video_headers") or {},
+        "title": plan.get("title", ""),
+        "duration": plan.get("duration", 0),
+        "format": plan.get("format", ""),
+        "format_id": plan.get("format_id", ""),
+        "type": "video",
+        "player_client": plan.get("player_client", ""),
+        "audio_player_client": plan.get("audio_player_client", ""),
+        "provider": "innertube",
+        "height": plan.get("height", 0),
+        "width": plan.get("width", 0),
+        "fps": plan.get("fps", 0),
+        "bitrate": plan.get("bitrate", 0),
+        "vcodec": plan.get("vcodec", ""),
+        "acodec": plan.get("acodec", ""),
+        "codecs": plan.get("codecs", ""),
+        "abr": plan.get("abr", 0),
+        "audioIsDefault": plan.get("audioIsDefault"),
+        "video_id": plan.get("video_id", ""),
+        "videoId": plan.get("videoId", ""),
+        "expectedVideoId": plan.get("expectedVideoId", ""),
+        "requestedHeight": plan.get("requestedHeight", 0),
+        "validated": bool(plan.get("validated")),
+        "expiresAt": plan.get("expiresAt", 0),
+        "extraction_ms": plan.get("extraction_ms", 0),
+        "extraction_attempts": plan.get("extraction_attempts", []),
+        "clipRoute": plan.get("clipRoute", ""),
+    }
+    checked = _verify_identity(result, expected)
+    return checked if checked.get("success") else None
+
 
 def get_windows_video_stream_url(url: str, quality: str = "1080p",
                                  alternate_client: bool = False,
@@ -331,7 +400,9 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
                 error["httpStatus"] = recovery_error["httpStatus"]
             if error.get("code") in ("CANCELLED", "IDENTITY_MISMATCH",
                                      "INNERTUBE_VIDEO_UNAVAILABLE",
-                                     "DISK_FULL"):
+                                     "DISK_FULL", "CLIP_ABUSE_BLOCKED"):
+                # Our own limiter: no alternate stage may burn
+                # more clip-path calls against the block.
                 return error
             recovery_error = error
             continue
@@ -357,6 +428,19 @@ def get_windows_video_stream_url(url: str, quality: str = "1080p",
         if plan.get("preparation") != "ffmpeg-remux":
             recovery_error = _no_mp4()
             continue
+        # In-flow first (Davi 2026-12-29): video+audio separate,
+        # joined by Shaka in the page; no download, no remux.
+        # Prefetch can hold this too -- it is just URLs + manifest,
+        # nothing is fetched until the clip actually plays.
+        dash = _dash_result(plan, expected)
+        if dash is not None:
+            if recovery_error is not None:
+                dash = dict(dash)
+                dash["recoveredFrom"] = recovery_error.get("code", "")
+                if recovery_error.get("httpStatus"):
+                    dash["recoveryHttpStatus"] = \
+                        recovery_error["httpStatus"]
+            return dash
         if not allow_remux:
             result = _fallback_usable(plan)
             if result is not None:

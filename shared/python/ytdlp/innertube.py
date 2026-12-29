@@ -28,6 +28,9 @@ import urllib.request
 from typing import Any, Dict, List, Optional
 
 from . import auth as _auth
+from . import abuse_limiter as _abuse
+from . import dash_manifest as _dash
+from . import po_token as _po
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
@@ -277,6 +280,34 @@ def _account_skip_reason(purpose: str) -> str:
     if state != "connected" and not _auth.access_token():
         return "no-credential"
     return ""
+
+
+def clip_logged_in() -> bool:
+    """True when the active profile has its own usable account.
+
+    Davi (2026-12-29): a logged-in profile's videoclip goes through
+    that person's account route and never generates an anonymous PO
+    token; a logged-out profile generates its own isolated token.
+    Prefetch never spends the account (history/activity), so callers
+    combine this with purpose.
+    """
+    return bool(_account_attempts("playback"))
+
+
+def _clip_acquire(kind):
+    """Count one clip-path network call on Davi's abuse limiter.
+
+    50/minute per profile; the 51st blocks the clip path for 1 hour
+    (audio already playing is not on this path). Raises InnerTubeError
+    with code CLIP_ABUSE_BLOCKED so the JS ladder falls back to the
+    studio audio and the session breaker keeps the next tracks there.
+    """
+    try:
+        _abuse.acquire(_auth.profile_id(), kind=kind)
+    except _abuse.AbuseBlocked as exc:
+        error = InnerTubeError(str(exc), "CLIP_ABUSE_BLOCKED")
+        error.retry_after_seconds = exc.retry_after_seconds
+        raise error
 
 
 def _read_json(response) -> Dict[str, Any]:
@@ -2793,20 +2824,32 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     headers) for stream.get_windows_video_stream_url to prepare.
     The plan is internal: its signed URLs never reach JS or a log.
 
-    Ladder, as in get_stream: anonymous clients first and their
-    candidates are selected/validated before anything else runs,
-    so a playable anonymous clip never spends the account; a
-    bot/auth/network refusal (or every anonymous URL refused)
-    earns a second anonymous pass with a fresh visitor/cpn and
-    the alternate host; the account is the reserve only when no
-    viable anonymous candidate exists. Prefetch never spends the
-    account but does get the second anonymous pass inside its
-    smaller deadline. An expired web session is never sent.
+    Route per profile (Davi 2026-12-29): a profile logged in to
+    the person's own account goes straight through that account
+    (WEB/TVHTML5) and never generates an anonymous PO token; the
+    proof-exempt anonymous clients are only the fallback when the
+    account itself is refused. A logged-out profile uses the
+    exempt clients in flow (visionos -> ios_producer first) with
+    its own isolated anonymous token generated alongside (held by
+    po_token.py as the SABR reserve; it is not attached to exempt
+    URLs, where it would do nothing). Prefetch never spends the
+    account and never mints: exempt clients only, so nothing
+    searched/prefetched lands in the person's history. Every
+    player/probe call here counts on Davi's abuse limiter
+    (50/minute per profile, then the clip path blocks for 1 hour).
+    An expired web session is never sent.
     """
     video_id = _expected_video_id(url, expected_video_id)
     if not video_id:
         raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
     purpose = _normalize_purpose(purpose)
+    logged_in = clip_logged_in()
+    account_first = logged_in and purpose != "prefetch"
+    route = ("account" if account_first else
+             "prefetch-exempt" if purpose == "prefetch" else
+             "anonymous-token" if not logged_in else "account")
+    print(f"[ClipRoute] route={route} profile={_auth.profile_id()} "
+          f"purpose={purpose} video={video_id}", flush=True)
     max_height = {"360p": 360, "480p": 480, "720p": 720,
                   "1080p": 1080, "1440p": 1440}.get(str(quality).strip(), 0)
     if not max_height:
@@ -2929,6 +2972,10 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             # _remaining() > reserve is proven above; exactly
             # that difference is this client's budget.
             client_timeout = min(12.0, _remaining() - reserve)
+            # Davi's abuse limiter: every player call on the clip
+            # path counts (account route included). A block raises
+            # CLIP_ABUSE_BLOCKED before any network call happens.
+            _clip_acquire("account-player" if use_account else "player")
             try:
                 data = (_account_player(
                             video_id, client_name,
@@ -3079,6 +3126,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
         if budget[0] <= 0:
             return None, 0, False
         budget[0] -= 1
+        _clip_acquire("probe")
         ok, status = _url_status(
             url, _CLIENTS[entry["client"]]["user_agent"],
             timeout=min(8.0, _remaining()),
@@ -3184,6 +3232,13 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
                  if value] or [0]),
             "extraction_ms": int((time.monotonic() - started) * 1000),
             "extraction_attempts": attempt_log,
+            # In-flow DASH metadata (SegmentBase ranges/codecs, no
+            # URL): stream.py builds the local MPD from these and
+            # the clip plays without remux when both sides carry
+            # them. Missing ranges -> remux fallback, as before.
+            "dash_video": _dash.dash_format(video_fmt),
+            "dash_audio": _dash.dash_format(audio_fmt),
+            "clipRoute": route,
         }
         fallback_tries = 0
         candidates = _build_candidates()
@@ -3349,15 +3404,32 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
                 return result
         return None
 
+    # Logged-in profile (Davi 2026-12-29): the person's own
+    # account is the route, first -- no anonymous token is
+    # generated for this profile, ever. Only if the account
+    # itself yields nothing playable do the proof-exempt
+    # anonymous clients run as fallback (still no token: exempt
+    # URLs need no proof and a web token would not unlock them).
+    if account_first:
+        _collect(_account_attempts(purpose), 1)
+        result = _select(1) or _select_rounds(1)
+        if result is not None:
+            result["clipRoute"] = "account"
+            return result
+        print(f"[ClipRoute] account yielded nothing; exempt "
+              f"fallback profile={_auth.profile_id()}", flush=True)
     # Account time is reserved from the first pass, not just
     # gated before the second: collecting every anonymous client
     # on a slow network could eat the whole deadline and the
-    # reserve never ran.
-    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
+    # reserve never ran. (Logged-out profiles have no account to
+    # reserve; logged-in ones already ran it above.)
+    account_reserve_s = (25.0 if _account_attempts(purpose)
+                         and not account_first else 0.0)
     _collect([(name, False) for name in clients], 1,
              reserve_s=account_reserve_s)
     result = _select(1) or _select_rounds(1)
     if result is not None:
+        result["clipRoute"] = route
         return result
     # Second anonymous pass before the account, for bot/auth/
     # network refusals -- including every anonymous candidate URL
@@ -3371,6 +3443,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
                  fresh_identity=True, reserve_s=account_reserve_s)
         result = _select(2) or _select_rounds(2)
         if result is not None:
+            result["clipRoute"] = route
             return result
     # Account reserve when no viable anonymous candidate was found.
     # Anonymous candidates that were all URL-refused, a partial
@@ -3378,7 +3451,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     # above do not block the reserve: selection after collecting
     # the account tries the untried anonymous candidates first
     # (ranked), then the account's, in one fresh budget.
-    if True:
+    if not account_first:
         account_attempts = _account_attempts(purpose) \
             if _remaining() > 0 else []
         if not account_attempts:
@@ -3392,6 +3465,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             _collect(account_attempts, 3)
             result = _select(3) or _select_rounds(3)
             if result is not None:
+                result["clipRoute"] = route
                 return result
     candidates = _build_candidates()
     # No candidate survived. If extraction itself was refused

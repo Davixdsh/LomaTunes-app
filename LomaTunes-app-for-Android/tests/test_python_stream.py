@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "shared/python"))
-from ytdlp import innertube, main, stream, windows_video
+from ytdlp import abuse_limiter, innertube, main, stream, windows_video
 
 VIDEO_URL = "https://www.youtube.com/watch?v=abcdefghijk"
 def _box(name, payload=b""):
@@ -136,6 +136,9 @@ def run_windows(clients, quality="1080p", url_ok=None, token="",
                 account=None, alternate=False, purpose="playback",
                 web_state="disconnected"):
     """clients: {client_name: player dict}; missing clients are empty."""
+    # Davi's clip abuse limiter (50/min) is process-global; each
+    # mocked extraction here is an independent scenario.
+    abuse_limiter.reset_for_tests()
     calls = []
 
     def fake_player(_video_id, client_name, **_kwargs):
@@ -290,15 +293,15 @@ class WindowsSelectionTest(unittest.TestCase):
         self.assertTrue(result.attempts)
 
     def test_account_not_called_with_anonymous_candidate(self):
-        # Account is reserve only: a viable anonymous candidate
-        # means the account client never runs (it used to be
-        # collected every time and merely lose the tie).
+        # Davi 2026-12-29: a logged-in profile goes straight
+        # through the person's own account (no anonymous token,
+        # no anonymous clients) when the account yields a clip.
         result, calls = run_windows(
             {"ANDROID_VR": player([muxed(22, 720)])},
             token="token", account=player([muxed(22, 720)]))
-        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER",
-                                 "ANDROID_VR", "IOS", "ANDROID"])
-        self.assertEqual(result["player_client"], "android_vr")
+        self.assertEqual(calls, ["TVHTML5"])
+        self.assertEqual(result["player_client"], "tvhtml5")
+        self.assertEqual(result["clipRoute"], "account")
 
 
     def test_exempt_rotation_producer_covers_refused_visionos(self):
@@ -382,12 +385,9 @@ class WindowsSelectionTest(unittest.TestCase):
                    ("VISIONOS", "IOS_PRODUCER", "ANDROID_VR", "IOS", "ANDROID")}
         result, calls = run_windows(
             clients, token="token", account=player([muxed(22, 720)]))
-        # Anonymous pass, second anonymous pass, account last.
-        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER",
-                                 "ANDROID_VR", "IOS", "ANDROID",
-                                 "IOS_PRODUCER", "VISIONOS",
-                                 "ANDROID_VR", "IOS", "ANDROID",
-                                 "TVHTML5"])
+        # Logged in: the account runs first and yields, so the
+        # anonymous rotation never runs at all.
+        self.assertEqual(calls, ["TVHTML5"])
         self.assertEqual(result["player_client"], "tvhtml5")
         self.assertEqual(result["height"], 720)
 
@@ -431,9 +431,9 @@ class WindowsSelectionTest(unittest.TestCase):
             url_ok=lambda url, _ua: url != refused,
             token="token", account=player([muxed(22, 720)]))
         self.assertEqual(result["player_client"], "tvhtml5")
-        # The second anonymous pass ran before the account.
-        self.assertEqual(calls[-1], "TVHTML5")
-        self.assertEqual(calls.count("ANDROID_VR"), 2)
+        # Logged in: account first; the refused anonymous URL is
+        # never even collected.
+        self.assertEqual(calls, ["TVHTML5"])
 
 
 class FakeResponse:

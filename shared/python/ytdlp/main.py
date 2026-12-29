@@ -116,6 +116,48 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "youtube_auth_set_profile":
             from . import auth
             return auth.set_profile(payload.get("profileId", "principal"))
+        if action == "clip_route_status":
+            # Which route this profile's clip takes (Davi
+            # 2026-12-29): logged in -> the person's own account,
+            # never an anonymous token; logged out -> its own
+            # isolated anonymous token. No credential/token value
+            # ever crosses back in this answer.
+            from . import auth, innertube, po_token
+            logged_in = innertube.clip_logged_in()
+            return {"success": True, "loggedIn": logged_in,
+                    "route": po_token.clip_route(logged_in),
+                    "profileId": auth.profile_id()}
+        if action == "po_token_mint_allowed":
+            # Gate + limiter count before the native isolated
+            # WebView generates anything. Logged in: refused here
+            # too, so no caller can mint for an account profile.
+            from . import auth, innertube, po_token
+            try:
+                allowed = po_token.mint_request_allowed(
+                    auth.profile_id(), innertube.clip_logged_in())
+            except Exception as exc:
+                return {"success": False,
+                        "code": getattr(exc, "code", "CLIP_ABUSE_BLOCKED"),
+                        "error": str(exc)}
+            return {"success": True, "allowed": allowed,
+                    "route": "anonymous-token" if allowed else "account"}
+        if action == "po_token_store":
+            # The native isolated WebView minted for the ACTIVE
+            # profile only; a stale profile id is refused so a
+            # token can never land in another profile's slot.
+            # The token value is never logged or echoed back.
+            from . import auth, po_token
+            if str(payload.get("profileId") or "") != auth.profile_id():
+                return {"success": False, "code": "PROFILE_MISMATCH",
+                        "error": "Token de outro perfil recusado."}
+            stored = po_token.store_minted(
+                auth.profile_id(), payload.get("videoId"),
+                payload.get("token"), payload.get("visitor") or "")
+            return {"success": bool(stored), "stored": bool(stored)}
+        if action == "po_token_forget_profile":
+            from . import po_token
+            po_token.forget_profile(payload.get("profileId"))
+            return {"success": True}
         if action == "youtube_auth_status":
             from . import innertube
             return innertube.account_status()
