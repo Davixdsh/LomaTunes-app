@@ -283,8 +283,12 @@ test('remote MP4 proxy: chunked ranges, exact 200/206, expired status', () => {
   assert.match(src, /resume_background\(\)/);
   assert.match(src, /ResumeOnDispatcher\{dispatcher\}/);
   assert.doesNotMatch(src, /Access-Control-Allow-Origin: \*\\r\\n/);
-  // Proxy logs carry kind/status/bytes/rangeStart only.
-  assert.match(src, /webvideo proxy kind=mp4 status=/);
+  // Proxy logs carry kind/status/bytes/rangeStart only. Kind is
+  // mp4 for the remux/local path and dash-video/dash-audio for
+  // the streaming DASH path, so the log line is built dynamically.
+  assert.match(src, /webvideo proxy kind="\) \+ kind \+/);
+  assert.match(src, /"dash-video"/);
+  assert.match(src, /"dash-audio"/);
   assert.match(src, /rangeStart=/);
   for (const line of src.split('\n')) {
     if (line.includes('player_log::Write')) {
