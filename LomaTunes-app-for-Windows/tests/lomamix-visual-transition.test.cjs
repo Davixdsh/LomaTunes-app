@@ -115,7 +115,10 @@ test('LomaMix Windows adapter: shared hook, layers, same progress', () => {
   assert.match(hook, /Image\.prefetch/);
   assert.match(hook, /mountedRef/);
   const player = read(A + 'src/screens/Player.js');
-  assert.match(player, /nextTrack=\{upcomingQueue\[0\] \|\| null\}/);
+  // Next preview track derives from upcomingQueue[0], with the
+  // settled (square) cover when the clip breaker converted it.
+  assert.match(player, /nextTrack=\{nextDisplayTrack\}/);
+  assert.match(player, /settledArtworkUrl\(upcomingQueue\[0\], 'audio'\)/);
 });
 
 test('Metro resolves PlayerAudioView to the Windows adapter', () => {
