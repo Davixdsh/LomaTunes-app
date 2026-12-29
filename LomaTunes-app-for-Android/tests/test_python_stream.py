@@ -174,7 +174,8 @@ class WindowsSelectionTest(unittest.TestCase):
             "ANDROID_VR": player([muxed(22, 720)]),
             "IOS": player(adaptive=[video_only(136, 480), audio_only()]),
         })
-        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
+        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER", "ANDROID_VR",
+                                 "IOS", "ANDROID"])
         self.assertEqual(result["preparation"], "progressive-mp4")
         self.assertEqual(result["protocol"], "https")
         self.assertEqual(result["ext"], "mp4")
@@ -245,7 +246,7 @@ class WindowsSelectionTest(unittest.TestCase):
     def test_hls_only_rejected(self):
         hls = player(hls="https://rr1---sn-test.googlevideo.com/hls.m3u8?sig=secret")
         result, _ = run_windows({name: hls for name in
-                                 ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")})
+                                 ("VISIONOS", "IOS_PRODUCER", "ANDROID_VR", "IOS", "ANDROID")})
         self.assertEqual(result.code, "WINDOWS_MP4_NOT_FOUND")
         self.assertNotIn("secret", str(result))
 
@@ -295,10 +296,82 @@ class WindowsSelectionTest(unittest.TestCase):
         result, calls = run_windows(
             {"ANDROID_VR": player([muxed(22, 720)])},
             token="token", account=player([muxed(22, 720)]))
-        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS",
-                                 "ANDROID"])
+        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER",
+                                 "ANDROID_VR", "IOS", "ANDROID"])
         self.assertEqual(result["player_client"], "android_vr")
 
+
+    def test_exempt_rotation_producer_covers_refused_visionos(self):
+        # PO-token-exempt principals first: visionos delivers a
+        # 1080p pair whose URL the CDN refuses (the user's 403),
+        # the producer pair from the same round is selected, and
+        # the gated clients are never collected.
+        refused = "https://rr1---sn-test.googlevideo.com/refused137"
+        result, calls = run_windows({
+            "VISIONOS": player(adaptive=[
+                video_only(137, 1080, url=refused), audio_only()]),
+            "IOS_PRODUCER": player(adaptive=[
+                video_only(137, 1080,
+                           url="https://rr1---sn-test.googlevideo.com/p137"),
+                audio_only(url="https://rr1---sn-test.googlevideo.com/p140")]),
+        }, url_ok=lambda url, _ua: url != refused)
+        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER"])
+        self.assertEqual(result["player_client"], "ios_producer")
+        self.assertEqual(result["height"], 1080)
+        self.assertEqual(result["preparation"], "ffmpeg-remux")
+        self.assertIn("youtubeproducer",
+                      result["video_headers"]["User-Agent"])
+
+    def test_rotation_order_exempt_first(self):
+        self.assertEqual(
+            innertube._rotation_clients(),
+            ["VISIONOS", "IOS_PRODUCER", "ANDROID_VR", "IOS",
+             "ANDROID"])
+        self.assertEqual(
+            innertube._rotation_clients(alternate_first=True)[:2],
+            ["IOS_PRODUCER", "VISIONOS"])
+        # Coherent visionos identity: context and UA are one form.
+        visionos = innertube._CLIENTS["VISIONOS"]
+        self.assertEqual(visionos["context"]["deviceModel"],
+                         "RealityDevice17,1")
+        self.assertIn("Safari", visionos["user_agent"])
+        self.assertEqual(innertube._CLIENTS["IOS_PRODUCER"]["id"], "92")
+
+    def test_deep_probe_refuses_mid_file_403(self):
+        # Head opens, range past 1 MiB 403s: not a playable clip.
+        mp4_head = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 64
+        ranges = []
+
+        class Response:
+            status = 206
+            headers = {"Content-Type": "video/mp4",
+                       "Content-Range": "bytes 0-65535/5000000"}
+
+            def read(self, _n=-1):
+                return mp4_head
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def fake_open(request, timeout=None):
+            ranges.append(request.headers.get("Range"))
+            if ranges[-1] and ranges[-1].startswith("bytes=1048576"):
+                raise urllib.error.HTTPError(
+                    request.full_url, 403, "Forbidden", {}, None)
+            return Response()
+
+        with patch.object(innertube, "googlevideo_urlopen",
+                          side_effect=fake_open):
+            ok, status = innertube._url_status(
+                "https://rr1---sn-test.googlevideo.com/v137", "UA",
+                require_mp4=True)
+        self.assertFalse(ok)
+        self.assertEqual(status, 403)
+        self.assertEqual(ranges, ["bytes=0-65535",
+                                  "bytes=1048576-1114111"])
 
     def test_second_pass_then_account_reserve_when_no_candidate(self):
         blocked = {"playabilityStatus": {
@@ -306,13 +379,15 @@ class WindowsSelectionTest(unittest.TestCase):
             "reason": "Sign in to confirm you're not a bot"},
             "streamingData": {}}
         clients = {name: blocked for name in
-                   ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")}
+                   ("VISIONOS", "IOS_PRODUCER", "ANDROID_VR", "IOS", "ANDROID")}
         result, calls = run_windows(
             clients, token="token", account=player([muxed(22, 720)]))
         # Anonymous pass, second anonymous pass, account last.
-        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS",
-                                 "ANDROID", "ANDROID_VR", "VISIONOS",
-                                 "ANDROID", "IOS", "TVHTML5"])
+        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER",
+                                 "ANDROID_VR", "IOS", "ANDROID",
+                                 "IOS_PRODUCER", "VISIONOS",
+                                 "ANDROID_VR", "IOS", "ANDROID",
+                                 "TVHTML5"])
         self.assertEqual(result["player_client"], "tvhtml5")
         self.assertEqual(result["height"], 720)
 
@@ -322,15 +397,16 @@ class WindowsSelectionTest(unittest.TestCase):
             "reason": "Sign in to confirm you're not a bot"},
             "streamingData": {}}
         clients = {name: blocked for name in
-                   ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")}
+                   ("VISIONOS", "IOS_PRODUCER", "ANDROID_VR", "IOS", "ANDROID")}
         result, calls = run_windows(
             clients, token="token", account=player([muxed(22, 720)]),
             purpose="prefetch", web_state="connected")
         self.assertIsInstance(result, innertube.InnerTubeError)
         self.assertEqual(result.code, "INNERTUBE_PROVIDER_BLOCKED")
-        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS",
-                                 "ANDROID", "ANDROID_VR", "VISIONOS",
-                                 "ANDROID", "IOS"])
+        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER",
+                                 "ANDROID_VR", "IOS", "ANDROID",
+                                 "IOS_PRODUCER", "VISIONOS",
+                                 "ANDROID_VR", "IOS", "ANDROID"])
         self.assertNotIn("TVHTML5", calls)
         self.assertNotIn("LOGIN_REQUIRED", str(result))
 
@@ -340,7 +416,7 @@ class WindowsSelectionTest(unittest.TestCase):
             "reason": "Sign in to confirm your age"},
             "streamingData": {}}
         clients = {name: blocked for name in
-                   ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")}
+                   ("VISIONOS", "IOS_PRODUCER", "ANDROID_VR", "IOS", "ANDROID")}
         result, calls = run_windows(
             clients, account=player([muxed(22, 720)]),
             web_state="expired")

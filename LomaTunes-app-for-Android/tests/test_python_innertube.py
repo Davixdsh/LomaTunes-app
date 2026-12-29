@@ -119,9 +119,10 @@ class InnerTubeTest(unittest.TestCase):
             "INNERTUBE_AUTH_REQUIRED")
 
     def test_video_alternate_client_rotates_first(self):
-        # Flip recovery: alternate extraction tries ANDROID_VR (muxed
-        # MP4) before VISIONOS (HLS), and main forwards the flag for
-        # video_stream exactly like audio_stream.
+        # Flip recovery: alternate extraction leads with the other
+        # PO-token-exempt principal (IOS_PRODUCER) before VISIONOS,
+        # and main forwards the flag for video_stream exactly like
+        # audio_stream.
         calls = []
 
         def fake_player(video_id, client, **_kwargs):
@@ -133,7 +134,7 @@ class InnerTubeTest(unittest.TestCase):
                 patch.object(innertube._auth, "access_token", return_value=""):
             result = innertube.get_stream(
                 "abcdefghijk", "video", "720p", alternate_first=True)
-        self.assertEqual(calls[0], "ANDROID_VR")
+        self.assertEqual(calls[0], "IOS_PRODUCER")
         self.assertEqual(result["format_id"], "18")
         with patch.object(stream, "get_video_stream_url",
                           return_value={"success": True}) as video:
@@ -786,7 +787,8 @@ class AnonymousExtractionTest(unittest.TestCase):
                                      "reason": "Sign in to confirm you're not a bot"}}
         sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in to confirm your age"}}
-        by_client = {"VISIONOS": bot, "ANDROID_VR": bot,
+        by_client = {"VISIONOS": bot, "IOS_PRODUCER": bot,
+                     "ANDROID_VR": bot,
                      "IOS": sign_in, "ANDROID": sign_in}
         with patch.object(innertube, "_player",
                           side_effect=lambda _id, client, **_kw: by_client[client]), \
@@ -805,13 +807,15 @@ class AnonymousExtractionTest(unittest.TestCase):
         # before any account: same refusals, fresh identity.
         self.assertEqual(outcomes, [
             ("visionos", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("ios_producer", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
             ("android_vr", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
             ("ios", "INNERTUBE_AUTH_REQUIRED", "auth"),
             ("android", "INNERTUBE_AUTH_REQUIRED", "auth"),
-            ("android_vr", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("ios_producer", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
             ("visionos", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
-            ("android", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("android_vr", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
             ("ios", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("android", "INNERTUBE_AUTH_REQUIRED", "auth"),
             ("account", "account-skipped", "account")])
 
     def test_auth_reported_when_principals_also_demand_it(self):
@@ -865,8 +869,8 @@ class AnonymousExtractionTest(unittest.TestCase):
         self.assertEqual(result["format_id"], "140")
         account.assert_not_called()
         self.assertEqual([fresh for _c, fresh in calls],
-                         [False] * 4 + [True])
-        self.assertEqual(calls[4][0], "ANDROID_VR")
+                         [False] * 5 + [True])
+        self.assertEqual(calls[5][0], "IOS_PRODUCER")
 
     def test_network_refusal_also_gets_second_pass(self):
         calls = []
@@ -908,9 +912,9 @@ class AnonymousExtractionTest(unittest.TestCase):
             with self.assertRaises(innertube.InnerTubeError):
                 innertube.get_stream("abcdefghijk", "audio", "high",
                                      purpose="prefetch")
-        self.assertEqual(len(calls), 8)
+        self.assertEqual(len(calls), 10)
         self.assertEqual([fresh for _c, fresh in calls],
-                         [False] * 4 + [True] * 4)
+                         [False] * 5 + [True] * 5)
         account.assert_not_called()
         token.assert_not_called()
         snapshot.assert_not_called()
@@ -967,8 +971,8 @@ class AnonymousExtractionTest(unittest.TestCase):
                                           "1080p")
         self.assertEqual(result["format_id"], "hls")
         account.assert_not_called()
-        self.assertEqual(calls, ["VISIONOS", "ANDROID_VR", "IOS",
-                                 "ANDROID"])
+        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER",
+                                 "ANDROID_VR", "IOS", "ANDROID"])
 
     def test_final_error_has_no_raw_login_required_text(self):
         sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
@@ -1716,7 +1720,7 @@ class VisionosPlayerHostTest(unittest.TestCase):
         blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in"}}
         with patch.object(innertube, "_player",
-                          side_effect=[hls_only, blocked, blocked, blocked]), \
+                          side_effect=[hls_only, blocked, blocked, blocked, blocked]), \
                 patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
@@ -1881,7 +1885,7 @@ class YouTubeRecommendationSourceTests(unittest.TestCase):
 
 class AlternateAndDeadlineTest(unittest.TestCase):
     def test_alternate_is_truly_different_from_previous(self):
-        # First alternate extraction lands on ANDROID_VR; the next
+        # First alternate extraction lands on IOS_PRODUCER; the next
         # alternate (recovery) must not re-mint that exact
         # client+format when another client can serve it.
         calls = []
@@ -1899,9 +1903,11 @@ class AlternateAndDeadlineTest(unittest.TestCase):
                 "alt12345678", "audio", "high", alternate_first=True)
             second = innertube.get_stream(
                 "alt12345678", "audio", "high", alternate_first=True)
-        self.assertEqual(first["player_client"], "android_vr")
-        self.assertEqual(second["player_client"], "visionos")
-        self.assertEqual(second["format_id"], first["format_id"])
+        self.assertEqual(first["player_client"], "ios_producer")
+        # The refused format is excluded, so the recovery is a
+        # genuinely different route (opus instead of the AAC that
+        # took the 403), never the same client+format re-minted.
+        self.assertNotEqual(second["format_id"], first["format_id"])
 
     def test_cancelled_extraction_is_specific(self):
         with patch.object(innertube, "_player", return_value=PLAYER):

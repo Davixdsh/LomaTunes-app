@@ -11,7 +11,8 @@ the direct CDN stream URL, exactly like the previous extractor did.
 
 Only formats whose URL is delivered ready to play are used. Ciphered
 formats (signatureCipher) are skipped instead of executing player JS;
-client rotation (VISIONOS, then ANDROID_VR) is what supplies direct URLs.
+client rotation (PO-token-exempt VISIONOS/IOS_PRODUCER first)
+is what supplies direct URLs.
 """
 
 import gzip
@@ -33,23 +34,45 @@ _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 # Client identities understood by the internal API. The numeric name is
 # sent as X-YouTube-Client-Name; the string name goes in the JSON context.
 _CLIENTS = {
+    # PO-token-exempt (research 2026-12-29: yt-dlp defaults and
+    # live probes treat visionos as exempt; the guide wiki lags the
+    # code). Identity must be one coherent form -- context, UA and
+    # visitor from the same shape. The previous mix (1.02 context,
+    # RealityDevice14,1, native-app UA) delivered fewer formats
+    # (19 vs 27 measured) and its URLs took googlevideo 403 on the
+    # user's session while the coherent form opened; the same UA
+    # rides the googlevideo requests, as the signed URL is bound
+    # to this client identity.
     "VISIONOS": {
         "id": "101",
         "version": "1.02",
         "user_agent": (
-            "com.google.visionos.youtube/1.02(RealityDevice14,1; U; "
-            "CPU visionOS 25_6_0 like Mac OS X; BR)"
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            "Version/26.0 Safari/605.1.15"
         ),
         "context": {
             "clientName": "VISIONOS",
             "clientVersion": "1.02",
             "deviceMake": "Apple",
-            "deviceModel": "RealityDevice14,1",
+            "deviceModel": "RealityDevice17,1",
             "osName": "visionOS",
-            "osVersion": "25.6.0.23O471",
+            "osVersion": "26.0.23M336",
             "hl": "pt",
             "gl": "BR",
         },
+    },
+    # PO-token-exempt producer client (2026-11): only H.264+AAC
+    # adaptive formats, direct URLs, up to 1080p60 -- exactly the
+    # Windows clip profile. No muxed format; pairs remux locally.
+    "IOS_PRODUCER": {
+        "id": "92", "version": "0.147.945",
+        "user_agent": "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        "context": {"clientName": "IOS_PRODUCER",
+                    "clientVersion": "0.147.945",
+                    "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                    "osName": "iPhone", "osVersion": "18.3.2.22D82",
+                    "hl": "pt", "gl": "BR"},
     },
     "ANDROID_VR": {
         "id": "28",
@@ -1692,6 +1715,7 @@ def _url_status(url: str, user_agent: str, timeout: float = 8.0,
                         ("text/html", "application/json",
                          "application/vnd.apple.mpegurl")):
                     return False, status
+                total = 0
                 if status == 206:
                     match = re.match(
                         r"bytes\s+(\d+)-(\d+)/(\d+|\*)",
@@ -1701,8 +1725,38 @@ def _url_status(url: str, user_agent: str, timeout: float = 8.0,
                         return False, status
                     if match.group(3) != "*" and int(match.group(3)) <= int(match.group(2)):
                         return False, status
+                    if match.group(3) != "*":
+                        total = int(match.group(3))
                 body = response.read(65536)
-                return _media_signature_ok(body, require_mp4), status
+                if not _media_signature_ok(body, require_mp4):
+                    return False, status
+                if require_mp4 and total > 1_572_864:
+                    # Deep proof for clip sides: PO enforcement on
+                    # a gated client serves the first ~1 MiB and
+                    # then 403s, so a head-only probe validated
+                    # candidates that died mid-remux (the 20 s
+                    # failure). One Range read past 1 MiB, same
+                    # UA, inside the same budget, decides.
+                    deep_remaining = probe_deadline - time.monotonic()
+                    if deep_remaining > 0:
+                        deep_request = urllib.request.Request(
+                            url, headers={
+                                "User-Agent": user_agent,
+                                "Range": "bytes=1048576-1114111"})
+                        try:
+                            with googlevideo_urlopen(
+                                    deep_request,
+                                    timeout=deep_remaining) as deep:
+                                deep_status = int(
+                                    getattr(deep, "status", 200) or 200)
+                                deep.read(65536)
+                                if deep_status not in (200, 206):
+                                    return False, deep_status
+                        except urllib.error.HTTPError as exc:
+                            return False, int(exc.code or 0)
+                        except Exception:
+                            return False, 0
+                return True, status
         except urllib.error.HTTPError as exc:
             code = int(exc.code or 0)
             if code in (405, 501) and range_header:
@@ -1765,8 +1819,29 @@ def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
 # (those clients demand sign-in far more often) and must not mask why
 # VISIONOS/ANDROID_VR -- the clients that actually supply playable
 # URLs -- refused.
-_PRINCIPAL_CLIENTS = ("VISIONOS", "ANDROID_VR")
+_PRINCIPAL_CLIENTS = ("VISIONOS", "IOS_PRODUCER", "ANDROID_VR")
 _SECONDARY_CLIENTS = ("IOS", "ANDROID")
+
+
+def _rotation_clients(alternate_first: bool = False):
+    """Anonymous extraction order, PO-token-exempt clients first.
+
+    Measured 2026-12-29 (research + live probes): VISIONOS and
+    IOS_PRODUCER need no proof of origin and open direct MP4 URLs;
+    ANDROID_VR was exempt and is now gated (bot/LOGIN_REQUIRED,
+    kept as a cheap third try); IOS/ANDROID require attestation
+    this app cannot mint, so they are last. TV/web-embedded need
+    login, DRM, JS solving or embeddable-only, so they are not in
+    the anonymous rotation. Alternate/recovery leads with the
+    other exempt principal, a genuinely different identity.
+    """
+    if alternate_first:
+        return ["IOS_PRODUCER", "VISIONOS", "ANDROID_VR",
+                "IOS", "ANDROID"]
+    return ["VISIONOS", "IOS_PRODUCER", "ANDROID_VR",
+            "IOS", "ANDROID"]
+
+
 _ERROR_RANK = {"INNERTUBE_AUTH_REQUIRED": 5, "INNERTUBE_PROVIDER_BLOCKED": 4,
                "INNERTUBE_VIDEO_UNAVAILABLE": 3, "INNERTUBE_FORMAT_NOT_FOUND": 2}
 
@@ -2310,10 +2385,9 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     purpose = _normalize_purpose(purpose)
     max_height = {"360p": 360, "480p": 480, "720p": 720,
                   "1080p": 1080, "1440p": 1440}.get(quality, 1080)
-    clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
-               else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
+    clients = _rotation_clients(alternate_first)
     # Second pass leads with the other principal client.
-    second_clients = ([clients[1], clients[0], clients[3], clients[2]])
+    second_clients = [clients[1], clients[0]] + clients[2:]
     errors = []  # (error, client_name, use_account), ranked at the end
     deferred_video = None  # (result, client_name, use_account, data)
     # Safe per-client diagnostics (client/code/format only -- never
@@ -2737,9 +2811,8 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
         digits = re.sub(r"[^0-9]", "", str(quality or ""))
         max_height = int(digits) if digits in (
             "360", "480", "720", "1080", "1440") else 1080
-    clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
-               else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
-    second_clients = [clients[1], clients[0], clients[3], clients[2]]
+    clients = _rotation_clients(alternate_first)
+    second_clients = [clients[1], clients[0]] + clients[2:]
     errors = []
     attempt_log = []
     muxed, video_only, audio_only = [], [], []
@@ -2802,13 +2875,40 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             return True
         return False
 
+    def _has_exempt_candidate():
+        # Both PO-exempt principals already answered and one of
+        # them delivered a pair at the requested class (cinematic
+        # 1080p is ~818 effective): collecting the gated clients
+        # after that only spends antibot surface and flip latency.
+        # Selection still probes visionos first and falls to the
+        # producer candidate in the same round if its URL is the
+        # refused one. A lone previous-source candidate does not
+        # count on a recovery extraction.
+        threshold = max_height * 3 // 4
+        entries = [entry for entry in muxed + video_only
+                   if entry["client"] in ("VISIONOS", "IOS_PRODUCER")
+                   and _effective_height(entry["fmt"]) >= threshold]
+        if not entries or not (muxed or audio_only):
+            return False
+        if previous is None:
+            return True
+        return any(
+            (entry["client"].lower(),
+             str(entry["fmt"].get("itag", ""))) != previous[:2]
+            for entry in entries)
+
     def _collect(attempts, pass_number, fresh_identity=False,
                  reserve_s=0.0):
         nonlocal attempt_started, next_rank, live_seen
+        collected = 0
         for client_name, use_account in attempts:
             _check_cancelled()
             if _has_perfect_muxed():
                 break
+            if collected >= 2 and not use_account \
+                    and _has_exempt_candidate():
+                break
+            collected += 1
             # Reserve validation time once a candidate is in hand:
             # collecting all four clients used to eat the whole
             # deadline, after which selection discarded the valid
@@ -3379,7 +3479,7 @@ def list_formats(url: str, expected_video_id: str = "") -> List[Dict[str, Any]]:
     video_id = _expected_video_id(url, expected_video_id)
     if not video_id:
         raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
-    for client_name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID"):
+    for client_name in _rotation_clients():
         data = _player(video_id, client_name)
         if _identity_error(data, video_id):
             continue
@@ -3407,7 +3507,7 @@ def get_stream_by_format(url: str, format_id: Any,
     purpose = _normalize_purpose(purpose)
     wanted = str(format_id)
     errors = []  # ranked by _pick_extraction_error, as in get_stream
-    clients = ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"]
+    clients = _rotation_clients()
     deadline_at = _extraction_deadline(
         purpose, deadline, time.monotonic())
 
