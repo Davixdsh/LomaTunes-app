@@ -143,6 +143,14 @@ function sanitizeDetail(detail, depth = 0) {
   if (typeof detail === 'object') {
     const result = {};
     Object.keys(detail).slice(0, MAX_DETAIL_ENTRIES).forEach((key) => {
+      // Extraction attempts carry account as a BOOLEAN (was the
+      // account reserve used?): proof Davi's log must show, not a
+      // credential. Only non-boolean account values redact.
+      if (String(key).toLowerCase() === 'account'
+          && typeof detail[key] === 'boolean') {
+        result[key] = detail[key];
+        return;
+      }
       if (isSensitiveKey(key)) {
         result[key] = '[redacted]';
         return;

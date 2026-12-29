@@ -64,6 +64,7 @@ import {
   prepareInstrumental, getPreparedInstrumental, instrumentalKey,
 } from '../../services/instrumentalService';
 import { scheduleBackgroundWork, PRIORITY } from '../../services/backgroundWorkScheduler';
+import { findStudioAudioForFailedClip } from '../../services/studioFallbackService';
 
 const SEEK_MIN_STEP_MS = 5000;
 // Automatic recovery ladder for a refused/expired stream URL: attempt 1 as
@@ -1779,9 +1780,39 @@ export default function usePlayerPlayback({
       const preservedIsClipAudio = Boolean(audioVersionId)
         && trackVideoId(track) !== audioVersionId
         && soundingAudioId !== audioVersionId;
-      const clipAudioOnly = isDirectClipTrack(track)
-        && !officialAudioCounterpart(track);
-      if (requestedMediaType === 'video' && isCurrentChain()
+      // Davi's narrow exception (2026-12-29): only when the clip
+      // really failed and no official ATV counterpart is known,
+      // search the studio version. The clip that failed is the
+      // track itself (direct clip / OMV queue slot without type
+      // stamps -- the BTS 2.0 escape, where clipAudioOnly read
+      // false and the OMV's own audio was labelled "versão de
+      // áudio"). With a counterpart, or an ATV slot whose clip
+      // is the counterpart, the audio identity is already studio
+      // and nothing is searched.
+      const failedClipId = videoResolution?.videoId || trackVideoId(track);
+      const needsStudioSearch = requestedMediaType === 'video'
+        && diagnostic.code !== 'STREAM_VIDEO_NOT_FOUND'
+        && !officialAudioCounterpart(track)
+        && Boolean(failedClipId)
+        && failedClipId === trackVideoId(track);
+      const studio = needsStudioSearch && isCurrentChain()
+        ? await findStudioAudioForFailedClip(track).catch(() => null)
+        : null;
+      if (!isCurrentChain()) return supersededResult(chainId);
+      const fallbackTrack = studio ? {
+        ...track,
+        musicVideoType: 'MUSIC_VIDEO_TYPE_OMV',
+        counterpart: {
+          videoId: studio.videoId,
+          musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+          durationMs: studio.durationSeconds > 0
+            ? studio.durationSeconds * 1000 : 0,
+        },
+      } : track;
+      const clipAudioOnly = needsStudioSearch
+        ? !studio
+        : isDirectClipTrack(track) && !officialAudioCounterpart(track);
+      if (requestedMediaType === 'video' && isCurrentChain() && !studio
           && (Platform.OS !== 'windows' || !videoSourceApplied)
           && preservedEngineTrack?.uri === track?.uri
           && getPlaybackStatus().isLoaded
@@ -1829,8 +1860,16 @@ export default function usePlayerPlayback({
             }),
             shouldPlay: pendingSeek?.shouldPlay ?? desiredPlayingRef.current,
           };
+          if (studio?.durationSeconds > 0
+              && modeSwitchSeekRef.current.positionMs > 0) {
+            // No segmentMap for a searched pair: same position,
+            // clamped inside the studio duration.
+            modeSwitchSeekRef.current.positionMs = Math.min(
+              modeSwitchSeekRef.current.positionMs,
+              Math.max(0, studio.durationSeconds * 1000 - 1000));
+          }
           setVideoSource(null);
-          const recovered = await loadAndPlay(track, 'audio', {
+          const recovered = await loadAndPlay(fallbackTrack, 'audio', {
             retry: true, _chainId: chainId,
             newPlayInstance: opts.newPlayInstance === true,
           });
@@ -2495,11 +2534,40 @@ export default function usePlayerPlayback({
             shouldPlay: desiredPlayingRef.current,
           };
           setVideoSource(null);
-          loadAndPlay(track, 'audio', { retry: true }).then((result) => {
+          // Same authorized studio search as the load-failure
+          // path: clip died after loading, no ATV counterpart
+          // known, and the clip is the track itself.
+          const needsStudio = !officialAudioCounterpart(track)
+            && Boolean(trackVideoId(track))
+            && (videoSource?.clipVideoId === trackVideoId(track)
+              || isDirectClipTrack(track));
+          (needsStudio
+            ? findStudioAudioForFailedClip(track).catch(() => null)
+            : Promise.resolve(null)
+          ).then((studio) => {
+            const fallbackTrack = studio ? {
+              ...track,
+              musicVideoType: 'MUSIC_VIDEO_TYPE_OMV',
+              counterpart: {
+                videoId: studio.videoId,
+                musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+                durationMs: studio.durationSeconds > 0
+                  ? studio.durationSeconds * 1000 : 0,
+              },
+            } : track;
+            if (studio?.durationSeconds > 0
+                && modeSwitchSeekRef.current?.positionMs > 0) {
+              modeSwitchSeekRef.current.positionMs = Math.min(
+                modeSwitchSeekRef.current.positionMs,
+                Math.max(0, studio.durationSeconds * 1000 - 1000));
+            }
+            return loadAndPlay(fallbackTrack, 'audio', { retry: true })
+              .then((result) => ({ result, studio }));
+          }).then(({ result, studio }) => {
             if (result?.success) {
               showRecoveredVideoFallback(
                 diagnostic,
-                isDirectClipTrack(track) && !officialAudioCounterpart(track),
+                needsStudio && !studio,
                 [diagnostic]);
             } else if (videoFallbackKeyRef.current === recoveryKey) {
               // Fallback never landed: re-arm so a later clip
