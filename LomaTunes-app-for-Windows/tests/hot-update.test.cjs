@@ -57,7 +57,7 @@ test('hot update: main app and Android are never eligible', () => {
   assert.match(stub, /isHotUpdateAvailable\(\) \{ return false; \}/);
   const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
   assert.match(profile, /isHotUpdateAvailable\(\) &&/);
-  assert.match(profile, /Pegar arquivos do GitHub/);
+  assert.match(profile, /Verificar atualizações/);
   assert.match(profile, /Reverter atualização/);
   // Native gate: every action refused outside Testing identity.
   const native = read('LomaTunes-app-for-Windows/native/LomaTunesPlayer/HotUpdate.h');
@@ -619,4 +619,32 @@ test('infra: hot workflow triggers, patches and payload verification', () => {
             workflow.indexOf('npm test'),
     'patches must apply before tests/bundle');
   assert.match(workflow, /Payload verified/);
+});
+
+test('native update: decision, PowerShell updater, ask-first UI', () => {
+  const nativeManifest = {
+    format: 1, variant: 'testing', versionDisplay: '0.1.8Testing',
+    nativeFingerprint: 'b'.repeat(64),
+    files: [{path: 'LomaTunesTesting.exe', size: 1, sha256: 'c'.repeat(64)}],
+  };
+  assert.equal(core.decideNativeUpdate({identity, nativeManifest}).kind,
+    'native-update');
+  assert.equal(core.decideNativeUpdate({identity, nativeManifest: {
+    ...nativeManifest, nativeFingerprint: FP,
+  }}).kind, 'up-to-date');
+  assert.equal(core.decideNativeUpdate({identity, nativeManifest: {
+    ...nativeManifest, versionDisplay: '0.1.7Testing',
+  }}).kind, 'up-to-date');
+  const script = read('LomaTunes-app-for-Windows/installer/LomaTunes-NativeUpdate.ps1');
+  assert.match(script, /nativeupdate-testing/);
+  assert.match(script, /Get-FileHash/);
+  assert.match(script, /Rollback|backup/);
+  assert.match(script, /LomaTunesTesting\.exe/);
+  const profile = read('LomaTunes-app-for-Android/src/screens/profile/ProfileActions.js');
+  assert.match(profile, /Verificar atualizações/);
+  assert.match(profile, /Atualizar agora/);
+  assert.match(profile, /Depois/);
+  const workflow = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /Publish Testing native update payload/);
+  assert.match(workflow, /nativeupdate-testing/);
 });

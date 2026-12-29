@@ -290,7 +290,9 @@ export function errorCategory(error) {
  */
 export function sanitizeExtractionAttempts(attempts) {
   if (!Array.isArray(attempts)) return [];
-  return attempts.slice(0, 12).map((attempt) => {
+  // Full ladder (pass1+pass2+account+probes) exceeds 12; cutting
+  // there hid the account-reserve attempts from the diagnosis.
+  return attempts.slice(0, 32).map((attempt) => {
     const clean = {
       client: String(attempt?.client || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40),
       account: attempt?.account === true,
@@ -306,6 +308,11 @@ export function sanitizeExtractionAttempts(attempts) {
     const formatId = String(attempt?.format_id || attempt?.formatId || '')
       .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20);
     if (formatId) clean.formatId = formatId;
+    const pass = Number(attempt?.pass) || 0;
+    if (pass) clean.pass = pass;
+    const reason = String(attempt?.reason || '')
+      .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    if (reason) clean.reason = reason;
     return clean;
   }).filter((attempt) => attempt.client || attempt.outcome);
 }

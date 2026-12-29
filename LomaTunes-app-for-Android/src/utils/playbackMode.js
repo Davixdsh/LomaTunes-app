@@ -340,3 +340,32 @@ export function createBufferingOverlayTracker({
     get firstFrameReady() { return firstFrameReady; },
   };
 }
+
+/**
+ * Position a failed clip load falls back to in audio.
+ * Only a same-track flip (pending mode-switch seek, or the
+ * engine still holding THIS track) keeps the sounding
+ * position. A queue advance / fresh selection whose clip
+ * extraction fails starts the audio at 0 -- reusing
+ * positionRef there dropped the NEXT song at the previous
+ * song's timestamp (Davi 2026-12-28: next clip, same 403,
+ * same part of the song).
+ */
+export function videoFallbackPositionMs({
+  pendingSeekPositionMs = null,
+  autoplay = false,
+  sameEngineTrack = false,
+  currentPositionMs = 0,
+} = {}) {
+  if (Number.isFinite(pendingSeekPositionMs)
+      && pendingSeekPositionMs >= 0) {
+    return pendingSeekPositionMs;
+  }
+  if (autoplay || !sameEngineTrack) return 0;
+  return Math.max(0, Number(currentPositionMs) || 0);
+}
+
+/** Video id of the studio-audio version of a track, if known. */
+export function audioIdentityVideoId(track) {
+  return historyIdentityFields(track, 'audio', null).audioVideoId;
+}

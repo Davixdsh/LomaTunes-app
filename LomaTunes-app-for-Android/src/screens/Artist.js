@@ -441,13 +441,18 @@ export default function ArtistScreen({ navigation, route }) {
               <Text style={styles.backText}>‹ Voltar</Text>
             </TouchableOpacity>
           </Focusable>
-          <View style={styles.heroText}>
-            <Text style={styles.name}>{displayName}</Text>
-            {!!listenersText && (
-              <Text style={styles.listeners}>{listenersText}</Text>
-            )}
-          </View>
         </View>
+      </View>
+
+      {/* Name/listeners in flow above the description, not in
+          the hero overlay: inside the absolute overlay over the
+          Fabric backdrop the name did not paint on Windows
+          (Davi 2026-12-28, name missing above description). */}
+      <View style={styles.heroText}>
+        <Text style={styles.name}>{displayName}</Text>
+        {!!listenersText && (
+          <Text style={styles.listeners}>{listenersText}</Text>
+        )}
       </View>
 
       {!!description && (
@@ -622,7 +627,7 @@ const styles = StyleSheet.create({
   // Name/listeners stay aligned with the capped text column
   // below while the photo itself bleeds full width.
   heroText: {
-    paddingHorizontal: 24, paddingBottom: 18, zIndex: 2,
+    paddingHorizontal: 24, paddingTop: 16, paddingBottom: 2,
     width: '100%', maxWidth: 1500, alignSelf: 'center',
   },
   name: { color: '#fff', fontSize: 40, fontWeight: 'bold' },

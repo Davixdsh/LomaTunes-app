@@ -98,6 +98,9 @@ class InnerTubeTest(unittest.TestCase):
         attempts = ctx.exception.attempts
         self.assertTrue(attempts)
         for attempt in attempts:
+            if attempt["outcome"] == "account-skipped":
+                self.assertEqual(attempt["reasonCategory"], "account")
+                continue
             self.assertEqual(attempt["playabilityStatus"],
                              "LOGIN_REQUIRED")
             self.assertEqual(attempt["reasonCategory"], "bot")
@@ -808,7 +811,8 @@ class AnonymousExtractionTest(unittest.TestCase):
             ("android_vr", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
             ("visionos", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
             ("android", "INNERTUBE_AUTH_REQUIRED", "auth"),
-            ("ios", "INNERTUBE_AUTH_REQUIRED", "auth")])
+            ("ios", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("account", "account-skipped", "account")])
 
     def test_auth_reported_when_principals_also_demand_it(self):
         sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",

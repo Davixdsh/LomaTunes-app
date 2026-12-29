@@ -14,7 +14,9 @@ import NativeLomaTunesPython from '../specs/NativeLomaTunesPython';
 import appIdentity from '../appIdentity.json';
 import {
   HOTUPDATE_MANIFEST_URL,
+  NATIVEUPDATE_MANIFEST_URL,
   decideUpdate,
+  decideNativeUpdate,
   hotUpdateFileUrl,
   isTextHotUpdatePath,
   sha256Bytes,
@@ -175,8 +177,8 @@ export async function checkAndApplyHotUpdate(onStatus = () => {}) {
     onStatus(decision.reason === 'newer-base'
       ? 'O pacote publicado é para um instalador mais novo: ' +
         'instale a nova versão de teste (build) primeiro.'
-      : 'Mudou código nativo ou dependência: precisa de uma nova ' +
-        'versão de teste (build), atualização quente não basta.');
+      : 'Mudou código nativo: use Verificar atualizações para a ' +
+        'atualização nativa pelo GitHub.');
     return decision;
   }
   if (decision.kind === 'up-to-date') {
@@ -233,6 +235,69 @@ export async function checkAndApplyHotUpdate(onStatus = () => {}) {
   onStatus(`Atualizado para ${decision.remote.sourceCommit.slice(0, 7)} ` +
     `(${downloads.length} arquivo(s)). Reinicie para aplicar.`);
   return {...decision, kind: 'applied'};
+}
+
+/**
+ * "Verificar atualizações": check native + JS + Python, apply
+ * NOTHING. Returns {kind:'native-update'|'update'|'up-to-date'|
+ * 'unavailable', label} and the Profile asks the user first.
+ * Native wins: its payload carries the matching JS/Python base,
+ * and the PowerShell updater clears the stale hot copy.
+ */
+export async function checkForUpdates(onStatus = () => {}) {
+  if (!isHotUpdateAvailable()) return {kind: 'unavailable'};
+  onStatus('Verificando atualizações no GitHub…');
+  let nativeDecision = {kind: 'unavailable'};
+  try {
+    const r = await fetch(NATIVEUPDATE_MANIFEST_URL, {cache: 'no-store'});
+    if (r.ok) {
+      nativeDecision = decideNativeUpdate({
+        identity: appIdentity, nativeManifest: await r.json(),
+      });
+    }
+  } catch (e) { /* native payload optional; JS check still runs */ }
+  if (nativeDecision.kind === 'native-update') {
+    return {
+      ...nativeDecision,
+      label: `Atualização nativa ${nativeDecision.remote.versionDisplay} ` +
+        'disponível (programa, JS e Python). O aplicativo fecha, ' +
+        'atualiza e reabre. Atualizar agora?',
+    };
+  }
+  const response = await fetch(HOTUPDATE_MANIFEST_URL, {cache: 'no-store'});
+  if (!response.ok) throw new Error(`GitHub respondeu ${response.status}`);
+  const remoteManifest = await response.json();
+  const status = await getHotUpdateStatus();
+  const decision = decideUpdate({
+    identity: appIdentity,
+    localManifest: status?.localManifest ?? null,
+    remoteManifest,
+  });
+  if (decision.kind === 'update') {
+    return {
+      ...decision,
+      label: `Atualização ${decision.remote.versionDisplay || ''} ` +
+        'disponível (JS e Python). Atualizar agora?',
+    };
+  }
+  if (decision.kind === 'needs-build') {
+    return {
+      kind: 'up-to-date',
+      label: 'Há código novo, mas a atualização nativa ainda não ' +
+        'foi publicada. Tente de novo mais tarde.',
+    };
+  }
+  return {kind: 'up-to-date', label: 'Você já está na versão mais recente.'};
+}
+
+/** Apply a checked update after the user confirmed. */
+export async function applyCheckedUpdate(decision, onStatus = () => {}) {
+  if (decision?.kind === 'native-update') {
+    onStatus('Abrindo o atualizador nativo… o aplicativo vai fechar e reabrir.');
+    await native('launchNativeUpdate');
+    return {kind: 'native-launched'};
+  }
+  return checkAndApplyHotUpdate(onStatus);
 }
 
 export async function rollbackHotUpdate(onStatus = () => {}) {

@@ -18,6 +18,9 @@
 const HOTUPDATE_BASE =
   'https://raw.githubusercontent.com/Davixdsh/LomaTunes-app/hotupdate-testing/';
 const HOTUPDATE_MANIFEST_URL = HOTUPDATE_BASE + 'manifest.json';
+const NATIVEUPDATE_MANIFEST_URL =
+  'https://raw.githubusercontent.com/Davixdsh/LomaTunes-app/' +
+  'nativeupdate-testing/native-manifest.json';
 
 // Payload limits are a contract between the publisher
 // (scripts/hotupdate-manifest.mjs imports these exact values and
@@ -357,9 +360,39 @@ function describeInstalledHotUpdate(status, versionDisplay) {
   return `Arquivos em uso: atualização quente ${version}(${commit})${published}`;
 }
 
+/**
+ * Native payload decision: a Testing native manifest newer than
+ * the installed base whose fingerprint differs means binaries
+ * changed and the PowerShell native updater can take it. Same
+ * fingerprint = already on that native; older/equal = ignore.
+ */
+function decideNativeUpdate({identity, nativeManifest}) {
+  if (!identity || identity.testing !== true) {
+    return {kind: 'unavailable', reason: 'not-testing'};
+  }
+  const m = nativeManifest;
+  if (!m || m.format !== 1 || m.variant !== 'testing'
+      || !isSha256(m.nativeFingerprint)
+      || !Array.isArray(m.files) || m.files.length === 0) {
+    return {kind: 'unavailable', reason: 'native-manifest-invalid'};
+  }
+  if (m.nativeFingerprint === identity.nativeFingerprint) {
+    return {kind: 'up-to-date', reason: 'same-native', remote: m};
+  }
+  const remoteVersion = parseVersionParts(m.versionDisplay);
+  const baseVersion = parseVersionParts(identity.baseVersionDisplay);
+  if (!remoteVersion || !baseVersion
+      || compareVersionParts(remoteVersion, baseVersion) <= 0) {
+    return {kind: 'up-to-date', reason: 'native-not-newer', remote: m};
+  }
+  return {kind: 'native-update', remote: m};
+}
+
 module.exports = {
   HOTUPDATE_BASE,
   HOTUPDATE_MANIFEST_URL,
+  NATIVEUPDATE_MANIFEST_URL,
+  decideNativeUpdate,
   HOTUPDATE_LIMITS,
   isAllowedHotUpdatePath,
   isTextHotUpdatePath,

@@ -186,6 +186,14 @@ $updaterSrc = Join-Path $root 'installer\LomaTunes-Update.ps1'
 if (-not (Test-Path $updaterSrc)) { throw "Delta updater missing: $updaterSrc" }
 Copy-Item $updaterSrc (Join-Path $DistributionDir 'LomaTunes-Update.ps1') -Force
 Write-Host "Delta updater shipped: LomaTunes-Update.ps1 ($((Get-Item $updaterSrc).Length) bytes)"
+# Testing native updater (GitHub PowerShell): shipped in both
+# trees here; the workflow removes it from main and removes the
+# main delta updater from Testing, so each identity carries only
+# its own updater.
+$nativeUpdaterSrc = Join-Path $root 'installer\LomaTunes-NativeUpdate.ps1'
+if (-not (Test-Path $nativeUpdaterSrc)) { throw "Native updater missing: $nativeUpdaterSrc" }
+Copy-Item $nativeUpdaterSrc (Join-Path $DistributionDir 'LomaTunes-NativeUpdate.ps1') -Force
+Write-Host "Native updater shipped: LomaTunes-NativeUpdate.ps1 ($((Get-Item $nativeUpdaterSrc).Length) bytes)"
 
 # Required files, at the exact paths the native code resolves.
 $required = @(

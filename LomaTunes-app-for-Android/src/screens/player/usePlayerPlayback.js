@@ -40,6 +40,8 @@ import {
   setStickyMediaType,
   isSpuriousFinish,
   classifyPlaybackStatus,
+  videoFallbackPositionMs,
+  audioIdentityVideoId,
 } from '../../utils/playbackMode';
 import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../../services/diagnosticsService';
 import {
@@ -945,6 +947,14 @@ export default function usePlayerPlayback({
     }
     // Milestone of the total time until playback starts ([TOTAL] diagnostics).
     const loadStartedAtMono = monotonicNowMs();
+    // Engine identity BEFORE this load overwrites it: a failed
+    // clip load may only keep the sounding position when the
+    // engine still holds THIS track (a flip). On a queue
+    // advance positionRef is the PREVIOUS song's timestamp and
+    // the fallback dropped the next song at that same part.
+    const engineTrackAtLoadStart = getCurrentTrack();
+    const sameEngineTrackAtLoadStart = Boolean(track?.uri)
+      && engineTrackAtLoadStart?.uri === track.uri;
     if (!isRetry) hasRetriedRef.current = 0;
 
     // Central identification: ONE query defines artist + title for
@@ -1611,6 +1621,7 @@ export default function usePlayerPlayback({
           return await loadAndPlay(track, 'video', {
             retry: true, alternateVideo: true,
             excludedVideoId: opts.excludedVideoId,
+            autoplay: opts.autoplay === true,
             directVideo: opts.directVideo,
             newPlayInstance: opts.newPlayInstance === true,
             attempts, cacheInvalidated: true, _chainId: chainId,
@@ -1630,6 +1641,7 @@ export default function usePlayerPlayback({
           return await loadAndPlay(track, 'video', {
             retry: true, alternateVideo: true,
             excludedVideoId: opts.excludedVideoId,
+            autoplay: opts.autoplay === true,
             directVideo: opts.directVideo,
             newPlayInstance: opts.newPlayInstance === true,
             attempts, cacheInvalidated: true, _chainId: chainId,
@@ -1641,6 +1653,7 @@ export default function usePlayerPlayback({
           return await loadAndPlay(track, 'video', {
             retry: true, remoteVideo: true,
             excludedVideoId: opts.excludedVideoId,
+            autoplay: opts.autoplay === true,
             directVideo: opts.directVideo,
             newPlayInstance: opts.newPlayInstance === true,
             attempts, cacheInvalidated: true, _chainId: chainId,
@@ -1723,9 +1736,29 @@ export default function usePlayerPlayback({
 
       // FALLBACK: If switching to VIDEO failed, try going back to AUDIO.
       // This avoids leaving the Player without media when the video is not found.
+      const preservedEngineTrack = getCurrentTrack();
+      const audioVersionId = audioIdentityVideoId(track);
+      // The preserved source only counts as "the audio version"
+      // when it IS that version. A direct clip track whose
+      // engine source is the clip itself was preserved and
+      // labelled audio while the videoclip's own audio kept
+      // sounding (Davi 2026-12-28); with an official audio
+      // counterpart known, fall through to the reload below,
+      // which loads the studio audio. Without one, the clip's
+      // audio is the only audio there is -- preserved, but the
+      // diagnostic says so honestly.
+      const soundingAudioId = getActiveAudioSource(track)?.videoId
+        || null;
+      const preservedIsClipAudio = Boolean(audioVersionId)
+        && trackVideoId(track) !== audioVersionId
+        && soundingAudioId !== audioVersionId;
+      const clipAudioOnly = isDirectClipTrack(track)
+        && !officialAudioCounterpart(track);
       if (requestedMediaType === 'video' && isCurrentChain()
           && (Platform.OS !== 'windows' || !videoSourceApplied)
-          && getCurrentTrack()?.uri === track?.uri && getPlaybackStatus().isLoaded) {
+          && preservedEngineTrack?.uri === track?.uri
+          && getPlaybackStatus().isLoaded
+          && !preservedIsClipAudio) {
         // Android has separate audio/video players: audio really is
         // still loaded. Windows has ONE native engine, but when the
         // flip failed during clip search/extraction no video source
@@ -1745,7 +1778,10 @@ export default function usePlayerPlayback({
           setErrorDiagnostic(null);
           setError(diagnostic.message);
         } else {
-          showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+          showPlaybackDiagnostic(withRetryContext(
+            clipAudioOnly
+              ? { ...diagnostic, message: `${diagnostic.message} Tocando o áudio do próprio videoclipe, sem versão de áudio oficial.` }
+              : diagnostic, { attempts }));
         }
         return { success: false, mediaType: 'audio', reason: 'video-failed-audio-preserved', diagnostic, preservedAudio: true, chainId };
       }
@@ -1760,7 +1796,13 @@ export default function usePlayerPlayback({
           // lyrics/cover re-search, no duplicate play signal.
           const pendingSeek = modeSwitchSeekRef.current;
           modeSwitchSeekRef.current = {
-            positionMs: pendingSeek?.audioPositionMs ?? positionRef.current ?? 0,
+            positionMs: videoFallbackPositionMs({
+              pendingSeekPositionMs: pendingSeek?.audioPositionMs
+                ?? pendingSeek?.positionMs ?? null,
+              autoplay: opts.autoplay === true,
+              sameEngineTrack: sameEngineTrackAtLoadStart,
+              currentPositionMs: positionRef.current ?? 0,
+            }),
             shouldPlay: pendingSeek?.shouldPlay ?? desiredPlayingRef.current,
           };
           setVideoSource(null);
@@ -1776,7 +1818,10 @@ export default function usePlayerPlayback({
               setErrorDiagnostic(null);
               setError(diagnostic.message);
             } else {
-              showPlaybackDiagnostic(withRetryContext(diagnostic, { attempts }));
+              showPlaybackDiagnostic(withRetryContext(
+                clipAudioOnly
+                  ? { ...diagnostic, message: `${diagnostic.message} Tocando o áudio do próprio videoclipe, sem versão de áudio oficial.` }
+                  : diagnostic, { attempts }));
             }
             return { success: false, mediaType: 'audio', reason: 'video-failed-audio-restored', diagnostic, chainId };
           }

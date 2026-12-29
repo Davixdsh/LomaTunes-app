@@ -28,6 +28,7 @@ const mode = loadPure('src/utils/playbackMode.js', [
   'preferredQueueMediaType', 'historyIdentityFields', 'isSpuriousFinish',
   'classifyPlaybackStatus', 'createBufferingOverlayTracker',
   'getStickyMediaType', 'setStickyMediaType', 'trackForPlaylistSave',
+  'videoFallbackPositionMs', 'audioIdentityVideoId',
 ]);
 const gateModule = loadPure('src/utils/videoLoadGate.js', [
   'createVideoLoadGate',
@@ -492,4 +493,31 @@ test('review fixes are wired in playback/queue/prefetch/player', () => {
   // 4/15: isLoaded+error rejects; overlay deadline timer.
   assert.match(videoView, /isLoaded\+error \(not playing\) is a refusal/);
   assert.match(videoView, /decision\.retryAfterMs/);
+});
+
+test('failed clip on queue advance falls back to audio at 0, flip keeps position', () => {
+  // Davi 2026-12-28: next clip 403 started at previous song part.
+  assert.equal(mode.videoFallbackPositionMs({
+    autoplay: true, sameEngineTrack: false, currentPositionMs: 95000,
+  }), 0);
+  assert.equal(mode.videoFallbackPositionMs({
+    autoplay: false, sameEngineTrack: false, currentPositionMs: 95000,
+  }), 0);
+  assert.equal(mode.videoFallbackPositionMs({
+    autoplay: false, sameEngineTrack: true, currentPositionMs: 95000,
+  }), 95000);
+  assert.equal(mode.videoFallbackPositionMs({
+    pendingSeekPositionMs: 42000, autoplay: true,
+    sameEngineTrack: false, currentPositionMs: 95000,
+  }), 42000);
+  assert.equal(mode.audioIdentityVideoId(ATV), 'aaaaaaaaaaa');
+  const omvPair = { ...OMV, counterpart: {
+    videoId: 'aaaaaaaaaaa', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+  } };
+  assert.equal(mode.audioIdentityVideoId(omvPair), 'aaaaaaaaaaa');
+  const artist = read('src/screens/Artist.js');
+  // Name in flow above description, not only hero overlay.
+  assert.ok(artist.indexOf('styles.heroText')
+    < artist.indexOf('styles.descriptionBox'));
+  assert.equal((artist.match(/displayName\}/g) || []).length, 1);
 });

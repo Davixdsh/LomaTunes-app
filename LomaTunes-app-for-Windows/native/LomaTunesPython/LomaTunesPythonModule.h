@@ -151,6 +151,48 @@ struct LomaTunesPythonModule {
       }).detach();
       return;
     }
+    if (action == "launchNativeUpdate") {
+      // Native update via the shipped PowerShell updater: it
+      // downloads the native payload from GitHub, verifies hashes,
+      // closes this app, swaps binaries with rollback and restarts.
+      // Testing only, script path fixed next to the exe (never JS).
+      if (!lomatunes_identity::IsTesting()) {
+        promise.Resolve("{\"success\":false}");
+        return;
+      }
+      wchar_t exe[MAX_PATH]{};
+      if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"native update: exe path unknown\"}");
+        return;
+      }
+      std::filesystem::path exeDir =
+          std::filesystem::path(exe).parent_path();
+      std::filesystem::path script =
+          exeDir / L"LomaTunes-NativeUpdate.ps1";
+      std::error_code ec;
+      if (!std::filesystem::exists(script, ec)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"native update script missing\"}");
+        return;
+      }
+      std::wstring commandLine =
+          L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" +
+          script.wstring() + L"\" -AppDir \"" + exeDir.wstring() + L"\"";
+      STARTUPINFOW si{sizeof(si)};
+      PROCESS_INFORMATION pi{};
+      if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr,
+                          FALSE, CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
+                          nullptr, exeDir.wstring().c_str(), &si, &pi)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"native update: CreateProcess failed\"}");
+        return;
+      }
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      promise.Resolve("{\"success\":true}");
+      return;
+    }
     promise.Resolve(lomatunes_hotupdate::HandleAction(action, payloadJson));
   }
 

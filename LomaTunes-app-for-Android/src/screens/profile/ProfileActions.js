@@ -13,7 +13,7 @@ import {
 } from '../../services/recommendationSourceService';
 import { isAudioEngineToggleVisible } from '../../services/audioEngineService';
 import {
-  isHotUpdateAvailable, checkAndApplyHotUpdate,
+  isHotUpdateAvailable, checkForUpdates, applyCheckedUpdate,
   rollbackHotUpdate, restartForHotUpdate, getInstalledHotUpdateLine,
 } from '../../services/hotUpdateService';
 
@@ -56,6 +56,7 @@ export default function ProfileActions({
   const [hotUpdateBusy, setHotUpdateBusy] = useState(false);
   const [hotUpdateRestart, setHotUpdateRestart] = useState(false);
   const [hotUpdateInstalled, setHotUpdateInstalled] = useState('');
+  const [pendingUpdate, setPendingUpdate] = useState(null);
   const refreshHotUpdateInstalled = () => {
     getInstalledHotUpdateLine().then(setHotUpdateInstalled).catch(() => {});
   };
@@ -63,6 +64,23 @@ export default function ProfileActions({
     if (isHotUpdateAvailable()) refreshHotUpdateInstalled();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const checkUpdates = async () => {
+    if (hotUpdateBusy) return;
+    setHotUpdateBusy(true);
+    setPendingUpdate(null);
+    try {
+      const decision = await checkForUpdates(setHotUpdateStatus);
+      setHotUpdateStatus(decision.label || '');
+      if (decision.kind === 'update'
+          || decision.kind === 'native-update') {
+        setPendingUpdate(decision);
+      }
+    } catch (e) {
+      setHotUpdateStatus('Falhou: ' + String(e?.message ?? e));
+    } finally {
+      setHotUpdateBusy(false);
+    }
+  };
   const runHotUpdate = async (action) => {
     if (hotUpdateBusy) return;
     setHotUpdateBusy(true);
@@ -146,12 +164,44 @@ export default function ProfileActions({
             <Text style={styles.infoText}>{hotUpdateInstalled}</Text>
           )}
           <Focusable id="profile-hot-update" group="profile" order={3.8} scrollRef={pageScrollRef}
-            scrollOffsetRef={pageOffsetRef} onPress={() => runHotUpdate(checkAndApplyHotUpdate)}>
+            scrollOffsetRef={pageOffsetRef} onPress={checkUpdates}>
             <TouchableOpacity focusable={false} style={styles.loginButton}
-              onPress={() => runHotUpdate(checkAndApplyHotUpdate)} disabled={hotUpdateBusy}>
-              <Text style={styles.loginButtonText}>Pegar arquivos do GitHub</Text>
+              onPress={checkUpdates} disabled={hotUpdateBusy}>
+              <Text style={styles.loginButtonText}>Verificar atualizações</Text>
             </TouchableOpacity>
           </Focusable>
+          {!!pendingUpdate && (
+            <>
+              <Focusable id="profile-update-now" group="profile" order={3.85} scrollRef={pageScrollRef}
+                scrollOffsetRef={pageOffsetRef} onPress={() => {
+                  const decision = pendingUpdate;
+                  setPendingUpdate(null);
+                  runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus));
+                }}>
+                <TouchableOpacity focusable={false} style={styles.loginButton}
+                  disabled={hotUpdateBusy} onPress={() => {
+                    const decision = pendingUpdate;
+                    setPendingUpdate(null);
+                    runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus));
+                  }}>
+                  <Text style={styles.loginButtonText}>Atualizar agora</Text>
+                </TouchableOpacity>
+              </Focusable>
+              <Focusable id="profile-update-later" group="profile" order={3.87} scrollRef={pageScrollRef}
+                scrollOffsetRef={pageOffsetRef} onPress={() => {
+                  setPendingUpdate(null);
+                  setHotUpdateStatus('Atualização adiada.');
+                }}>
+                <TouchableOpacity focusable={false} style={styles.loginButton}
+                  onPress={() => {
+                    setPendingUpdate(null);
+                    setHotUpdateStatus('Atualização adiada.');
+                  }}>
+                  <Text style={styles.loginButtonText}>Depois</Text>
+                </TouchableOpacity>
+              </Focusable>
+            </>
+          )}
           <Focusable id="profile-hot-update-rollback" group="profile" order={3.9} scrollRef={pageScrollRef}
             scrollOffsetRef={pageOffsetRef} onPress={() => runHotUpdate(rollbackHotUpdate)}>
             <TouchableOpacity focusable={false} style={styles.loginButton}

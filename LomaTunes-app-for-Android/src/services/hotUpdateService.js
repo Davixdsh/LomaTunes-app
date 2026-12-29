@@ -10,5 +10,7 @@ export async function ackHotUpdateBoot() {}
 export async function getHotUpdateStatus() { return null; }
 export async function getInstalledHotUpdateLine() { return ''; }
 export async function checkAndApplyHotUpdate() { return {kind: 'unavailable'}; }
+export async function checkForUpdates() { return {kind: 'unavailable'}; }
+export async function applyCheckedUpdate() { return {kind: 'unavailable'}; }
 export async function rollbackHotUpdate() { return {kind: 'unavailable'}; }
 export async function restartForHotUpdate() {}

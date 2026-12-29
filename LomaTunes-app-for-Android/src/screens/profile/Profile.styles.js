@@ -83,6 +83,7 @@ const styles = StyleSheet.create({
   loginButton: {
     backgroundColor: '#1DB954',
     padding: 15,
+    marginBottom: 12,
     borderRadius: 25,
     alignItems: 'center',
   },

@@ -490,6 +490,9 @@ jobs:
             Set-Content -Path (Join-Path $distDir 'native-fingerprint.json') -Value $fpJson -Encoding utf8
             Write-Host "Installed native fingerprint file: $($fingerprint.Substring(0,12))"
             $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$versionDisplay",'/DTESTING=1')
+          } else {
+            # Main never carries the Testing native updater.
+            Remove-Item (Join-Path $distDir 'LomaTunes-NativeUpdate.ps1') -ErrorAction SilentlyContinue
           }
           # Final distribution manifest over the exact tree being
           # packaged (FFmpeg staged, Testing renamed, fingerprint
@@ -869,6 +872,47 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Write-Host "Published prerelease $tag"
           .\scripts\workflow-timing.ps1 mark publish_end
+
+      # Testing native update payload: distribution binaries (no
+      # Bundle/python-app -- those ride the JS/Python hot update)
+      # published to the nativeupdate-testing branch for the
+      # shipped PowerShell updater. Not a Release; publish=false
+      # Testing rule stands.
+      - name: Publish Testing native update payload
+        if: success() && inputs.app_variant == 'testing' && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
+          $versionDisplay = $hotConfig.versionDisplay
+          $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
+          $dist = (Resolve-Path dist\LomaTunes).Path
+          $payload = Join-Path $env:RUNNER_TEMP 'nativeupdate-dist'
+          if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
+          $filesDir = Join-Path $payload 'files'
+          New-Item -ItemType Directory -Force $filesDir | Out-Null
+          $entries = @()
+          foreach ($item in (Get-ChildItem $dist -Recurse -File)) {
+            $rel = $item.FullName.Substring($dist.Length + 1) -replace '\\', '/'
+            if ($rel -like 'Bundle/*' -or $rel -like 'python-app/*' -or $rel -like 'python/*') { continue }
+            $dest = Join-Path $filesDir ($rel -replace '/', '\')
+            New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
+            Copy-Item $item.FullName $dest -Force
+            $entries += @{ path = $rel; size = $item.Length; sha256 = (Get-FileHash $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
+          }
+          if (-not ($entries | Where-Object { $_.path -eq 'LomaTunesTesting.exe' })) { throw 'Native payload missing exe' }
+          $manifest = @{ format = 1; variant = 'testing'; versionDisplay = $versionDisplay; nativeFingerprint = $fingerprint; sourceCommit = $env:GITHUB_SHA; files = $entries }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $payload 'native-manifest.json') -Encoding utf8
+          Set-Location $payload
+          git init -q -b nativeupdate-testing
+          git config core.autocrlf false
+          git config user.name "Davixdsh"
+          git config user.email "232292695+Davixdsh@users.noreply.github.com"
+          git add -A
+          git commit -q -m "nativeupdate payload $versionDisplay [skip ci]"
+          git push -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" nativeupdate-testing
+          Write-Host "Published nativeupdate-testing payload $versionDisplay ($($entries.Count) files)"
 
       - name: Upload installer artifact
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')

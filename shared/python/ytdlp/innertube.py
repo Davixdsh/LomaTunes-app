@@ -244,6 +244,18 @@ def _account_attempts(purpose: str):
     return attempts
 
 
+def _account_skip_reason(purpose: str) -> str:
+    """Why the account reserve cannot run (diagnostics only)."""
+    if _normalize_purpose(purpose) == "prefetch":
+        return "prefetch"
+    state = _auth.web_session_snapshot()["state"]
+    if state == "expired" and not _auth.access_token():
+        return "expired-session"
+    if state != "connected" and not _auth.access_token():
+        return "no-credential"
+    return ""
+
+
 def _read_json(response) -> Dict[str, Any]:
     """Read a JSON response, honouring gzip when the server sends it.
 
@@ -2504,7 +2516,12 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     if deferred_video is not None:
         # Anonymous candidate in hand: no second pass, no account.
         return _use_deferred(1)
-    if _remaining() > 0 and _retryable_anonymous(errors):
+    # Reserve a slice for the account pass: pass 2 used to be
+    # allowed to consume the whole budget, so the reserve never
+    # ran on a slow network and the final error was the
+    # anonymous 403 with no trace of the account.
+    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
+    if _remaining() > account_reserve_s and _retryable_anonymous(errors):
         result = _run_attempts(
             [(name, False) for name in second_clients], 2,
             fresh_identity=True)
@@ -2517,6 +2534,13 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     # filtered inside _account_attempts).
     account_attempts = _account_attempts(purpose) \
         if _remaining() > 0 else []
+    if not account_attempts:
+        _log_attempt("account", True, "account-skipped",
+                     pass_number=3,
+                     reason=_account_skip_reason(purpose)
+                     or "deadline",
+                     playabilityStatus="",
+                     reasonCategory="account")
     if account_attempts:
         result = _run_attempts(account_attempts, 3)
         if result is not None:
@@ -3203,7 +3227,8 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     # being refused, which is the same antibot answering the CDN.
     # Prefetch gets this pass too (anonymous only, inside its own
     # deadline); it never gets the account.
-    if _remaining() > 0 and (_retryable_anonymous(errors)
+    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
+    if _remaining() > account_reserve_s and (_retryable_anonymous(errors)
                              or refused_sides
                              or unvalidated_anonymous):
         _collect([(name, False) for name in second_clients], 2,
@@ -3219,6 +3244,13 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     # (ranked), then the account's, in one fresh budget.
     if _remaining() > 0:
         account_attempts = _account_attempts(purpose)
+        if not account_attempts:
+            _log_attempt("account", True, "account-skipped",
+                         pass_number=3,
+                         reason=_account_skip_reason(purpose)
+                         or "deadline",
+                         playabilityStatus="",
+                         reasonCategory="account")
         if account_attempts:
             _collect(account_attempts, 3)
             result = _select(3) or _select_rounds(3)
