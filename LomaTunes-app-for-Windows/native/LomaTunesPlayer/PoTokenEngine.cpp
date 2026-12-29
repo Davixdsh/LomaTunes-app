@@ -33,6 +33,18 @@ namespace webview2 = winrt::Microsoft::Web::WebView2::Core;
 constexpr UINT kWakeMessage = WM_APP + 41;
 constexpr UINT_PTR kTimeoutTimer = 1;
 
+// WinRT projection: ExecuteScriptAsync, awaited in order so the
+// bgutils bundle always lands before the mint script that uses it.
+winrt::fire_and_forget InjectScripts(webview2::CoreWebView2 core,
+                                     winrt::hstring bundle,
+                                     winrt::hstring mintScript) {
+  try {
+    co_await core.ExecuteScriptAsync(bundle);
+    co_await core.ExecuteScriptAsync(mintScript);
+  } catch (...) {
+  }
+}
+
 std::wstring Utf8ToWide(const std::string& text) {
   if (text.empty()) return L"";
   const int size = MultiByteToWideChar(
@@ -429,12 +441,10 @@ struct Engine {
               std::string bundle(
                   reinterpret_cast<const char*>(vendor::kBgUtilsJs),
                   vendor::kBgUtilsJsSize);
-              controller.CoreWebView2().ExecuteScript(
-                  winrt::to_hstring(bundle),
-                  [](auto const&, auto const&) {});
-              controller.CoreWebView2().ExecuteScript(
-                  winrt::to_hstring(std::string(kMintScript)),
-                  [](auto const&, auto const&) {});
+              InjectScripts(controller.CoreWebView2(),
+                            winrt::to_hstring(bundle),
+                            winrt::to_hstring(
+                                std::string(kMintScript)));
             } catch (...) {
             }
           });
