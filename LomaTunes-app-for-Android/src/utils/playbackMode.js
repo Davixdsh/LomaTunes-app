@@ -367,5 +367,24 @@ export function videoFallbackPositionMs({
 
 /** Video id of the studio-audio version of a track, if known. */
 export function audioIdentityVideoId(track) {
+  const counterpart = track?.counterpart;
+  const counterpartId = counterpart
+    && VIDEO_ID_PATTERN.test(String(counterpart.videoId || ''))
+    ? String(counterpart.videoId) : '';
+  const counterpartType = String(counterpart?.musicVideoType || '')
+    .toUpperCase();
+  // Direct clip (OMV slot or explicit Clipes pick) with a known
+  // studio-audio counterpart: that counterpart is the audio
+  // version even without an _OMV stamp on the track itself.
+  if (counterpartId && isDirectClipTrack(track)
+      && counterpartId !== trackVideoId(track)
+      && !counterpartType.endsWith('_OMV')) {
+    return counterpartId;
+  }
+  if (VIDEO_ID_PATTERN.test(String(track?.audioVideoId || ''))
+      && isDirectClipTrack(track)
+      && track.audioVideoId !== trackVideoId(track)) {
+    return track.audioVideoId;
+  }
   return historyIdentityFields(track, 'audio', null).audioVideoId;
 }

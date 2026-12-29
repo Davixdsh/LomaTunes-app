@@ -2347,10 +2347,13 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         if error is not None:
             errors.append((error, client_name, bool(use_account)))
 
-    def _run_attempts(attempts, pass_number, fresh_identity=False):
+    def _run_attempts(attempts, pass_number, fresh_identity=False,
+                      reserve_s=0.0):
         """One ladder pass; returns a result dict or None."""
         nonlocal deferred_video, attempt_started, same_as_previous
         for client_name, use_account in attempts:
+            if reserve_s and _remaining() <= reserve_s:
+                break
             if _check_stop():
                 _remember(InnerTubeError(
                     "Extração excedeu o tempo limite", "INNERTUBE_TIMEOUT"),
@@ -2361,11 +2364,12 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
             try:
                 data = (_account_player(
                             video_id, client_name,
-                            timeout=min(12.0, _remaining()))
+                            timeout=min(12.0, max(0.1, _remaining() - reserve_s)))
                         if use_account else _player(
                             video_id, client_name,
                             fresh_identity=fresh_identity,
-                            timeout=min(12.0, _remaining())))
+                            timeout=min(12.0, max(
+                                0.1, _remaining() - reserve_s))))
             except InnerTubeError as exc:
                 _log_attempt(client_name, use_account, exc.code,
                              pass_number=pass_number,
@@ -2414,7 +2418,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                     url_ok, url_status = _url_status(
                         result["url"],
                         _CLIENTS[client_name]["user_agent"],
-                        timeout=min(8.0, _remaining()))
+                        timeout=min(8.0, max(0.1, _remaining() - reserve_s)))
                 if not url_ok:
                     _log_attempt(client_name, use_account, "url-refused",
                                  pass_number=pass_number,
@@ -2524,7 +2528,7 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
     if _remaining() > account_reserve_s and _retryable_anonymous(errors):
         result = _run_attempts(
             [(name, False) for name in second_clients], 2,
-            fresh_identity=True)
+            fresh_identity=True, reserve_s=account_reserve_s)
         if result is not None:
             return result
         if deferred_video is not None:
@@ -2774,7 +2778,8 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             return True
         return False
 
-    def _collect(attempts, pass_number, fresh_identity=False):
+    def _collect(attempts, pass_number, fresh_identity=False,
+                 reserve_s=0.0):
         nonlocal attempt_started, next_rank, live_seen
         for client_name, use_account in attempts:
             _check_cancelled()
@@ -2784,7 +2789,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             # collecting all four clients used to eat the whole
             # deadline, after which selection discarded the valid
             # candidate it already had for lack of probe budget.
-            reserve = 4.0 if _has_candidate() else 0.0
+            reserve = max(reserve_s, 4.0 if _has_candidate() else 0.0)
             if _remaining() <= reserve:
                 if not _has_candidate():
                     errors.append((InnerTubeError(
@@ -3232,7 +3237,7 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
                              or refused_sides
                              or unvalidated_anonymous):
         _collect([(name, False) for name in second_clients], 2,
-                 fresh_identity=True)
+                 fresh_identity=True, reserve_s=account_reserve_s)
         result = _select(2) or _select_rounds(2)
         if result is not None:
             return result
@@ -3242,8 +3247,9 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     # above do not block the reserve: selection after collecting
     # the account tries the untried anonymous candidates first
     # (ranked), then the account's, in one fresh budget.
-    if _remaining() > 0:
-        account_attempts = _account_attempts(purpose)
+    if True:
+        account_attempts = _account_attempts(purpose) \
+            if _remaining() > 0 else []
         if not account_attempts:
             _log_attempt("account", True, "account-skipped",
                          pass_number=3,

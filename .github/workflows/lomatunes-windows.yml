@@ -880,6 +880,7 @@ jobs:
       # Testing rule stands.
       - name: Publish Testing native update payload
         if: success() && inputs.app_variant == 'testing' && (inputs.target == 'installer' || inputs.target == 'all')
+        continue-on-error: true
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -895,7 +896,11 @@ jobs:
           $entries = @()
           foreach ($item in (Get-ChildItem $dist -Recurse -File)) {
             $rel = $item.FullName.Substring($dist.Length + 1) -replace '\\', '/'
-            if ($rel -like 'Bundle/*' -or $rel -like 'python-app/*' -or $rel -like 'python/*') { continue }
+            # Bundle + python-app MUST ride along: appIdentity
+            # (base version + fingerprint) lives in the bundle;
+            # excluding it looped the native update forever over
+            # a stale identity. Only CPython tree stays out.
+            if ($rel -like 'python/*') { continue }
             $dest = Join-Path $filesDir ($rel -replace '/', '\')
             New-Item -ItemType Directory -Force (Split-Path $dest) | Out-Null
             Copy-Item $item.FullName $dest -Force

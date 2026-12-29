@@ -255,7 +255,7 @@ export async function checkForUpdates(onStatus = () => {}) {
         identity: appIdentity, nativeManifest: await r.json(),
       });
     }
-  } catch (e) { /* native payload optional; JS check still runs */ }
+  } catch (e) { nativeDecision = {kind: 'unavailable', reason: 'native-fetch-failed'}; }
   if (nativeDecision.kind === 'native-update') {
     return {
       ...nativeDecision,
@@ -283,8 +283,17 @@ export async function checkForUpdates(onStatus = () => {}) {
   if (decision.kind === 'needs-build') {
     return {
       kind: 'up-to-date',
-      label: 'Há código novo, mas a atualização nativa ainda não ' +
-        'foi publicada. Tente de novo mais tarde.',
+      label: nativeDecision.reason === 'native-fetch-failed'
+        ? 'Há código novo, mas não consegui verificar a ' +
+          'atualização nativa agora. Tente de novo.'
+        : 'Há código novo, mas a atualização nativa ainda não ' +
+          'foi publicada. Tente de novo mais tarde.',
+    };
+  }
+  if (decision.kind !== 'up-to-date') {
+    return {
+      kind: 'up-to-date',
+      label: 'Não consegui verificar atualizações agora. Tente de novo.',
     };
   }
   return {kind: 'up-to-date', label: 'Você já está na versão mais recente.'};

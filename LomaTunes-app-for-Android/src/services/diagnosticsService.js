@@ -136,7 +136,9 @@ function sanitizeDetail(detail, depth = 0) {
   if (typeof detail === 'number' || typeof detail === 'boolean') return detail;
   if (depth > 3) return '[…]';
   if (Array.isArray(detail)) {
-    return detail.slice(0, 12).map((item) => sanitizeDetail(item, depth + 1));
+    // 32: extraction attempt ladders exceed 12 and the account
+    // reserve attempts sit at the tail -- cutting at 12 hid them.
+    return detail.slice(0, 32).map((item) => sanitizeDetail(item, depth + 1));
   }
   if (typeof detail === 'object') {
     const result = {};
