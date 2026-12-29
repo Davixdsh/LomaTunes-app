@@ -675,6 +675,40 @@ export async function youtubeAuthSetProfile(profileId) {
   if (typeof YtDlpModule?.youtubeAuthSetProfile !== 'function') return {success: true};
   return call('youtubeAuthSetProfile', String(profileId || 'principal'));
 }
+// Clip route / anonymous PO token (Davi 2026-12-29). Android's
+// isolated-WebView mint is not built yet (it only proves in Davi's
+// APK), so mintPoTokenNative reports that honestly and extraction
+// proceeds on the proof-exempt clients; route/limiter/storage are
+// shared Python and already live here.
+export async function clipRouteStatus() {
+  if (typeof YtDlpModule?.clipRouteStatus !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('clipRouteStatus');
+}
+export async function poTokenMintAllowed() {
+  if (typeof YtDlpModule?.poTokenMintAllowed !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('poTokenMintAllowed');
+}
+export async function poTokenStore(profileId, videoId, token, visitor) {
+  if (typeof YtDlpModule?.poTokenStore !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('poTokenStore', String(profileId || ''), String(videoId || ''),
+    String(token || ''), String(visitor || ''));
+}
+export async function poTokenForgetProfile(profileId) {
+  if (typeof YtDlpModule?.poTokenForgetProfile !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('poTokenForgetProfile', String(profileId || ''));
+}
+export async function mintPoTokenNative() {
+  return {success: false, code: 'PO_TOKEN_NATIVE_PENDING',
+    error: 'Geração anônima do token ainda não implementada no Android.'};
+}
 export async function youtubeAuthStatus() {
   if (typeof YtDlpModule?.youtubeAuthStatus !== 'function') {
     return sanitizeYouTubeAccountStatus({success: true});

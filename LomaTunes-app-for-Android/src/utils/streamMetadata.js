@@ -94,6 +94,21 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
   };
   const headers = normalizePlayerHeaders(stream.headers || stream.http_headers);
   if (headers) source.headers = headers;
+  // In-flow DASH clip (Davi 2026-12-29): the manifest + the two
+  // signed side URLs/headers ride to the Windows native proxy,
+  // which joins video+audio in Shaka without remux. Android's
+  // expo-av ignores these fields; its clip path is unchanged.
+  if (mediaType === 'video' && stream.dashManifest) {
+    source.dashManifest = String(stream.dashManifest);
+    source.dashVideoUrl = String(stream.dashVideoUrl || '');
+    source.dashAudioUrl = String(stream.dashAudioUrl || '');
+    source.dashVideoHeaders = normalizePlayerHeaders(
+      stream.dashVideoHeaders) || {};
+    source.dashAudioHeaders = normalizePlayerHeaders(
+      stream.dashAudioHeaders) || {};
+    source.preparation = 'dash-stream';
+  }
+  if (stream.clipRoute) source.clipRoute = String(stream.clipRoute);
   // Track identity rides along for the Windows SMTC flyout (volume menu):
   // without it the native DisplayUpdater got empty strings and Windows
   // fell back to showing "LomaTunes.exe". Android's expo-av ignores the

@@ -18,7 +18,7 @@ import { resetMusicPreferencesMemory } from './musicPreferencesService';
 import { resetOfflineMemory, deleteUnreferencedOfflineFiles, getOfflineUsage } from './offlineService';
 import { clearSearchCache } from './searchService';
 import { clearAudioSourceCache } from './audioSourceService';
-import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles } from '../native/YtDlpBridge';
+import { youtubeAuthClearAll, youtubeAuthSetProfile, deleteOfflineFiles, poTokenForgetProfile } from '../native/YtDlpBridge';
 import { clearWebSessionConsent } from './youtubeWebSessionService';
 import { notifyYouTubeAccountChanged } from './youtubeAccountService';
 import { clearPlayerQueueSession } from './playerQueueSession';
@@ -208,6 +208,10 @@ export async function deleteProfile(profileId) {
     // profile when the deleted one was active (before any remount),
     // otherwise back to the profile that stays active.
     await youtubeAuthSetProfile(profileId);
+    // The profile's anonymous PO token/visitor and its isolated
+    // WebView folder go with it (Davi 2026-12-29); other profiles'
+    // tokens and accounts are untouched.
+    await poTokenForgetProfile?.(profileId).catch(() => null);
     const cleared = await youtubeAuthClearAll().catch(() => null);
     if (!cleared || cleared.success === false) failures.push('contas do YouTube');
     await youtubeAuthSetProfile(wasActive ? DEFAULT_PROFILE_ID : previousActiveId)

@@ -169,7 +169,27 @@ function formatAlbumLine(album) {
  * specific code JS uses to restore audio. Unknown metadata passes:
  * signed googlevideo MP4 URLs have no extension.
  */
+function isDashClipSource(source) {
+  // In-flow DASH clip (Davi 2026-12-29): local MPD + separate
+  // AVC/AAC sides joined by Shaka in the WebView2 page. HLS stays
+  // rejected everywhere; DASH is the approved adaptive form.
+  return Boolean(source && source.dashManifest
+    && source.dashVideoUrl && source.dashAudioUrl);
+}
+
 function assertWindowsVideoMp4(source, format, uri, ext, protocol, mimeType) {
+  if (isDashClipSource(source)) {
+    const vcodec = codecOf(source, format, 'vcodec');
+    const acodec = codecOf(source, format, 'acodec');
+    if ((vcodec && !/^(?:avc1|avc3|h264)/.test(vcodec))
+      || (acodec && !/^(?:mp4a|aac)/.test(acodec))) {
+      throw Object.assign(
+        new Error('O videoclipe em fluxo precisa ser H.264/AAC no Windows.'),
+        {code: 'STREAM_INCOMPATIBLE_FORMAT'},
+      );
+    }
+    return;
+  }
   const path = String(uri || '').split(/[?#]/)[0].toLowerCase();
   const protocolText = String(protocol || '').toLowerCase();
   const mimeText = String(mimeType || '').toLowerCase();
@@ -271,6 +291,16 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
     artist: formatArtistLine(source?.artist || initialStatus.artist || ''),
     album: formatAlbumLine(source?.album || initialStatus.album || ''),
     artworkUrl: upgradeArtworkUrl(source?.artworkUrl || source?.thumbnail || initialStatus.artworkUrl || ''),
+    // In-flow DASH sides for the native proxy/Shaka page. Signed
+    // URLs + headers go to the native player only, never logged.
+    ...(isDashClipSource(source) ? {
+      dashManifest: String(source.dashManifest),
+      dashVideoUrl: String(source.dashVideoUrl),
+      dashAudioUrl: String(source.dashAudioUrl),
+      dashVideoHeaders: sanitizeWindowsHeaders(source.dashVideoHeaders),
+      dashAudioHeaders: sanitizeWindowsHeaders(source.dashAudioHeaders),
+      preparation: 'dash-stream',
+    } : {}),
   };
 }
 
@@ -631,7 +661,8 @@ function errorNotificationKey(error) {
 }
 
 module.exports = {
-  buildLoadRequest, normalizeStatus, statusError, statusLoadError, extensionOf, nativeDiagnostics,
+  buildLoadRequest,
+  isDashClipSource, normalizeStatus, statusError, statusLoadError, extensionOf, nativeDiagnostics,
   sanitizeWindowsHeaders, loadingStatus, upgradeArtworkUrl, formatAlbumLine, formatArtistLine,
   assertPlayableMediaUrl, clampProgressUpdateIntervalMillis, clampTimelineMs,
   statusSignature, createStatusDispatchGate, createLoadedLatch,

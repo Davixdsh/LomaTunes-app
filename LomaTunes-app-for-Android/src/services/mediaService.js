@@ -204,6 +204,51 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
   }
 }
 
+// Anonymous PO token for the clip (Davi 2026-12-29), per profile:
+// logged in -> the person's own account route, NO token generated;
+// logged out -> mint in the isolated native WebView and hand it to
+// Python storage for this profile only. Prefetch never mints and
+// never spends the account. A mint failure never blocks the clip:
+// the proof-exempt clients still play in flow, and the log says
+// honestly which route ran. The token value is never logged.
+async function ensureClipPoToken(mediaUrl, purpose) {
+  if (purpose === 'prefetch' || Platform.OS !== 'windows') return;
+  try {
+    const route = await YtDlpBridge.clipRouteStatus?.();
+    if (!route?.success) return;
+    if (route.loggedIn) {
+      logEvent('CLIP_ROUTE', 'Videoclipe pela conta do perfil (sem token anônimo)', {
+        detail: {route: 'account', profileId: route.profileId || null},
+      });
+      return;
+    }
+    const gate = await YtDlpBridge.poTokenMintAllowed?.();
+    if (!gate?.success || gate.allowed !== true) {
+      logEvent('CLIP_ROUTE', 'Token anônimo não gerado (limitador/rota)', {
+        level: 'warn',
+        detail: {route: gate?.route || 'anonymous-token',
+          code: gate?.code || null},
+      });
+      return;
+    }
+    const videoId = (String(mediaUrl).match(/[?&]v=([A-Za-z0-9_-]{11})/) || [])[1] || '';
+    const minted = await YtDlpBridge.mintPoTokenNative?.(
+      route.profileId, videoId, false);
+    if (minted?.success && minted.token) {
+      await YtDlpBridge.poTokenStore?.(
+        route.profileId, videoId, minted.token, minted.visitor || '');
+      logEvent('CLIP_ROUTE', 'Token anônimo gerado no perfil deslogado', {
+        detail: {route: 'anonymous-token', profileId: route.profileId || null},
+      });
+    } else {
+      logEvent('CLIP_ROUTE', 'Token anônimo falhou; clipe segue pelos clientes sem prova', {
+        level: 'warn',
+        detail: {route: 'anonymous-token', code: minted?.code || null},
+      });
+    }
+  } catch (_) { /* route plumbing must never break playback */ }
+}
+
 async function resolveStreamUrl(mediaUrl, type, options) {
   if (!mediaUrl || !/^https?:\/\//i.test(mediaUrl)) return makeStreamFailure({ code: 'STREAM_URL_ERROR', message: 'URL inválida.' }, { stage: 'STREAM_URL', source: 'MEDIA_SERVICE', mediaType: type, method: 'GET' });
   
@@ -240,6 +285,7 @@ async function resolveStreamUrl(mediaUrl, type, options) {
   if (useLocalInnerTube && !preferRemote) {
     try {
       let actualQuality = quality;
+      if (type === 'video') await ensureClipPoToken(mediaUrl, purpose);
       let result = type === 'audio' ? await YtDlpBridge.getAudioStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, purpose }) : await YtDlpBridge.getVideoStream(mediaUrl, quality, { alternateClient: options.alternateClient === true, allowRemux: purpose !== 'prefetch', purpose });
       // Antibot refusal on the clip (Davi 0.7.1, Drunk-Dazed):
       // one contained retry at 720p before giving up to audio.
@@ -272,12 +318,23 @@ async function resolveStreamUrl(mediaUrl, type, options) {
           title: result.title || trackMeta?.title || '',
           artist: cleanArtistName(trackMeta?.artist),
           duration: result.duration || 0,
+          // In-flow DASH sides (Windows clip): createPlaybackSource
+          // forwards them to the native proxy; never logged.
+          ...(result.dashManifest ? {
+            dashManifest: result.dashManifest,
+            dashVideoUrl: result.dashVideoUrl,
+            dashAudioUrl: result.dashAudioUrl,
+            dashVideoHeaders: result.dashVideoHeaders,
+            dashAudioHeaders: result.dashAudioHeaders,
+            preparation: result.preparation,
+          } : {}),
+          ...(result.clipRoute ? {clipRoute: result.clipRoute} : {}),
         };
         currentStreamDiagnostics = describeStreamResult(streamData.url, streamData);
         logEvent('INNERTUBE', `Extração local (${type}) concluída`, {
           level: 'success',
           durationMs: elapsedSince(extractionStartedAt),
-          detail: { operationId: options.operationId, quality, formato: result.ext || null, formatId: result.format_id || null, protocol: result.protocol || null, vcodec: result.vcodec || null, client: result.player_client, attempts: Array.isArray(result.extraction_attempts) ? result.extraction_attempts : [], performanceStage: 'urlExtraction' },
+          detail: { operationId: options.operationId, quality, formato: result.ext || null, formatId: result.format_id || null, protocol: result.protocol || null, preparation: result.preparation || null, clipRoute: result.clipRoute || null, vcodec: result.vcodec || null, client: result.player_client, attempts: Array.isArray(result.extraction_attempts) ? result.extraction_attempts : [], performanceStage: 'urlExtraction' },
         });
         const stored = cacheStream(`${type}:${mediaUrl}:${actualQuality}:${purpose}`, streamData);
         refreshOp?.info('URL renovada armazenada; aguardando player', { stage: 'stored' });

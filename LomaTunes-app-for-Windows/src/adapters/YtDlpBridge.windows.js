@@ -6,6 +6,7 @@
  * Python contract preserved: ytdlp.main.request_json(action, payloadJson).
  */
 import NativeLomaTunesPython from '../specs/NativeLomaTunesPython';
+import NativeLomaTunesPlayer from '../specs/NativeLomaTunesPlayer';
 import {version as packageVersion} from '../../package.json';
 import appIdentity from '../appIdentity.json';
 // Testing builds rewrite appIdentity.json in CI before bundling, so
@@ -629,6 +630,53 @@ function sanitizeTrackList(result) {
 
 export async function youtubeAuthSetProfile(profileId) {
   return request('youtube_auth_set_profile', {profileId: String(profileId || 'principal')});
+}
+// Clip route / anonymous PO token (Davi 2026-12-29): logged-in
+// profile -> the person's own account, never an anonymous token;
+// logged-out profile -> its own isolated token minted in a hidden
+// WebView2 with a per-profile user-data folder (no account
+// cookies). The token value is never logged here.
+export async function clipRouteStatus() {
+  return request('clip_route_status', {});
+}
+export async function poTokenMintAllowed() {
+  return request('po_token_mint_allowed', {});
+}
+export async function poTokenStore(profileId, videoId, token, visitor) {
+  return request('po_token_store', {
+    profileId: String(profileId || ''), videoId: String(videoId || ''),
+    token: String(token || ''), visitor: String(visitor || ''),
+  });
+}
+export async function poTokenForgetProfile(profileId) {
+  // Python forgets the in-memory token/visitor; the native side
+  // deletes the profile's isolated WebView2 folder.
+  const result = await request('po_token_forget_profile',
+    {profileId: String(profileId || '')});
+  try {
+    if (NativeLomaTunesPlayer?.forgetPoTokenProfile) {
+      await NativeLomaTunesPlayer.forgetPoTokenProfile(
+        String(profileId || ''));
+    }
+  } catch (_) { /* Python forget already landed */ }
+  return result;
+}
+export async function mintPoTokenNative(profileId, videoId, loggedIn) {
+  if (!NativeLomaTunesPlayer?.mintPoToken) {
+    return {success: false, code: 'PO_TOKEN_NATIVE_PENDING',
+      error: 'Mint nativo indisponível neste build.'};
+  }
+  try {
+    const raw = await NativeLomaTunesPlayer.mintPoToken(JSON.stringify({
+      profileId: String(profileId || ''),
+      videoId: String(videoId || ''),
+      loggedIn: loggedIn === true,
+    }));
+    return JSON.parse(raw);
+  } catch (e) {
+    return {success: false, code: 'PO_TOKEN_MINT_FAILED',
+      error: String(e?.message ?? e).slice(0, 200)};
+  }
 }
 export async function youtubeAuthStatus() {
   return sanitizeYouTubeAccountStatus(await request('youtube_auth_status', {}));

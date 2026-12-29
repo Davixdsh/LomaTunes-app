@@ -97,6 +97,31 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     @ReactMethod
     fun youtubeAuthStatus(promise: Promise) = request("youtube_auth_status", emptyMap(), promise)
 
+    // Clip route per profile (Davi 2026-12-29): logged in -> the
+    // person's own account, never an anonymous token; logged out ->
+    // its own isolated anonymous token. The token value crosses
+    // only into Python storage and is never logged here.
+    @ReactMethod
+    fun clipRouteStatus(promise: Promise) = request("clip_route_status", emptyMap(), promise)
+
+    @ReactMethod
+    fun poTokenMintAllowed(promise: Promise) = request("po_token_mint_allowed", emptyMap(), promise)
+
+    @ReactMethod
+    fun poTokenStore(profileId: String, videoId: String, token: String, visitor: String, promise: Promise) =
+        request(
+            "po_token_store",
+            mapOf(
+                "profileId" to profileId, "videoId" to videoId,
+                "token" to token, "visitor" to visitor
+            ),
+            promise
+        )
+
+    @ReactMethod
+    fun poTokenForgetProfile(profileId: String, promise: Promise) =
+        request("po_token_forget_profile", mapOf("profileId" to profileId), promise)
+
     @ReactMethod
     fun youtubeAuthStart(promise: Promise) = request("youtube_auth_start", emptyMap(), promise)
 
