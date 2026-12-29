@@ -12,7 +12,8 @@ function loadPure(relative, names) {
 const animation = loadPure('src/utils/lyricsAnimation.js', [
   'LYRICS_ANIMATION', 'resolveLyricsAnimation', 'lineVisualTarget',
   'cascadeForDistance', 'anchoredScrollOffset', 'interludeAt', 'interludeGaps',
-  'wordEmphasisIntervals', 'wordEmphasisAt',
+  'wordEmphasisIntervals', 'wordEmphasisAt', 'wordEmphasisSpread', 'wordEmphasisStrength',
+  'wordEmphasisLayout',
 ]);
 const preferences = loadPure('src/utils/lyricsPreferences.js', [
   'normalizeLyricsDisplay',
@@ -168,6 +169,99 @@ test('inferred word level and fabricated line ends do not qualify', () => {
   assert.deepEqual(animation.interludeGaps(fabricated), []);
 });
 
+test('long lifted word spreads neighbours instead of overlapping them', () => {
+  const spread = animation.wordEmphasisSpread;
+  // Short word: growth fits inside the real space margin, nobody moves.
+  assert.deepEqual(spread({ wordWidth: 60, spaceWidth: 9 }), { scale: 1.11, spreadPx: 0 });
+  // Long word (300px, 9px spaces): grows 16.5px per side, so
+  // neighbours slide 16.5 - 9 + 3 (kept gap) = 10.5px away.
+  const long = spread({ wordWidth: 300, spaceWidth: 9 });
+  assert.ok(Math.abs(long.scale - 1.11) < 1e-9);
+  assert.ok(Math.abs(long.spreadPx - 10.5) < 1e-9);
+  // Row with almost no slack: spread is capped by the room and the
+  // scale gives way, so expansion never exceeds the measured room.
+  const tight = spread({ wordWidth: 300, spaceWidth: 9, maxExpansionPx: 8 });
+  assert.equal(tight.spreadPx, 2);
+  assert.ok(Math.abs((300 * (tight.scale - 1)) / 2 - 8) < 1e-9);
+  assert.ok(tight.scale < 1.11 && tight.scale > 1);
+  // No room at all: no growth, no spread, no overlap.
+  assert.deepEqual(
+    spread({ wordWidth: 300, spaceWidth: 9, maxExpansionPx: 0 }),
+    { scale: 1, spreadPx: 0 },
+  );
+  // Unmeasured word keeps the calibrated default until layout lands.
+  assert.deepEqual(spread({}), { scale: 1.11, spreadPx: 0 });
+  assert.deepEqual(spread({ wordWidth: 0, spaceWidth: 9 }), { scale: 1.11, spreadPx: 0 });
+});
+
+test('asymmetric layout: left-aligned rows spread toward the free side', () => {
+  const layout = animation.wordEmphasisLayout;
+  // Middle of a left-aligned row: no left slack beyond borrowed
+  // padding, plenty on the right. Full scale is kept by shifting the
+  // word right and spreading neighbours asymmetrically.
+  const middle = layout({
+    wordWidth: 300, spaceWidth: 9, targetScale: 1.11,
+    hasLeft: true, hasRight: true,
+    slackLeftPx: 8, slackRightPx: 200, edgeLeftPx: 200, edgeRightPx: 300,
+  });
+  assert.ok(Math.abs(middle.scale - 1.11) < 1e-9);
+  assert.ok(middle.spreadLeftPx <= 8 && middle.spreadRightPx <= 14);
+  assert.ok(middle.wordShiftPx > 0);
+  // Kept gap on both sides: space + spread +/- shift - expansion >= 3.
+  const expansion = (300 * (middle.scale - 1)) / 2;
+  assert.ok(9 + middle.spreadLeftPx + middle.wordShiftPx - expansion >= 3 - 1e-9);
+  assert.ok(9 + middle.spreadRightPx - middle.wordShiftPx - expansion >= 3 - 1e-9);
+  // First word of a left-aligned row keeps its scale (regression:
+  // the symmetric model zeroed it).
+  const first = layout({
+    wordWidth: 60, spaceWidth: 9, targetScale: 1.11,
+    hasLeft: false, hasRight: true,
+    slackRightPx: 200, edgeLeftPx: 8, edgeRightPx: 400,
+  });
+  assert.ok(Math.abs(first.scale - 1.11) < 1e-9);
+  // Long word alone in its row: bounded only by the edges.
+  const alone = layout({
+    wordWidth: 600, spaceWidth: 9, targetScale: 1.11,
+    edgeLeftPx: 100, edgeRightPx: 100,
+  });
+  assert.ok(Math.abs(alone.scale - 1.11) < 1e-9);
+  assert.equal(alone.spreadLeftPx + alone.spreadRightPx, 0);
+  // Truly tight both sides: scale gives way, gaps still kept.
+  const tight = layout({
+    wordWidth: 300, spaceWidth: 9, targetScale: 1.11,
+    hasLeft: true, hasRight: true,
+    slackLeftPx: 0, slackRightPx: 0, edgeLeftPx: 160, edgeRightPx: 160,
+  });
+  assert.ok(tight.scale > 1 && tight.scale < 1.11);
+  const tightExpansion = (300 * (tight.scale - 1)) / 2;
+  assert.ok(9 + tight.spreadLeftPx + tight.wordShiftPx - tightExpansion >= 3 - 1e-6);
+  assert.ok(9 + tight.spreadRightPx - tight.wordShiftPx - tightExpansion >= 3 - 1e-6);
+});
+
+test('emphasis strength follows real duration, last word a little more, never random', () => {
+  const strength = animation.wordEmphasisStrength;
+  const just = strength(501, false);
+  const held = strength(1000, false);
+  const long = strength(3000, false);
+  // Visible at the threshold, stronger held, flattened at the cap.
+  assert.ok(just.scale > 1.04 && just.scale < 1.06);
+  assert.ok(held.scale > just.scale && held.liftPx > just.liftPx);
+  assert.ok(Math.abs(long.scale - 1.11) < 1e-9);
+  assert.equal(strength(10000, false).scale, long.scale);
+  // Last word of the line: extra, still under the hard cap.
+  assert.ok(strength(300, true).scale > strength(300, false).scale);
+  assert.ok(strength(3000, true).scale <= animation.LYRICS_ANIMATION.wordMaxScale);
+  assert.ok(strength(3000, true).liftPx <= 5);
+  assert.deepEqual(strength(0, false), { scale: 1, liftPx: 0 });
+  // Intervals carry the duration-derived strength.
+  const intervals = animation.wordEmphasisIntervals([
+    { segments: [{ text: 'held', startMs: 0, endMs: 1600 }] },
+    { segments: [{ text: 'end', startMs: 1600, endMs: 1900 }] },
+  ], 'word', true);
+  assert.ok(intervals[0].scale > intervals[1].scale || intervals[1].isLastWord);
+  assert.ok(intervals.every((item) => item.liftPx > 0));
+});
+
 test('renderer contract: shared JS, real TV detection, no new animation dependency', () => {
   const view = readSrc('src/components/LyricsView.js');
   const lines = readSrc('src/components/LyricsLines.js');
@@ -181,6 +275,9 @@ test('renderer contract: shared JS, real TV detection, no new animation dependen
   // hardcoded 1 that would silently drop the active-line emphasis.
   assert.match(lines, /outputRange: \[inactive\.scale, activeTarget\.scale\]/);
   assert.match(karaoke, /wordEmphasisIntervals\(words, syncLevel, declaredWordTiming\)/);
+  // Neighbour spread is transform-only and same-visual-row only.
+  assert.match(karaoke, /wordEmphasisLayout\(\{/);
+  assert.match(karaoke, /Math\.abs\(mine\.y - theirs\.y\) > 2/);
   for (const source of [view, lines, karaoke]) {
     assert.doesNotMatch(source, /react-native-reanimated|@shopify\/react-native-skia/);
   }
