@@ -212,7 +212,7 @@ test('no fixed quiet window anywhere in the lyrics path', () => {
 
 test('lyrics rows do not animate opacity on mount; frame gaps are diagnosed', () => {
   const lines = read(A + 'src/components/LyricsLines.js');
-  assert.match(lines, /shownTargetRef\.current === target\) return undefined/);
+  assert.match(lines, /shownRef\.current === signature\) return undefined/);
   const karaoke = read(A + 'src/components/LyricsKaraoke.js');
   assert.match(karaoke, /Karaokê: intervalos de quadro/);
   assert.match(karaoke, /over50/);

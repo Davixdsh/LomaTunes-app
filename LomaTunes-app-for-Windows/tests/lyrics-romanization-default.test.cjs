@@ -23,7 +23,7 @@ test('romanization is off by default for new profiles / no stored preference', (
   assert.equal(normalizeLyricsDisplay({script: 'invalid'}).script, 'original');
   // Other display defaults are unchanged.
   assert.deepEqual({...normalizeLyricsDisplay()},
-    {fontScale: 1, contrast: 'normal', script: 'original', language: 'auto'});
+    {fontScale: 1, contrast: 'normal', script: 'original', language: 'auto', subtleAnimation: false, showTranslation: false});
 });
 
 test('explicit stored romanization choice is preserved', () => {

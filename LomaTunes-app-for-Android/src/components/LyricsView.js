@@ -33,6 +33,7 @@ import {
   ScrollView,
   ActivityIndicator,
   AccessibilityInfo,
+  Platform,
   useWindowDimensions,
 } from 'react-native';
 
@@ -44,6 +45,12 @@ import { reanchorPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout, lyricsFontSize } from '../utils/adaptiveLayout';
 import { activeLineIndex, karaokeDisplayPosition } from '../services/lyricsEngine';
 import { SyncedLines, CreditLine } from './LyricsLines';
+import {
+  anchoredScrollOffset,
+  interludeAt,
+  interludeGaps,
+  resolveLyricsAnimation,
+} from '../utils/lyricsAnimation';
 import { lyricsViewStyles as styles } from './LyricsView.styles';
 
 const RETRY_CENTER_ATTEMPTS = 5;
@@ -64,12 +71,26 @@ const LyricsView = forwardRef(function LyricsView(
 ) {
   const { width, height } = useWindowDimensions();
   const adaptiveLayout = getAdaptiveLayout(width, height);
-  const isTV = adaptiveLayout.playerSideBySide;
+  const sideBySide = adaptiveLayout.playerSideBySide;
+  // Real device detection for the reduced TV mode. A wide Windows
+  // window is side-by-side layout, not a television.
+  const isTV = Platform.OS === 'android' && Platform.isTV === true;
   const scrollRef = useRef(null);
   const [viewportHeight, setViewportHeight] = useState(0);
   const [viewportWidth, setViewportWidth] = useState(0);
-  const [reduceMotion, setReduceMotion] = useState(false);
+  const [reduceMotion, setReduceMotion] = useState(true);
   const manualUntilRef = useRef(0);
+  const [manualNavigation, setManualNavigation] = useState(false);
+  const manualTimerRef = useRef(null);
+  const markManualNavigation = useCallback(() => {
+    manualUntilRef.current = monotonicNowMs() + 5000;
+    setManualNavigation(true);
+    if (manualTimerRef.current) clearTimeout(manualTimerRef.current);
+    manualTimerRef.current = setTimeout(() => setManualNavigation(false), 5000);
+  }, []);
+  useEffect(() => () => {
+    if (manualTimerRef.current) clearTimeout(manualTimerRef.current);
+  }, []);
   useEffect(() => {
     let mounted = true;
     AccessibilityInfo.isReduceMotionEnabled().then(value => { if (mounted) setReduceMotion(value); }).catch(() => {});
@@ -96,6 +117,13 @@ const LyricsView = forwardRef(function LyricsView(
     return () => { active = false; };
   }, [data, display.script, display.language]);
   const highContrast = display.contrast === 'high';
+  const effects = useMemo(() => resolveLyricsAnimation({
+    enabled: display.subtleAnimation,
+    reduceMotion,
+    highContrast,
+    isTV,
+    manualNavigation,
+  }), [display.subtleAnimation, reduceMotion, highContrast, isTV, manualNavigation]);
   const surfaceStyle = [(status === 'loading' || status === 'unavailable' || status === 'error') ? styles.centerState : styles.scroll, highContrast && { backgroundColor: '#000000' }, style];
   const onSurfaceLayout = useFocusTarget(surfaceStyle, (event) => {
     const h = event.nativeEvent.layout.height;
@@ -240,8 +268,8 @@ const LyricsView = forwardRef(function LyricsView(
   }, []);
   const onScrollBeginDrag = useCallback(() => {
     stopScrollAnimation();
-    manualUntilRef.current = monotonicNowMs() + 5000;
-  }, [stopScrollAnimation]);
+    markManualNavigation();
+  }, [stopScrollAnimation, markManualNavigation]);
   const syncedContentStyle = useMemo(
     // Davi 0.7.0: the song starts with the first line where the
     // third already-sung line sits (three lines above the middle),
@@ -251,15 +279,19 @@ const LyricsView = forwardRef(function LyricsView(
     // still reach the middle.
     () => [styles.syncedContent, {
       paddingTop: viewportHeight * 0.36,
-      paddingBottom: viewportHeight / 2,
+      // Enough trailing room for the last line to reach the same
+      // anchor (50% legacy, 38% with subtle animation enabled).
+      paddingBottom: viewportHeight * (1 - effects.anchorRatio),
     }],
-    [viewportHeight]
+    [viewportHeight, effects.anchorRatio]
   );
 
   // Reset the metrics cache when the song/lyrics change.
   useEffect(() => {
     stopScrollAnimation();
     manualUntilRef.current = 0;
+    setManualNavigation(false);
+    if (manualTimerRef.current) clearTimeout(manualTimerRef.current);
     if (scrollRef.current?.scrollTo) {
       offsetRef.current = 0;
       scrollRef.current.scrollTo({ y: 0, animated: false });
@@ -277,14 +309,19 @@ const LyricsView = forwardRef(function LyricsView(
     const contentHeight = contentHeightRef.current;
     const scroll = scrollRef.current;
     if (!line || !viewport || !contentHeight || !scroll) return false;
-    const maxOffset = Math.max(0, contentHeight - viewport);
-    const targetCenter = line.y + line.height / 2;
-    const desired = Math.min(maxOffset, Math.max(0, targetCenter - viewport * 0.5));
+    const desired = anchoredScrollOffset({
+      lineY: line.y,
+      lineHeight: line.height,
+      viewportHeight: viewport,
+      contentHeight,
+      anchorRatio: effects.anchorRatio,
+    });
+    if (desired === null) return false;
     if (Math.abs(desired - offsetRef.current) < 2) return true;
     offsetRef.current = desired;
     scroll.scrollTo({ y: desired, animated: !reduceMotion });
     return true;
-  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, romanized, reduceMotion, viewportHeight, stopScrollAnimation]);
+  }, [activeIndex, synced, display.fontScale, display.contrast, display.script, display.showTranslation, romanized, reduceMotion, viewportHeight, stopScrollAnimation, effects.anchorRatio]);
 
   useEffect(() => {
     if (!synced || activeIndex < 0) return;
@@ -325,11 +362,11 @@ const LyricsView = forwardRef(function LyricsView(
       : Math.max(0, current - step);
     if (Math.abs(next - current) < 2) return false;
     stopScrollAnimation();
-    manualUntilRef.current = monotonicNowMs() + 5000;
+    markManualNavigation();
     scroll.scrollTo({ y: next, animated: !reduceMotion });
     offsetRef.current = next;
     return true;
-  }, [reduceMotion, stopScrollAnimation]);
+  }, [reduceMotion, stopScrollAnimation, markManualNavigation]);
 
   useImperativeHandle(ref, () => ({
     scrollPage,
@@ -339,6 +376,38 @@ const LyricsView = forwardRef(function LyricsView(
     },
     isScrollable: () => contentHeightRef.current > viewportRef.current + 2,
   }), [scrollPage]);
+
+  // Cascade only for a sequential line advance. A seek, track change
+  // or first mount gets a stable key with no replayed cascade.
+  const cascadeStateRef = useRef({ data: null, activeIndex: -1, key: 0 });
+  const cascadeKey = useMemo(() => {
+    const previous = cascadeStateRef.current;
+    if (previous.data !== data) {
+      cascadeStateRef.current = { data, activeIndex, key: previous.key };
+    } else if (activeIndex !== previous.activeIndex) {
+      const lineStartMs = (Number(lines[activeIndex]?.time) || 0) * 1000;
+      const sequential = activeIndex - previous.activeIndex === 1 && isPlaying
+        && positionMs >= lineStartMs - 100 && positionMs - lineStartMs < 1500;
+      cascadeStateRef.current = {
+        data,
+        activeIndex,
+        key: sequential ? previous.key + 1 : previous.key,
+      };
+    }
+    return cascadeStateRef.current.key;
+  }, [data, activeIndex, isPlaying, positionMs, lines]);
+  const effectivePositionMs = isPlaying
+    ? karaokeDisplayPosition(clockRef.current, monotonicNowMs(), true)
+    : positionMs;
+  const interludeGapAfterIndices = useMemo(
+    () => (effects.interludeDots && synced ? interludeGaps(lines).map((gap) => gap.afterIndex) : []),
+    [effects.interludeDots, synced, lines]
+  );
+  const declaredWordTiming = /word/i.test(String(data?.timing || data?.type || ''))
+    || data?.nativeWordTiming === true;
+  const interlude = effects.interludeDots && synced
+    ? interludeAt(lines, effectivePositionMs)
+    : null;
 
   // -------------------------------------------------------------------------
   // Rendering
@@ -433,10 +502,18 @@ const LyricsView = forwardRef(function LyricsView(
         romanized={romanized}
         script={display.script}
         fontSize={baseFont}
-        leftAligned={isTV}
+        leftAligned={sideBySide}
         reduceMotion={reduceMotion}
         highContrast={highContrast}
         karaoke={karaoke}
+        syncLevel={data.syncLevel}
+        translations={data.translation?.lines || null}
+        showTranslation={display.showTranslation}
+        effects={effects}
+        cascadeKey={cascadeKey}
+        interludeAfterIndex={interlude ? interlude.afterIndex : null}
+        interludeGapAfterIndices={interludeGapAfterIndices}
+        declaredWordTiming={declaredWordTiming}
         clockRef={clockRef}
         isPlaying={isPlaying}
         pausedPositionMs={isPlaying ? null : positionMs}

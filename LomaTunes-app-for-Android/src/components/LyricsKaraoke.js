@@ -6,7 +6,7 @@
  */
 
 import React, { useRef, useEffect, useMemo, useCallback, useState } from 'react';
-import { View, Text, Animated } from 'react-native';
+import { View, Text, Animated, Easing } from 'react-native';
 
 import { monotonicNowMs, logEvent } from '../services/diagnosticsService';
 import { cancelFrame, requestFrame, smoothDisplayPosition } from '../utils/playbackClock';
@@ -15,6 +15,7 @@ import {
   karaokeDisplayPosition,
 } from '../services/lyricsEngine';
 import { lyricsViewStyles as styles } from './LyricsView.styles';
+import { LYRICS_ANIMATION, wordEmphasisIntervals } from '../utils/lyricsAnimation';
 
 // painted bright left-to-right following the REAL player position. Line
 // sync never reaches this component (current visual behavior preserved).
@@ -67,7 +68,7 @@ const SegmentWord = React.memo(function SegmentWord({ segment, segmentIndex, fil
   );
 });
 
-export const SegmentText = React.memo(function SegmentText({ segments, lineText, clockRef, isPlaying, pausedPositionMs, fontSize, color, alignment }) {
+export const SegmentText = React.memo(function SegmentText({ segments, lineText, clockRef, isPlaying, pausedPositionMs, fontSize, color, alignment, syncLevel, wordEmphasisEnabled = false, declaredWordTiming = false }) {
   const laidOut = useMemo(() => layoutSegments(segments, lineText), [segments, lineText]);
   const hasSpace = useMemo(() => laidOut.some((segment) => segment.spaceAfter), [laidOut]);
   const words = useMemo(() => groupSegmentsIntoWords(laidOut), [laidOut]);
@@ -81,6 +82,55 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
     () => laidOut.map(() => new Animated.Value(0)),
     [laidOut]
   );
+  const emphasisIntervals = useMemo(
+    () => (wordEmphasisEnabled ? wordEmphasisIntervals(words, syncLevel, declaredWordTiming) : []),
+    [wordEmphasisEnabled, words, syncLevel, declaredWordTiming]
+  );
+  const emphasisValues = useMemo(
+    () => words.map(() => new Animated.Value(0)),
+    [words]
+  );
+  const emphasizedWordRef = useRef(-1);
+  const emphasisAnimationRef = useRef(null);
+  const updateWordEmphasis = useCallback((displayMs) => {
+    const interval = emphasisIntervals.find(
+      (item) => displayMs >= item.startMs && displayMs < item.endMs
+    );
+    const next = interval ? interval.wordIndex : -1;
+    if (next === emphasizedWordRef.current) return;
+    const previous = emphasizedWordRef.current;
+    emphasizedWordRef.current = next;
+    emphasisAnimationRef.current?.stop();
+    // Snap every other word: stopping a parallel descent must never
+    // leave an earlier word partly lifted for the rest of the line.
+    emphasisValues.forEach((value, index) => {
+      if (index !== previous && index !== next) value.setValue(0);
+    });
+    const animations = [];
+    if (previous >= 0 && emphasisValues[previous]) {
+      animations.push(Animated.timing(emphasisValues[previous], {
+        toValue: 0, duration: 220, easing: Easing.out(Easing.ease),
+        useNativeDriver: true, isInteraction: false,
+      }));
+    }
+    if (next >= 0 && emphasisValues[next]) {
+      animations.push(Animated.timing(emphasisValues[next], {
+        toValue: 1, duration: 320, easing: Easing.out(Easing.ease),
+        useNativeDriver: true, isInteraction: false,
+      }));
+    }
+    if (!animations.length) return;
+    emphasisAnimationRef.current = Animated.parallel(animations);
+    emphasisAnimationRef.current.start();
+  }, [emphasisIntervals, emphasisValues]);
+  useEffect(() => {
+    emphasizedWordRef.current = -1;
+    emphasisValues.forEach((value) => value.setValue(0));
+  }, [words, emphasisValues]);
+  useEffect(() => () => {
+    emphasisAnimationRef.current?.stop();
+    emphasisValues.forEach((value) => value.stopAnimation());
+  }, [emphasisValues]);
   const widthsRef = useRef(new Map());
   const paintedWidthsRef = useRef(new Map());
   const displayMsRef = useRef(pausedPositionMs != null
@@ -105,6 +155,7 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
   const paintedIndexRef = useRef(-1);
   const paintAll = useCallback((displayMs) => {
     displayMsRef.current = displayMs;
+    updateWordEmphasis(displayMs);
     // Reference behaviour (JSON): only the ACTIVE word's --p changes per
     // frame; finished words flip to a done class once. Painting every
     // segment every frame was wasted Animated writes/layout on RNW.
@@ -123,7 +174,7 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
       return;
     }
     if (active >= 0) paintSegment(active, displayMs);
-  }, [laidOut, paintSegment]);
+  }, [laidOut, paintSegment, updateWordEmphasis]);
 
   // Widths arrive from each segment's onLayout; painting right away with
   // the current clock position is what makes already-sung segments show
@@ -238,9 +289,19 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
         // One flex item per WORD: wrapping happens only between words, so a
         // long word that does not fit moves whole to the next visual line
         // instead of splitting mid-word between its syllable segments.
-        <View
+        <Animated.View
           key={`w${wordIndex}-${word.segments[0].startMs}`}
-          style={{ flexDirection: 'row', flexShrink: 0, marginRight: word.spaceAfter ? spaceWidth : 0 }}
+          style={wordEmphasisEnabled ? {
+            flexDirection: 'row', flexShrink: 0,
+            marginRight: word.spaceAfter ? spaceWidth : 0,
+            transform: [
+              { translateY: emphasisValues[wordIndex].interpolate({ inputRange: [0, 1], outputRange: [0, -LYRICS_ANIMATION.wordLiftPx] }) },
+              { scale: emphasisValues[wordIndex].interpolate({ inputRange: [0, 1], outputRange: [1, LYRICS_ANIMATION.wordScale] }) },
+            ],
+          } : {
+            flexDirection: 'row', flexShrink: 0,
+            marginRight: word.spaceAfter ? spaceWidth : 0,
+          }}
         >
           {word.segments.map((segment) => {
             const segmentIndex = segmentIndexByObject.get(segment) || 0;
@@ -257,7 +318,7 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
               />
             );
           })}
-        </View>
+        </Animated.View>
       ))}
     </View>
   );

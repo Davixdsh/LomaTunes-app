@@ -105,6 +105,8 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     {button('larger', 'A+ Aumentar letra', () => changeDisplay({ fontScale: display.fontScale + 0.1 }), display.fontScale >= 1.8)}
     {button('contrast', display.contrast === 'high' ? 'Usar contraste normal' : 'Usar alto contraste', () => changeDisplay({ contrast: display.contrast === 'high' ? 'normal' : 'high' }))}
     {button('script', `Texto: ${display.script === 'both' ? 'original + romanização' : display.script === 'romanized' ? 'romanização' : 'original'}`, () => changeDisplay({ script: display.script === 'both' ? 'original' : display.script === 'original' ? 'romanized' : 'both' }))}
+    {button('subtle-animation', `Animação sutil das letras: ${display.subtleAnimation ? 'ligada' : 'desligada'}`, () => changeDisplay({ subtleAnimation: !display.subtleAnimation }))}
+    {button('translation', `Tradução abaixo do original: ${display.showTranslation ? 'ligada' : 'desligada'}`, () => changeDisplay({ showTranslation: !display.showTranslation }))}
     {button('language', `Idioma da romanização: ${{ auto: 'automático', ko: 'coreano', ja: 'japonês', zh: 'chinês' }[display.language]}`, () => changeDisplay({ language: ['auto', 'ko', 'ja', 'zh'][(['auto', 'ko', 'ja', 'zh'].indexOf(display.language) + 1) % 4] }))}
     <Text style={styles.hint} accessibilityLiveRegion="polite">{message}</Text>
     {button('close', 'Fechar', onClose)}
