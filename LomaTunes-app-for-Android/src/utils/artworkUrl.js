@@ -268,3 +268,46 @@ export function cachedArtworkAspect(candidates) {
   }
   return null;
 }
+
+/**
+ * Cover for the SETTLED presentation mode (Davi, 2026-12-29:
+ * "a capa também muda" -- it was not changing when the clip
+ * fell back to audio). A clip-identity track (OMV slot / direct
+ * Clipes pick) carries the rectangular video thumbnail; when
+ * it settles in audio -- failed flip, post-load fallback, or a
+ * queue track converted by the clip session breaker -- the
+ * cover is the square audio cover: the studio counterpart's
+ * artwork when known, a square thumbnail the track carries, or
+ * the same Google artwork square-cropped by the CDN. Video
+ * presentation and plain audio tracks keep their own artwork.
+ */
+export function settledArtworkUrl(track, mediaType) {
+  if (!track || typeof track !== 'object') return null;
+  const own = track.artworkUrl || null;
+  if (mediaType !== 'audio') return own;
+  const type = String(track.musicVideoType || track.videoType || '')
+    .toUpperCase();
+  const clipIdentity = type.endsWith('_OMV')
+    || track.resultType === 'video';
+  if (!clipIdentity) return own;
+  const counterpartArtwork = track.counterpart?.artworkUrl;
+  if (isHttpUrl(counterpartArtwork)) return counterpartArtwork;
+  if (isHttpUrl(track.audioArtworkUrl)) return track.audioArtworkUrl;
+  if (Array.isArray(track.thumbnails)) {
+    let square = null;
+    let squareArea = 0;
+    for (const thumbnail of track.thumbnails) {
+      const url = typeof thumbnail === 'string'
+        ? thumbnail : thumbnail?.url;
+      const width = Number(thumbnail?.width) || 0;
+      const height = Number(thumbnail?.height) || 0;
+      if (!isHttpUrl(url) || !width || width !== height) continue;
+      if (width * height > squareArea) {
+        square = url;
+        squareArea = width * height;
+      }
+    }
+    if (square) return square;
+  }
+  return squareArtworkUrl(own, PLAYER_ARTWORK_TARGET) || own;
+}

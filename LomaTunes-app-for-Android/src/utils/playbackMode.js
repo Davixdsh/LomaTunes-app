@@ -388,3 +388,68 @@ export function audioIdentityVideoId(track) {
   }
   return historyIdentityFields(track, 'audio', null).audioVideoId;
 }
+
+/**
+ * Ownership of the Player loading state across load generations.
+ *
+ * A clip failure recurses inside one chain (1080p -> 720p ->
+ * studio-audio fallback), each recursion claiming a fresh
+ * generation. The old rule cleared loading only in the finally
+ * of the generation still current at settle time, so any
+ * generation bump without a load behind it -- a stale-chain
+ * recursion claiming a generation and returning superseded --
+ * left "Preparando URL do áudio…" on screen over audio already
+ * playing, until leaving and re-entering the Player remounted
+ * the state (Davi, 0.4.73Testing).
+ *
+ * The tracker registers every load actually in flight. Loading
+ * may clear when the settling load is the current generation
+ * (the normal case, including the fallback recursion) or when
+ * no load remains in flight at all (every chain unwound, so
+ * nothing is legitimately loading anymore). A load superseded
+ * by a real newer load never clears the newer load's loading:
+ * that load is still registered.
+ */
+export function createLoadLoadingTracker() {
+  const inFlight = new Map(); // generation -> chainId
+  return {
+    begin(generation, chainId) {
+      inFlight.set(generation, chainId);
+    },
+    settle(generation, currentGeneration) {
+      inFlight.delete(generation);
+      return generation === currentGeneration || inFlight.size === 0;
+    },
+    inFlightCount() {
+      return inFlight.size;
+    },
+  };
+}
+
+/**
+ * Loading derived from the real playback state: a status sample
+ * proving the current track/mode is loaded (playing or paused)
+ * clears a stuck loading flag, but only when no load is in
+ * flight -- during a legitimate track change the engine still
+ * holds the previous track loaded while the next one extracts,
+ * and that loading must stay. Identity is checked whenever the
+ * status/engine provides it, so a sample from the other mode or
+ * another track never clears this mode's loading.
+ */
+export function shouldClearLoadingForStatus({
+  isLoading = false,
+  inFlightCount = 0,
+  status = null,
+  currentMediaType = null,
+  engineTrackUri = null,
+  currentTrackUri = null,
+} = {}) {
+  if (!isLoading || inFlightCount > 0) return false;
+  if (!status || status.isLoaded !== true) return false;
+  if (status.error || status.errorCode) return false;
+  if (status.mediaType != null && currentMediaType != null
+      && status.mediaType !== currentMediaType) return false;
+  if (engineTrackUri && currentTrackUri
+      && engineTrackUri !== currentTrackUri) return false;
+  return true;
+}

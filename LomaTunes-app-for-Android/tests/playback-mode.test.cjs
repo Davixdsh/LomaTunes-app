@@ -29,6 +29,7 @@ const mode = loadPure('src/utils/playbackMode.js', [
   'classifyPlaybackStatus', 'createBufferingOverlayTracker',
   'getStickyMediaType', 'setStickyMediaType', 'trackForPlaylistSave',
   'videoFallbackPositionMs', 'audioIdentityVideoId',
+  'createLoadLoadingTracker', 'shouldClearLoadingForStatus',
 ]);
 const gateModule = loadPure('src/utils/videoLoadGate.js', [
   'createVideoLoadGate',
@@ -520,4 +521,156 @@ test('failed clip on queue advance falls back to audio at 0, flip keeps position
   assert.ok(artist.indexOf('styles.heroText')
     < artist.indexOf('styles.descriptionBox'));
   assert.equal((artist.match(/displayName\}/g) || []).length, 1);
+});
+
+test('failed clip -> studio fallback clears loading without remount', () => {
+  // Davi 0.4.73Testing: clip failed, the RIGHT (studio) audio
+  // loaded and played, but "Preparando URL do áudio…" stayed
+  // until leaving and re-entering the Player.
+  const tracker = mode.createLoadLoadingTracker();
+  let currentGeneration = 0;
+  const begin = (chainId) => {
+    currentGeneration += 1;
+    tracker.begin(currentGeneration, chainId);
+    return currentGeneration;
+  };
+  // One chain recursing: clip 1080p -> alternate 720p -> studio
+  // audio fallback. A stale-chain recursion bumps the generation
+  // without a load behind it (the old entry claimed the
+  // generation before checking the chain).
+  const clip = begin(1);
+  const alternate = begin(1);
+  const fallback = begin(1);
+  currentGeneration += 1; // stale bump, no load registered
+  // Fallback settles first (innermost), then the chain unwinds:
+  // loading must clear by the end, with no Player remount.
+  assert.equal(tracker.settle(fallback, currentGeneration), false);
+  assert.equal(tracker.settle(alternate, currentGeneration), false);
+  assert.equal(tracker.settle(clip, currentGeneration), true,
+    'whole chain unwound: nothing is loading anymore');
+  assert.equal(tracker.inFlightCount(), 0);
+});
+
+test('loading ownership: real supersede keeps loading, current settle clears', () => {
+  const tracker = mode.createLoadLoadingTracker();
+  tracker.begin(1, 1); // clip load
+  tracker.begin(2, 2); // user picks another track (new chain)
+  assert.equal(tracker.settle(1, 2), false,
+    'superseded load never clears the newer load loading');
+  assert.equal(tracker.settle(2, 2), true);
+  // Normal single load (audio 403 recovery recursion, flip,
+  // instrumental swap all settle as the current generation).
+  tracker.begin(3, 3);
+  tracker.begin(4, 3);
+  assert.equal(tracker.settle(4, 4), true,
+    'fallback/recovery recursion clears as current generation');
+  assert.equal(tracker.settle(3, 4), true);
+});
+
+test('status settles stuck loading only when no load is in flight', () => {
+  const loaded = { isLoaded: true, isPlaying: true, mediaType: 'audio' };
+  const base = {
+    isLoading: true, status: loaded, currentMediaType: 'audio',
+    engineTrackUri: 'uri-a', currentTrackUri: 'uri-a',
+  };
+  assert.equal(mode.shouldClearLoadingForStatus(
+    { ...base, inFlightCount: 0 }), true,
+    'fallback audio playing, no load in flight: clear');
+  assert.equal(mode.shouldClearLoadingForStatus(
+    { ...base, inFlightCount: 0, status: { ...loaded, isPlaying: false } }),
+    true, 'paused settled fallback also clears');
+  assert.equal(mode.shouldClearLoadingForStatus(
+    { ...base, inFlightCount: 1 }), false,
+    'legitimate track change: previous track loaded, next extracting');
+  assert.equal(mode.shouldClearLoadingForStatus(
+    { ...base, inFlightCount: 0, currentMediaType: 'video' }), false,
+    'other-mode sample never clears this mode loading');
+  assert.equal(mode.shouldClearLoadingForStatus(
+    { ...base, inFlightCount: 0, engineTrackUri: 'uri-b' }), false,
+    'another track on the engine never clears');
+  assert.equal(mode.shouldClearLoadingForStatus(
+    { ...base, inFlightCount: 0, status: { isLoaded: false } }), false);
+  assert.equal(mode.shouldClearLoadingForStatus(
+    { ...base, inFlightCount: 0, isLoading: false }), false);
+  // Hook wiring: stale chain claims no generation, every load
+  // registers and settles ownership, status path is guarded.
+  const hook = read('src/screens/player/usePlayerPlayback.js');
+  const staleCheck = hook.indexOf('if (!isCurrentChain()) return supersededResult(chainId);');
+  const generationClaim = hook.indexOf('const generation = ++loadGenerationRef.current;');
+  assert.ok(staleCheck > 0 && staleCheck < generationClaim,
+    'stale chain returns before claiming a generation');
+  assert.match(hook, /loadLoadingTrackerRef\.current\.begin\(generation, chainId\)/);
+  assert.match(hook, /shouldClearLoadingForStatus\(\{/);
+});
+
+test('clip session breaker: definitive failure trips, transient does not', () => {
+  const breaker = loadPure('src/utils/clipSessionBreaker.js', [
+    'isDefinitiveClipFailure', 'clipBreakerOpen', 'tripClipBreaker',
+    'rearmClipBreaker',
+  ]);
+  assert.equal(breaker.clipBreakerOpen(), false, 'restart rearms (in-memory)');
+  // Transient / no-counterpart never trip: next clip may work.
+  for (const code of ['STREAM_VIDEO_NOT_FOUND', 'NETWORK_ERROR',
+    'INNERTUBE_TIMEOUT', 'CANCELLED', 'SUPERSEDED']) {
+    assert.equal(breaker.tripClipBreaker({ code }), false, code);
+  }
+  assert.equal(breaker.clipBreakerOpen(), false);
+  // Definitive: 403 after routes exhausted trips once.
+  assert.equal(breaker.tripClipBreaker(
+    { code: 'PLAYER_LOAD_ERROR', httpStatus: 403 }), true);
+  assert.equal(breaker.clipBreakerOpen(), true);
+  assert.equal(breaker.tripClipBreaker({ httpStatus: 403 }), false,
+    'already open: no repeated notice');
+  // Manual click / login / loaded clip rearm; failure re-trips.
+  assert.equal(breaker.rearmClipBreaker(), true);
+  assert.equal(breaker.clipBreakerOpen(), false);
+  assert.equal(breaker.tripClipBreaker(
+    { code: 'INNERTUBE_PROVIDER_BLOCKED' }), true);
+  assert.equal(breaker.rearmClipBreaker(), true);
+  // Wiring: queue advance converts, prefetch skips clip tasks,
+  // manual flip and login rearm, success closes.
+  const hook = read('src/screens/player/usePlayerPlayback.js');
+  assert.match(hook, /breakerOpen = mode === 'video' && clipBreakerOpen\(\)/);
+  assert.match(hook, /canVideo = mode === 'video' && !breakerOpen/);
+  assert.match(hook, /Disjuntor do videoclipe rearmado \(clique manual\)/);
+  assert.match(hook, /onYouTubeAccountChange\(\(\) => \{\s*\n\s*if \(rearmClipBreaker\(\)\)/);
+  assert.match(hook, /Disjuntor do videoclipe fechado: clipe carregou/);
+  const prefetch = read('src/services/prefetchService.js');
+  assert.match(prefetch, /mode === 'video' && !breakerOpen/);
+  assert.match(prefetch, /ahead\[0\] && !breakerOpen/);
+  const queue = read('src/screens/player/usePlayerQueue.js');
+  assert.match(queue, /isInstrumentalMode\(\) \|\| clipBreakerOpen\(\)/);
+});
+
+test('settled cover: audio fallback shows square studio cover', () => {
+  const artwork = loadPure('src/utils/artworkUrl.js', [
+    'settledArtworkUrl', 'squareArtworkUrl',
+  ]);
+  const omv = {
+    ...OMV,
+    artworkUrl: 'https://yt3.ggpht.com/abc=w120-h90-c-k-nd',
+    counterpart: {
+      videoId: 'aaaaaaaaaaa', musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+      artworkUrl: 'https://yt3.ggpht.com/studio=s544-c-k',
+    },
+  };
+  assert.equal(artwork.settledArtworkUrl(omv, 'audio'),
+    'https://yt3.ggpht.com/studio=s544-c-k',
+    'fallback track cover changes to studio square');
+  assert.equal(artwork.settledArtworkUrl(omv, 'video'), omv.artworkUrl,
+    'video presentation keeps clip thumbnail');
+  const noPair = { ...OMV, artworkUrl: omv.artworkUrl };
+  assert.match(artwork.settledArtworkUrl(noPair, 'audio'), /w1080-h1080-c/,
+    'no counterpart artwork: same image square-cropped');
+  assert.equal(artwork.settledArtworkUrl(ATV, 'audio'), ATV.artworkUrl || null,
+    'plain audio track unchanged');
+  // Studio search carries the cover into the counterpart, and
+  // the Player/miniplayer/queue derive from the settled mode.
+  const studio = read('src/services/studioFallbackService.js');
+  assert.match(studio, /artworkUrl: pickLargestArtworkUrl\(candidate\)/);
+  const player = read('src/screens/Player.js');
+  assert.match(player, /settledArtworkUrl\(currentTrack, mediaType\)/);
+  assert.match(player, /settledArtworkUrl\(upcomingQueue\[0\], 'audio'\)/);
+  const queue = read('src/screens/player/usePlayerQueue.js');
+  assert.match(queue, /settledArtworkUrl\(track, 'audio'\)/);
 });

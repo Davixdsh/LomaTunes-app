@@ -42,6 +42,8 @@ import {
   classifyPlaybackStatus,
   videoFallbackPositionMs,
   audioIdentityVideoId,
+  createLoadLoadingTracker,
+  shouldClearLoadingForStatus,
 } from '../../utils/playbackMode';
 import { logEvent, elapsedSince, monotonicNowMs, redactUrl } from '../../services/diagnosticsService';
 import {
@@ -65,6 +67,10 @@ import {
 } from '../../services/instrumentalService';
 import { scheduleBackgroundWork, PRIORITY } from '../../services/backgroundWorkScheduler';
 import { findStudioAudioForFailedClip } from '../../services/studioFallbackService';
+import {
+  clipBreakerOpen, tripClipBreaker, rearmClipBreaker,
+} from '../../utils/clipSessionBreaker';
+import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
 
 const SEEK_MIN_STEP_MS = 5000;
 // Automatic recovery ladder for a refused/expired stream URL: attempt 1 as
@@ -279,6 +285,14 @@ export default function usePlayerPlayback({
   // menu check mark.
   const [instrumentalMode, setInstrumentalModeState] = useState(isInstrumentalMode());
   useEffect(() => onInstrumentalModeChange(setInstrumentalModeState), []);
+  // Clip session breaker rearms on login/session change: the
+  // route refused anonymously may be accepted with the account
+  // reserve/counterpart. App restart rearms it too (in-memory).
+  useEffect(() => onYouTubeAccountChange(() => {
+    if (rearmClipBreaker()) {
+      logEvent('PLAYER', 'Disjuntor do videoclipe rearmado (mudança de login/sessão)');
+    }
+  }), []);
   // Sticky mode intent of this queue session (audit items 6,
   // 73-74): next/previous/queue click/natural end present the
   // mode the user chose; a track without a clip or a failed
@@ -306,6 +320,13 @@ export default function usePlayerPlayback({
   // flip's finally must not clear the guard of a NEWER flip
   // started after returning to the Player.
   const modeSwitchTokenRef = useRef(0);
+  // Which load generations actually own the loading state (see
+  // createLoadLoadingTracker): the fallback recursion settles
+  // loading even if a stale generation bump intervened.
+  const loadLoadingTrackerRef = useRef(null);
+  if (!loadLoadingTrackerRef.current) {
+    loadLoadingTrackerRef.current = createLoadLoadingTracker();
+  }
   // Latest loadAndPlay for callbacks with narrow deps (cancel
   // flip): loadAndPlay is recreated per render and closes over
   // state, so a captured copy can go stale.
@@ -909,6 +930,23 @@ export default function usePlayerPlayback({
     )), 6000);
   }, []);
 
+  // Session breaker (Davi, 2026-12-29): one definitive clip
+  // failure settles the rest of the queue straight into audio
+  // -- no repeated clip attempts, prefetch or notices. Manual
+  // "ver videoclipe", a clip that loads, login/session change
+  // and app restart rearm it.
+  const tripBreakerOnDefinitiveClipFailure = useCallback((diagnostic, error) => {
+    if (tripClipBreaker(diagnostic, error)) {
+      logEvent('PLAYER', 'Disjuntor do videoclipe aberto: próximas faixas direto no áudio', {
+        level: 'warn',
+        detail: {
+          code: diagnostic?.code || error?.code || null,
+          httpStatus: getHttpStatus(diagnostic) || error?.httpStatus || null,
+        },
+      });
+    }
+  }, []);
+
   // One-shot end-of-track advance. Pausing/resuming while a track is ending
   // can re-emit didJustFinish (or restart the track on play-after-end), so
   // the queue advances exactly once per load generation + track; duplicate
@@ -953,9 +991,24 @@ export default function usePlayerPlayback({
     // could steal the generation from the load that replaced it.
     const chainId = opts._chainId || ++chainCounterRef.current;
     if (!opts._chainId) activeChainRef.current = chainId;
-    const generation = ++loadGenerationRef.current;
     const isCurrentChain = () => chainId === activeChainRef.current;
+    // A stale-chain recursion claims NOTHING: bumping the
+    // generation here invalidated the real load's finally, so
+    // its loading state was never cleared and "Preparando URL
+    // do áudio…" stayed over the fallback audio already
+    // playing until the Player remounted (Davi, 0.4.73Testing).
     if (!isCurrentChain()) return supersededResult(chainId);
+    const generation = ++loadGenerationRef.current;
+    loadLoadingTrackerRef.current.begin(generation, chainId);
+    // Settle this load's ownership of the loading state exactly
+    // once (early supersede return below, or the finally).
+    const settleLoading = () => {
+      if (loadLoadingTrackerRef.current
+        .settle(generation, loadGenerationRef.current)) {
+        setIsLoading(false);
+        isLoadingRef.current = false;
+      }
+    };
     pendingVideoLoadRef.current?.reject(Object.assign(new Error('Carregamento substituído por outra faixa.'), { code: 'SUPERSEDED' }));
     pendingVideoLoadRef.current = null;
     const wasLoading = isLoadingRef.current;
@@ -1026,8 +1079,11 @@ export default function usePlayerPlayback({
     if (wasLoading) {
       await YtDlpBridge.cancelCurrentRequest().catch(() => {});
       // A newer load may have claimed the chain while cancelling:
-      // this attempt must not proceed (or clear its loading state).
+      // this attempt must not proceed. settleLoading only clears
+      // when no real load remains in flight, so the newer load's
+      // loading state is never cleared from here.
       if (!isCurrentChain() || generation !== loadGenerationRef.current) {
+        settleLoading();
         return supersededResult(chainId);
       }
     }
@@ -1531,6 +1587,11 @@ export default function usePlayerPlayback({
           ? `${queueIndexRef.current}:${track.videoId || track.id || track.uri}`
           : '';
         videoFallbackKeyRef.current = '';
+        // The clip route works again: close the session breaker
+        // so following tracks may present their clips.
+        if (rearmClipBreaker()) {
+          logEvent('PLAYER', 'Disjuntor do videoclipe fechado: clipe carregou');
+        }
       }
       // A manual return/selection counts as a new play only
       // once it actually loads (bumping earlier would recount
@@ -1807,6 +1868,7 @@ export default function usePlayerPlayback({
           musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
           durationMs: studio.durationSeconds > 0
             ? studio.durationSeconds * 1000 : 0,
+          artworkUrl: studio.artworkUrl || null,
         },
       } : track;
       const clipAudioOnly = needsStudioSearch
@@ -1838,6 +1900,7 @@ export default function usePlayerPlayback({
         } else {
           showRecoveredVideoFallback(diagnostic, clipAudioOnly, attempts);
         }
+        tripBreakerOnDefinitiveClipFailure(diagnostic, err);
         return { success: false, mediaType: 'audio', reason: 'video-failed-audio-preserved', diagnostic, preservedAudio: true, chainId };
       }
       if (requestedMediaType === 'video' && isCurrentChain()) {
@@ -1883,6 +1946,7 @@ export default function usePlayerPlayback({
             } else {
               showRecoveredVideoFallback(diagnostic, clipAudioOnly, attempts);
             }
+            tripBreakerOnDefinitiveClipFailure(diagnostic, err);
             return { success: false, mediaType: 'audio', reason: 'video-failed-audio-restored', diagnostic, chainId };
           }
           return recovered || { success: false, mediaType: 'audio', reason: 'video-and-audio-failed', diagnostic, chainId };
@@ -1926,6 +1990,9 @@ export default function usePlayerPlayback({
             .split(' | ').filter(Boolean).slice(-12),
         },
       });
+      if (requestedMediaType === 'video') {
+        tripBreakerOnDefinitiveClipFailure(finalDiagnostic, err);
+      }
       showPlaybackDiagnostic(finalDiagnostic);
       // If loading failed, clear the pending mode-switch seek
       // so it is not applied to a future unrelated load.
@@ -1935,10 +2002,12 @@ export default function usePlayerPlayback({
       }
       return { success: false, mediaType: mediaTypeRef.current, reason: 'load-failed', diagnostic: finalDiagnostic, chainId };
     } finally {
-      if (generation === loadGenerationRef.current) {
-        setIsLoading(false);
-        isLoadingRef.current = false;
-      }
+      // Loading clears when this load is the current generation
+      // or when the whole chain unwound (clip -> alternate ->
+      // studio fallback): a generation bump without a load
+      // behind it must not strand "Preparando URL do áudio…"
+      // over audio already playing (Davi, 0.4.73Testing).
+      settleLoading();
       // Only the current generation prepares the next overlap;
       // a superseded load must not prepare over the new load's
       // cancel. prepareAudioTransition itself cancels stale
@@ -2067,16 +2136,47 @@ export default function usePlayerPlayback({
     const mode = preferredQueueMediaType(
       track, desiredMediaTypeRef.current,
       { instrumental: isInstrumentalMode() });
-    const canVideo = mode === 'video'
+    // Session breaker (Davi, 2026-12-29): after one definitive
+    // clip failure the following tracks settle straight into
+    // audio -- no clip extraction, no repeated notice. The
+    // sticky video intent is NOT demoted; a manual click, a
+    // loaded clip, login change or restart rearms the route.
+    const breakerOpen = mode === 'video' && clipBreakerOpen();
+    const canVideo = mode === 'video' && !breakerOpen
       && (isDirectClipTrack(track) || getCachedVideoSource(track));
     if (mode === 'video' && !canVideo) {
-      logEvent('PLAYER', 'Modo vídeo mantido; faixa sem clipe toca em áudio', {
+      logEvent('PLAYER', breakerOpen
+        ? 'Disjuntor do videoclipe aberto; faixa assenta direto no áudio'
+        : 'Modo vídeo mantido; faixa sem clipe toca em áudio', {
         detail: { index, title: track?.title || '' },
       });
     }
+    let loadTrack = track;
+    if (breakerOpen && isDirectClipTrack(track)
+        && !officialAudioCounterpart(track)) {
+      // Converted by the breaker without trying the clip: the
+      // authorized studio search (Davi's exception) applies as
+      // the track settles in audio, so it plays the studio
+      // version, never the clip's own audio labelled as audio.
+      const studio = await findStudioAudioForFailedClip(track)
+        .catch(() => null);
+      if (studio) {
+        loadTrack = {
+          ...track,
+          musicVideoType: 'MUSIC_VIDEO_TYPE_OMV',
+          counterpart: {
+            videoId: studio.videoId,
+            musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
+            durationMs: studio.durationSeconds > 0
+              ? studio.durationSeconds * 1000 : 0,
+            artworkUrl: studio.artworkUrl || null,
+          },
+        };
+      }
+    }
     queueIndexRef.current = index;
     setQueueIndex(index);
-    const result = await loadAndPlay(track, canVideo ? 'video' : 'audio', {
+    const result = await loadAndPlay(loadTrack, canVideo ? 'video' : 'audio', {
       autoplay: true,
       directVideo: canVideo && isDirectClipTrack(track),
       ...opts,
@@ -2325,6 +2425,22 @@ export default function usePlayerPlayback({
       videoLoadGeneration: videoSource?.loadGeneration ?? null,
     });
     if (status.isLoaded && statusClass !== 'error') {
+      // Loading derives from the real state: the current
+      // track/mode proven loaded (playing or paused) with no
+      // load in flight clears a stuck loading flag without
+      // leaving the Player. A legitimate track change keeps
+      // its loading: that load is still in flight.
+      if (shouldClearLoadingForStatus({
+        isLoading: isLoadingRef.current,
+        inFlightCount: loadLoadingTrackerRef.current.inFlightCount(),
+        status,
+        currentMediaType: mediaTypeRef.current,
+        engineTrackUri: getCurrentTrack()?.uri || null,
+        currentTrackUri: currentTrackRef.current?.uri || null,
+      })) {
+        isLoadingRef.current = false;
+        setIsLoading(false);
+      }
       // Clamp the sample inside its own timeline: a native
       // position past the duration (end overshoot, seek race)
       // must not publish progress over 100% or anchor karaoke
@@ -2524,6 +2640,7 @@ export default function usePlayerPlayback({
           logEvent('PLAYER', 'Clipe falhou após carregar; voltando ao áudio', {
             level: 'warn', detail: { code: diagnostic.code },
           });
+          tripBreakerOnDefinitiveClipFailure(diagnostic, status);
           const alignedMs = videoSource?.segmentMap
             ? translateSegmentPositionMs(
               positionMs, videoSource.segmentMap, 'counterpart',
@@ -2553,6 +2670,7 @@ export default function usePlayerPlayback({
                 musicVideoType: 'MUSIC_VIDEO_TYPE_ATV',
                 durationMs: studio.durationSeconds > 0
                   ? studio.durationSeconds * 1000 : 0,
+                artworkUrl: studio.artworkUrl || null,
               },
             } : track;
             if (studio?.durationSeconds > 0
@@ -2640,6 +2758,11 @@ export default function usePlayerPlayback({
     const switchToken = ++modeSwitchTokenRef.current;
     modeSwitchingRef.current = true;
     modeSwitchTargetRef.current = nextType;
+    // Manual "ver videoclipe" rearms the session breaker for
+    // one attempt; a new definitive failure trips it again.
+    if (nextType === 'video' && rearmClipBreaker()) {
+      logEvent('PLAYER', 'Disjuntor do videoclipe rearmado (clique manual)');
+    }
     // The flip is the user's mode intent for the queue session,
     // remembered even if this track's clip fails (item 74).
     // Instrumental presentation flips preserve the intent

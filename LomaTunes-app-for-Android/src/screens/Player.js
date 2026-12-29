@@ -41,6 +41,8 @@ import {
   detachPlayerSession,
 } from '../services/miniPlayerService';
 import { buildMiniPlayerState } from '../utils/miniPlayerState';
+import { settledArtworkUrl } from '../utils/artworkUrl';
+import { clipBreakerOpen, onClipBreakerChange } from '../utils/clipSessionBreaker';
 import * as cacheMaintenance from '../services/cacheMaintenanceService';
 import { getUserId } from '../services/userService';
 import {
@@ -269,6 +271,10 @@ export default function PlayerScreen({ route, navigation }) {
   const [error, setError] = useState(null);
   const [errorDiagnostic, setErrorDiagnostic] = useState(null);
   const [mediaType, setMediaType] = useState(initialMediaType);
+  // Clip session breaker mirror for covers: converted tracks
+  // settle in audio with the square cover (Davi, 2026-12-29).
+  const [clipBreaker, setClipBreaker] = useState(clipBreakerOpen());
+  useEffect(() => onClipBreakerChange(setClipBreaker), []);
   // Synchronized lyrics (LRCLIB): { status, key, data }.
   const [lyrics, setLyrics] = useState(null);
   const [nextLyrics, setNextLyrics] = useState(null);
@@ -1463,13 +1469,31 @@ export default function PlayerScreen({ route, navigation }) {
   const hiResCoverUrl = null;
   const offlineCoverUrl = offlineCover && offlineCover.key === lyricsKeyNow
     ? offlineCover.url : null;
-  const displayTrack = currentTrack && (offlineCoverUrl || hiResCoverUrl)
+  // Cover follows the SETTLED mode (Davi, 2026-12-29): a clip
+  // track that fell back to audio shows the square studio
+  // cover, not the rectangular clip thumbnail it carried in.
+  const settledCoverUrl = currentTrack
+    ? settledArtworkUrl(currentTrack, mediaType) : null;
+  const displayTrack = currentTrack && (offlineCoverUrl || hiResCoverUrl
+      || (settledCoverUrl && settledCoverUrl !== currentTrack.artworkUrl))
     ? {
       ...currentTrack,
-      artworkUrl: hiResCoverUrl || offlineCoverUrl,
+      artworkUrl: hiResCoverUrl || offlineCoverUrl || settledCoverUrl,
       artworkFallbackUrl: currentTrack.artworkUrl,
     }
     : currentTrack;
+  // Next track preview cover: converted by the breaker it
+  // settles in audio, so its cover is the square one too.
+  const nextDisplayTrack = upcomingQueue[0]
+    ? (clipBreaker
+      ? {
+        ...upcomingQueue[0],
+        artworkUrl: settledArtworkUrl(upcomingQueue[0], 'audio')
+          || upcomingQueue[0].artworkUrl,
+        artworkFallbackUrl: upcomingQueue[0].artworkUrl,
+      }
+      : upcomingQueue[0])
+    : null;
 
 
   // Keep the floating miniplayer in sync: full state on track/lyrics/
@@ -1494,7 +1518,8 @@ export default function PlayerScreen({ route, navigation }) {
     // identity fields are the real dependencies.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [miniPlayerVisible, lyricsKeyNow, hiResCoverUrl, offlineCoverUrl, currentTrack?.title,
-    currentTrack?.artist, currentTrack?.artworkUrl, isPlaying, duration,
+    currentTrack?.artist, currentTrack?.artworkUrl, displayTrack?.artworkUrl,
+    mediaType, isPlaying, duration,
     lyricsDataNow, lyricsStatusNow]);
 
   // Steady tick while the miniplayer floats: drains queued native actions
@@ -1789,7 +1814,7 @@ export default function PlayerScreen({ route, navigation }) {
     <View style={styles.measuredRoot} onLayout={onPlayerLayout}>
     <PlayerAudioView
       currentTrack={displayTrack}
-      nextTrack={upcomingQueue[0] || null}
+      nextTrack={nextDisplayTrack}
       transitionClockRef={playbackClockRef}
       transitionDurationMs={duration}
       transitionPlaying={isPlaying && mediaType === 'audio'}

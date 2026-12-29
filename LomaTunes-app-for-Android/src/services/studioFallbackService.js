@@ -16,6 +16,7 @@
 import { searchTracks } from './searchService';
 import { cleanArtistName } from './artistService';
 import { logEvent } from './diagnosticsService';
+import { pickLargestArtworkUrl } from '../utils/artworkUrl';
 
 const sessionPairs = new Map();
 
@@ -93,6 +94,8 @@ export function pickStudioAudioCandidate(results, track) {
       artist: candidate.artist || track.artist || '',
       durationSeconds: seconds || 0,
       musicVideoType: type,
+      // Square studio cover for the settled audio presentation.
+      artworkUrl: pickLargestArtworkUrl(candidate) || null,
     };
   }
   return null;

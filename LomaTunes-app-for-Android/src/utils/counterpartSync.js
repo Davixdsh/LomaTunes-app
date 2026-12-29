@@ -100,6 +100,11 @@ export function sanitizeCounterpart(raw, primaryVideoId = '') {
     musicVideoType,
     durationMs: durationMs || 0,
     segmentMap: sanitizeSegmentMap(raw.segmentMap),
+    // Square studio cover when the pair was found by the
+    // authorized studio search: the settled audio presentation
+    // shows it instead of the rectangular clip thumbnail.
+    artworkUrl: typeof raw.artworkUrl === 'string'
+      && /^https?:\/\//i.test(raw.artworkUrl) ? raw.artworkUrl : null,
   };
 }
 

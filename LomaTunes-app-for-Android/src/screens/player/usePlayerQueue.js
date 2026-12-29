@@ -24,6 +24,8 @@ import { personalizeQueue } from '../../services/musicPreferencesService';
 import { logEvent } from '../../services/diagnosticsService';
 import { savePlayerQueueSession } from '../../services/playerQueueSession';
 import { getStickyMediaType } from '../../utils/playbackMode';
+import { clipBreakerOpen, onClipBreakerChange } from '../../utils/clipSessionBreaker';
+import { settledArtworkUrl } from '../../utils/artworkUrl';
 import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
 import { clearPrefetchState } from '../../services/prefetchService';
 import { isInstrumentalMode } from '../../services/instrumentalService';
@@ -128,6 +130,10 @@ export default function usePlayerQueue({
   const queueBrowseThroughRef = useRef(0);
   const counterpartAttemptedRef = useRef(new Set());
   const [counterpartEpoch, setCounterpartEpoch] = useState(0);
+  // Breaker-converted queue tracks settle in audio: their
+  // covers are the square audio ones.
+  const [clipBreaker, setClipBreaker] = useState(clipBreakerOpen());
+  useEffect(() => onClipBreakerChange(setClipBreaker), []);
 
   // Counterpart re-fetch after login (item 79): anonymous next
   // answers carry no counterpart wrappers, so a slot attempted
@@ -574,8 +580,10 @@ export default function usePlayerQueue({
       queue: queueRef.current,
       currentIndex: queueIndexRef.current,
       // Prefetch the mode the advance will present (sticky
-      // intent), not a fallback presentation (item 76).
-      mediaType: isInstrumentalMode()
+      // intent), not a fallback presentation (item 76). With
+      // the clip session breaker open the advance settles in
+      // audio, so no clip prefetch burns time/antibot.
+      mediaType: isInstrumentalMode() || clipBreakerOpen()
         ? 'audio'
         : (getStickyMediaType() === 'video'
           ? 'video' : (mediaTypeRef.current || 'audio')),
@@ -720,8 +728,10 @@ export default function usePlayerQueue({
         >
           <View style={styles.queueCardArtwork}>
             <TrackArtwork
-              uri={track.artworkUrl}
-              extraUris={track.artworkFallbackUrl}
+              uri={clipBreaker
+                ? settledArtworkUrl(track, 'audio') || track.artworkUrl
+                : track.artworkUrl}
+              extraUris={track.artworkFallbackUrl || track.artworkUrl}
               videoId={track.videoId || track.id}
               style={styles.artwork}
               resizeMode="cover"
@@ -750,7 +760,7 @@ export default function usePlayerQueue({
         </TouchableOpacity>
       )}
     </Focusable>
-  ), [queueIndex, recommendationColumns, scrollProps,
+  ), [queueIndex, recommendationColumns, scrollProps, clipBreaker,
     touchVisibleControls, ensureRowVisible, browseQueueFrom,
     playQueueTrackRef]);
 

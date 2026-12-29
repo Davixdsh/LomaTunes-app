@@ -62,6 +62,7 @@ import {
   monotonicNowMs,
   elapsedSince,
 } from './diagnosticsService';
+import { clipBreakerOpen } from '../utils/clipSessionBreaker';
 
 // Kept for compatibility: URL prefetch does not accumulate media bytes.
 const MAX_CACHE_BYTES = 512 * 1024 * 1024;
@@ -550,7 +551,11 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
   // clip for an instant flip. Preparing both versions of all
   // three burned antibot/bridge on media never presented.
   const plan = [];
-  if (mode === 'video') {
+  // Clip session breaker open: following tracks settle in
+  // audio, so zero clip extraction in the window (not even the
+  // one flip-reserve clip of audio mode).
+  const breakerOpen = clipBreakerOpen();
+  if (mode === 'video' && !breakerOpen) {
     ahead.forEach((track, index) => {
       if (track) plan.push({ track, mediaType: 'video', offset: index + 1 });
     });
@@ -559,7 +564,7 @@ function buildWindowTasks(ahead, current, mode = 'audio') {
     ahead.forEach((track, index) => {
       if (track) plan.push({ track, mediaType: 'audio', offset: index + 1 });
     });
-    if (ahead[0]) plan.push({ track: ahead[0], mediaType: 'video', offset: 1 });
+    if (ahead[0] && !breakerOpen) plan.push({ track: ahead[0], mediaType: 'video', offset: 1 });
   }
   for (const planned of plan) {
     const { track, mediaType, offset } = planned;

@@ -10,12 +10,13 @@ function loadPicker() {
     .replace(/^import[\s\S]*?;$/gm, '')
     .replace(/^export\s+/gm, '');
   return new Function(
-    'searchTracks', 'cleanArtistName', 'logEvent',
+    'searchTracks', 'cleanArtistName', 'logEvent', 'pickLargestArtworkUrl',
     `${source}; return { pickStudioAudioCandidate };`,
   )(
     async () => ({ tracks: [] }),
     (value) => String(value || '').replace(/^Categoria\s+/i, '').trim(),
     () => {},
+    (track) => track?.artworkUrl || null,
   );
 }
 
@@ -65,7 +66,8 @@ test('search trigger is only the failed-clip fallback paths', () => {
   const playback = fs.readFileSync(path.join(
     __dirname, '..', 'src/screens/player/usePlayerPlayback.js'), 'utf8');
   const calls = playback.match(/findStudioAudioForFailedClip\(/g) || [];
-  assert.equal(calls.length, 2, 'load-failure + died-after-load only');
+  assert.equal(calls.length, 3,
+    'load-failure + died-after-load + breaker-converted settle only');
   assert.match(playback, /needsStudioSearch/);
   assert.match(playback, /!officialAudioCounterpart\(track\)/);
   const service = fs.readFileSync(path.join(
