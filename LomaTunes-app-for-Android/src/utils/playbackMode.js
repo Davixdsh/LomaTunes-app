@@ -453,3 +453,25 @@ export function shouldClearLoadingForStatus({
       && engineTrackUri !== currentTrackUri) return false;
   return true;
 }
+
+/**
+ * "Preparando URL do áudio…" visibility (Davi, 2026-12-29): with
+ * Crossfade OFF, a queue advance (natural end or manual next) is
+ * preloaded in the background and swaps directly -- no preparing
+ * screen. The text remains for a manual open with nothing ready
+ * and for real errors. Crossfade ON is frozen and unchanged: its
+ * promotion never shows the text because the URL is prefetched.
+ */
+export function shouldShowPreparingUrl({
+  isLoading = false,
+  prefetchedReady = false,
+  queueAdvance = false,
+  transitionMode = null,
+  mediaType = 'audio',
+} = {}) {
+  if (!isLoading || prefetchedReady) return false;
+  if (queueAdvance && transitionMode === 'off' && mediaType === 'audio') {
+    return false;
+  }
+  return true;
+}

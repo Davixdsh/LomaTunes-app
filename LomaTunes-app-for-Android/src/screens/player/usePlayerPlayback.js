@@ -244,6 +244,7 @@ export default function usePlayerPlayback({
   duration,
   setIsLoading,
   isLoadingRef,
+  setQueueAdvanceLoad,
   setError,
   setErrorDiagnostic,
   error,
@@ -1129,6 +1130,13 @@ export default function usePlayerPlayback({
     let audioAttemptPositionMs = null;
 
     try {
+      // Queue advance with Crossfade off swaps directly from the
+      // background preload: no "Preparando URL" screen (Davi,
+      // 2026-12-29). Every other load resets the flag.
+      setQueueAdvanceLoad?.(opts.queueAdvance === true
+        ? { queueAdvance: true,
+            transitionMode: opts.transitionMode || null }
+        : null);
       setIsLoading(true);
       setError(null);
       setErrorDiagnostic(null);
@@ -2191,9 +2199,15 @@ export default function usePlayerPlayback({
     }
     queueIndexRef.current = index;
     setQueueIndex(index);
+    // Crossfade off: the next track was preloaded by the queue
+    // prefetch window; advance directly without the preparing
+    // screen. Crossfade on keeps its frozen promotion path.
+    const transitionSettings = await getPlayerSettings().catch(() => null);
     const result = await loadAndPlay(loadTrack, canVideo ? 'video' : 'audio', {
       autoplay: true,
       directVideo: canVideo && isDirectClipTrack(track),
+      queueAdvance: true,
+      transitionMode: transitionSettings?.audioTransitionMode || null,
       ...opts,
     });
     const failedOutright = result?.success === false

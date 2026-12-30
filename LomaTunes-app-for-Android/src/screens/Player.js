@@ -60,6 +60,7 @@ import useMeasuredDimensions from '../components/useMeasuredDimensions';
 import { sameTrack, cleanArtistName } from '../services/artistService';
 import { restorePlayerQueueSession, savePlayerQueueSession } from '../services/playerQueueSession';
 import {
+  shouldShowPreparingUrl,
   initialMediaTypeForTrack, isDirectClipTrack, getStickyMediaType,
 } from '../utils/playbackMode';
 import { getActiveProfileId } from '../services/profileService';
@@ -268,6 +269,7 @@ export default function PlayerScreen({ route, navigation }) {
   const [position, setPosition] = useState(reattaching ? ongoingStatus.position || 0 : 0);
   const [duration, setDuration] = useState(reattaching ? ongoingStatus.duration || 0 : 0);
   const [isLoading, setIsLoading] = useState(false);
+  const [queueAdvanceLoad, setQueueAdvanceLoad] = useState(null);
   const [error, setError] = useState(null);
   const [errorDiagnostic, setErrorDiagnostic] = useState(null);
   const [mediaType, setMediaType] = useState(initialMediaType);
@@ -761,6 +763,7 @@ export default function PlayerScreen({ route, navigation }) {
     duration,
     setIsLoading,
     isLoadingRef,
+    setQueueAdvanceLoad,
     setError,
     setErrorDiagnostic,
     error,
@@ -1328,8 +1331,14 @@ export default function PlayerScreen({ route, navigation }) {
   // With a prefetched URL ready, isLoading is just the native player
   // opening the stream -- showing the preparing text then made Davi
   // read a ready advance as re-extraction (0.1.6Testing).
-  const preparingUrl = isLoading && !getPrefetchedStream(
-    currentTrack, mediaType === 'video' ? 'video' : 'audio');
+  const preparingUrl = shouldShowPreparingUrl({
+    isLoading,
+    prefetchedReady: !!getPrefetchedStream(
+      currentTrack, mediaType === 'video' ? 'video' : 'audio'),
+    queueAdvance: queueAdvanceLoad?.queueAdvance === true,
+    transitionMode: queueAdvanceLoad?.transitionMode || null,
+    mediaType,
+  });
   const playerSettingsMenu = (
     <PlayerSettingsMenu
       visible={playerSettingsMenuVisible}

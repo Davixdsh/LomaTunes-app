@@ -29,7 +29,7 @@ const mode = loadPure('src/utils/playbackMode.js', [
   'classifyPlaybackStatus', 'createBufferingOverlayTracker',
   'getStickyMediaType', 'setStickyMediaType', 'trackForPlaylistSave',
   'videoFallbackPositionMs', 'audioIdentityVideoId',
-  'createLoadLoadingTracker', 'shouldClearLoadingForStatus',
+  'createLoadLoadingTracker', 'shouldClearLoadingForStatus', 'shouldShowPreparingUrl',
 ]);
 const gateModule = loadPure('src/utils/videoLoadGate.js', [
   'createVideoLoadGate',
@@ -673,4 +673,27 @@ test('settled cover: audio fallback shows square studio cover', () => {
   assert.match(player, /settledArtworkUrl\(upcomingQueue\[0\], 'audio'\)/);
   const queue = read('src/screens/player/usePlayerQueue.js');
   assert.match(queue, /settledArtworkUrl\(track, 'audio'\)/);
+});
+
+test('crossfade off: queue advance shows no preparing-URL screen', () => {
+  const show = mode.shouldShowPreparingUrl;
+  // Natural end / manual next with Crossfade off: direct swap
+  // from the background preload, no loading-URL state.
+  assert.equal(show({ isLoading: true, queueAdvance: true, transitionMode: 'off' }), false);
+  // Manual open with nothing ready still shows it.
+  assert.equal(show({ isLoading: true, queueAdvance: false, transitionMode: 'off' }), true);
+  // Crossfade on unchanged (prefetched promotion; text only if a
+  // load really extracts).
+  assert.equal(show({ isLoading: true, queueAdvance: true, transitionMode: 'crossfade', prefetchedReady: true }), false);
+  assert.equal(show({ isLoading: true, queueAdvance: true, transitionMode: 'crossfade' }), true);
+  // Not loading / video advance: unchanged.
+  assert.equal(show({ isLoading: false, queueAdvance: true, transitionMode: 'off' }), false);
+  assert.equal(show({ isLoading: true, queueAdvance: true, transitionMode: 'off', mediaType: 'video' }), true);
+  // Wiring: queue loads carry the advance flag + mode, and the
+  // prefetch window preloads the next track regardless of mode.
+  const playback = read('src/screens/player/usePlayerPlayback.js');
+  assert.match(playback, /queueAdvance: true/);
+  assert.match(playback, /transitionMode: transitionSettings/);
+  const queue = read('src/screens/player/usePlayerQueue.js');
+  assert.match(queue, /schedulePrefetch\(\{/);
 });
