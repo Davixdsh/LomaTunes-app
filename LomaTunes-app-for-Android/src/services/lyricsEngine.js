@@ -408,3 +408,39 @@ export function webpDimensions(bytes) {
 export function isValidIsrc(value) {
   return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(String(value || '').toUpperCase());
 }
+
+/**
+ * Provider cascade (Davi, 2026-12-29): LyricsPlus and LRC.RED are
+ * the syllable-capable providers. Syllable from either stops
+ * everything. Word from LyricsPlus still lets LRC.RED be asked
+ * (it may have syllable). With no syllable from the two, the best
+ * word in provider order wins and the remaining providers are
+ * word/line reserve only -- no hunting syllable where it cannot
+ * exist: once a word is in hand and no syllable-capable provider
+ * remains unasked, stop. QQ-origin candidates are refused and
+ * the cascade continues. Steps run sequentially in the corrected
+ * hierarchy order; each step's fetch returns a candidate, an
+ * array of candidates, or null.
+ */
+export async function runLyricsCascade(steps) {
+  const candidates = [];
+  const requested = [];
+  const bestSync = () => candidates.reduce(
+    (best, c) => Math.max(best, SYNC_RANK[c.syncLevel] || 0), 0);
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index];
+    requested.push(step.provider);
+    let result = null;
+    try { result = await step.fetch(); } catch { result = null; }
+    const found = (Array.isArray(result) ? result : [result])
+      .filter(Boolean)
+      .filter((candidate) => !isQqOrigin(candidate));
+    candidates.push(...found);
+    if (bestSync() >= SYNC_RANK.syllable) break;
+    const syllableStillPossible = steps
+      .slice(index + 1)
+      .some((later) => later.syllableCapable);
+    if (bestSync() >= SYNC_RANK.word && !syllableStillPossible) break;
+  }
+  return { candidates, requested };
+}

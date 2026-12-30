@@ -36,7 +36,7 @@ import {
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
 import { startOperation } from './diagnosticsService';
-import { pickBestCandidate } from './lyricsEngine';
+import { pickBestCandidate, runLyricsCascade } from './lyricsEngine';
 import { rememberCover, YOUTUBE_COVER_ONLY } from './coverCacheService';
 import {
   loadCache, readCache, writeCache,
@@ -96,39 +96,48 @@ export function lyricsCacheKeyForTrack(track) {
 async function queryLyricsEngine(track, query, options = {}) {
   const log = [];
   const operation = startOperation('LYRICS', `Letras: ${query.artist} — ${query.title}`, { detail: { artist: query.artist, title: query.title } });
-  // Providers run in PARALLEL: the old chain (MusicBrainz ISRC ->
-  // LRC.RED -> others -> LRCLIB) stacked every provider timeout
-  // serially, so one slow provider meant ~17s of "Carregando letra"
-  // while the track already played (Davi 0.1.7Testing, Seven).
-  // Ranking is unchanged: pickBestCandidate still decides.
-  const isrcChain = (async () => {
-    const isrc = await resolveIsrc(track, query, log);
-    const coverPromise = isrc && !YOUTUBE_COVER_ONLY ? fetchCover(isrc, log).catch(() => null) : null;
-    if (coverPromise && options.onCover) {
-      coverPromise.then(cover => { if (cover?.url) options.onCover(cover); }).catch(() => {});
-    }
-    const lrcRed = isrc ? await fetchLrcRed(isrc, query, log) : null;
-    return { isrc, lrcRed, coverPromise };
-  })();
-  const othersChain = Promise.all([
-    fetchLiriQo(query, log).catch(() => []),
-    fetchLyricsPlus(query, null, log).catch(() => null),
-    fetchBetterLyrics(query, log).catch(() => null),
+  // Provider cascade (Davi, 2026-12-29): LyricsPlus > LRC.RED
+  // (the two syllable-capable providers) > Better Lyrics > LiriQo
+  // > LRCLIB, granularity first. Syllable from either of the
+  // first two stops everything -- no further provider requests.
+  // Word from LyricsPlus still asks LRC.RED (syllable possible);
+  // with no syllable from the two, a word in hand stops the
+  // cascade, and the rest are word/line reserve only.
+  let isrc = null;
+  let lrcRed = null;
+  let coverPromise = null;
+  let lrclib = { notFound: true };
+  const { candidates } = await runLyricsCascade([
+    { provider: 'lyricsplus', syllableCapable: true,
+      fetch: () => fetchLyricsPlus(query, null, log).catch(() => null) },
+    { provider: 'lrc.red', syllableCapable: true,
+      fetch: async () => {
+        isrc = await resolveIsrc(track, query, log);
+        coverPromise = isrc && !YOUTUBE_COVER_ONLY
+          ? fetchCover(isrc, log).catch(() => null) : null;
+        if (coverPromise && options.onCover) {
+          coverPromise.then(cover => { if (cover?.url) options.onCover(cover); }).catch(() => {});
+        }
+        lrcRed = isrc ? await fetchLrcRed(isrc, query, log) : null;
+        return lrcRed;
+      } },
+    { provider: 'betterlyrics', syllableCapable: false,
+      fetch: () => fetchBetterLyrics(query, log).catch(() => null) },
+    { provider: 'liriqo', syllableCapable: false,
+      fetch: () => fetchLiriQo(query, log).catch(() => []) },
+    { provider: 'lrclib', syllableCapable: false,
+      fetch: async () => {
+        lrclib = await queryLrclib(query).catch(() => ({ notFound: true }));
+        if (lrclib.record && isUsableRecord(lrclib.record)) {
+          const data = normalizeRecord(lrclib.record);
+          return finalizeCandidate({
+            ...data, provider: 'lrclib', syncLevel: data.synced ? 'line' : 'plain',
+            origin: 'lrclib', confidence: lrclib.confidence,
+          }, query);
+        }
+        return null;
+      } },
   ]);
-  const lrclibChain = queryLrclib(query).catch(() => ({ notFound: true }));
-  const [{ isrc, lrcRed, coverPromise }, others, lrclib] =
-    await Promise.all([isrcChain, othersChain, lrclibChain]);
-  const candidates = [];
-  if (lrcRed) candidates.push(lrcRed);
-  candidates.push(...others[0], ...[others[1], others[2]].filter(Boolean));
-  if (lrclib.record && isUsableRecord(lrclib.record)) {
-    const data = normalizeRecord(lrclib.record);
-    const candidate = finalizeCandidate({
-      ...data, provider: 'lrclib', syncLevel: data.synced ? 'line' : 'plain',
-      origin: 'lrclib', confidence: lrclib.confidence,
-    }, query);
-    if (candidate) candidates.push(candidate);
-  }
   let best = pickBestCandidate(candidates);
   if (!best && lrclib.httpError) {
     operation.warn('Nenhum provedor de letras respondeu', { detail: { log: log.join(' ') } });

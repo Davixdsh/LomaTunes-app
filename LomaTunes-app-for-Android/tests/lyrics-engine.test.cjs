@@ -6,7 +6,7 @@ const { test } = require('node:test');
 // Load the pure ESM engine without a bundler.
 const source = fs.readFileSync(path.join(__dirname, '..', 'src/services/lyricsEngine.js'), 'utf8')
   .replace(/^export\s+/gm, '');
-const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, segmentProgress, layoutSegments, groupSegmentsIntoWords, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
+const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, runLyricsCascade, segmentProgress, layoutSegments, groupSegmentsIntoWords, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
 // LyricsView/lyricsService are split into sibling modules; the static
 // guards below read the whole surface, facade plus siblings.
 const readSrc = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
@@ -214,7 +214,7 @@ test('karaoke fill never ellipsizes segment text; cover is YouTube only for now'
   assert.doesNotMatch(view, /numberOfLines=\{1\}[^>]*segment\.text/);
   assert.match(view, /width: width \+ 4/);
   const service = lyricsServiceSource();
-  assert.match(service, /const coverPromise = isrc && !YOUTUBE_COVER_ONLY \? fetchCover\(isrc, log\)/);
+  assert.match(service, /coverPromise = isrc && !YOUTUBE_COVER_ONLY/);
   assert.match(service, /options\.onCover\(cover\)/);
 });
 
@@ -320,4 +320,48 @@ test('karaoke fill paints green from segment progress (b2cc900 regression guard)
   assert.match(view, /paintSegment\(index, displayMsRef\.current\)/);
   assert.match(view, /color: '#1db954'/);
   assert.doesNotMatch(view, /setDisplayMs/);
+});
+
+test('cascade: syllable first = one request; word stops when no syllable remains; QQ continues', async () => {
+  const cand = (provider, syncLevel, extra = {}) => ({
+    provider, syncLevel, lines: [{ time: 0, text: 'la' }], ...extra,
+  });
+  const steps = (results) => [
+    { provider: 'lyricsplus', syllableCapable: true, fetch: async () => results.lyricsplus ?? null },
+    { provider: 'lrc.red', syllableCapable: true, fetch: async () => results['lrc.red'] ?? null },
+    { provider: 'betterlyrics', syllableCapable: false, fetch: async () => results.betterlyrics ?? null },
+    { provider: 'liriqo', syllableCapable: false, fetch: async () => results.liriqo ?? [] },
+    { provider: 'lrclib', syllableCapable: false, fetch: async () => results.lrclib ?? null },
+  ];
+  // Syllable in the first option: nobody else is requested.
+  let run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'syllable'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus']);
+  // Word from LyricsPlus still asks LRC.RED; its syllable wins.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'word'),
+    'lrc.red': cand('lrc.red', 'syllable'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red']);
+  assert.equal(engine.pickBestCandidate(run.candidates).provider, 'lrc.red');
+  // No syllable in the first two, word in hand: reserve not asked.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'word'),
+    'lrc.red': cand('lrc.red', 'word'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red']);
+  // Only line from the first two: Better Lyrics word stops it.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'line'),
+    betterlyrics: cand('betterlyrics', 'word'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red', 'betterlyrics']);
+  // QQ syllable refused: cascade continues to the next provider.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'syllable', { originName: 'QQ Music' }),
+    'lrc.red': cand('lrc.red', 'word'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red']);
+  assert.equal(engine.pickBestCandidate(run.candidates).provider, 'lrc.red');
 });
