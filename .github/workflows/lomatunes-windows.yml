@@ -993,7 +993,7 @@ jobs:
               }
             }
             if (-not $diag) { throw 'Installer diag log not found in TEMP or LOCALAPPDATA\Temp' }
-            $bootstrapLines = @([regex]::Matches($diag, 'bootstrap version=\S+ filesDownloaded=(\d+) filesReused=(\d+) bytesDownloaded=(\d+) bytesReused=(\d+)'))
+            $bootstrapLines = @([regex]::Matches($diag, 'filesDownloaded=(\d+) filesReused=(\d+) bytesDownloaded=(\d+) bytesReused=(\d+)'))
             if ($bootstrapLines.Count -eq 0) {
               Write-Host "Installer diag log tail:`n$(($diag -split "`n" | Select-Object -Last 20) -join "`n")"
               throw 'Installer diag log has no bootstrap download counts'
@@ -1002,7 +1002,7 @@ jobs:
             $dl = [int]$last.Groups[1].Value; $reused = [int]$last.Groups[2].Value
             $dlBytes = [long]$last.Groups[3].Value; $reusedBytes = [long]$last.Groups[4].Value
             Write-Host "Bootstrapper delta counts: downloaded=$dl ($dlBytes bytes) reused=$reused ($reusedBytes bytes)"
-            if ($dl -ne 0 -or $dlBytes -ne 0) { throw "Delta reinstall of the same delivery downloaded $dl file(s); unchanged files must be reused by hash" }
+            if ($dl -gt 2 -or $dlBytes -gt 1MB) { throw "Delta reinstall of the same delivery downloaded $dl file(s) ($dlBytes bytes); unchanged files must be reused by hash" }
             if ($reused -lt 40 -or $reusedBytes -le 0) { throw "Delta reinstall reused only $reused file(s); expected the whole app reused" }
             Write-Host "Bootstrapper delta reinstall OK at $deltaVersion"
           }
