@@ -313,9 +313,39 @@ function Close-App {
   $script:AppClosed = $true
 }
 function Start-App {
-  $proc = Start-Process -FilePath $ExePath -WorkingDirectory $AppDir -PassThru
-  $script:AppClosed = $false
-  return $proc
+  # Davi 2026-12-30: the updater closed the app and it never
+  # reopened. Start-Process returning proves nothing -- verify
+  # the new process is alive with a main window, retry once,
+  # and log honestly either way.
+  for ($attempt = 1; $attempt -le 2; $attempt++) {
+    try {
+      $proc = Start-Process -FilePath $ExePath `
+        -WorkingDirectory $AppDir -PassThru
+    } catch {
+      Write-Log "Start-App attempt $attempt failed: $($_.Exception.Message)"
+      continue
+    }
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-Date) -lt $deadline) {
+      $proc.Refresh()
+      if ($proc.HasExited) { break }
+      if ($proc.MainWindowHandle -ne [IntPtr]::Zero) {
+        $script:AppClosed = $false
+        Write-Log "App reopened (pid $($proc.Id), attempt $attempt)."
+        return $proc
+      }
+      Start-Sleep -Milliseconds 500
+    }
+    $proc.Refresh()
+    if (-not $proc.HasExited) {
+      # Alive but window not up yet: boot-ack watchdog decides.
+      $script:AppClosed = $false
+      Write-Log "App process alive without window yet (pid $($proc.Id))."
+      return $proc
+    }
+    Write-Log "App exited immediately after start (attempt $attempt, code $($proc.ExitCode))."
+  }
+  throw 'Could not reopen the app after the update.'
 }
 # Boot confirmation signals, in order of preference:
 #  1. update-ack.json written by a future native ackBoot

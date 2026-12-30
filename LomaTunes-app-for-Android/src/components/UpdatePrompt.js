@@ -47,6 +47,12 @@ export default function UpdatePrompt() {
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [applied, setApplied] = useState(false);
+  // Davi 2026-12-30: the pop-up trapped the whole screen while
+  // invisible, and random clicks hit the unseen Atualizar
+  // agora. The overlay may only take touches once its box has
+  // really laid out with a real size; before that it neither
+  // dims nor blocks, and the buttons are not pressable.
+  const [boxLaidOut, setBoxLaidOut] = useState(false);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -75,14 +81,22 @@ export default function UpdatePrompt() {
   if (!decision) return null;
   const version = updateVersionOf(decision);
 
+  const onBoxLayout = (event) => {
+    const {width, height} = event?.nativeEvent?.layout || {};
+    if (width > 0 && height > 0 && !boxLaidOut) {
+      setBoxLaidOut(true);
+    }
+  };
+
   const later = () => {
+    if (!boxLaidOut) return;
     // Dismisses only this opening; reopening shows it again.
     dismissedThisOpeningVersion = version;
     setDecision(null);
   };
 
   const now = async () => {
-    if (busy || applied) return;
+    if (!boxLaidOut || busy || applied) return;
     setBusy(true);
     setStatus('Baixando e aplicando a atualização…');
     try {
@@ -137,9 +151,9 @@ export default function UpdatePrompt() {
   return (
     <View
       style={[styles.overlay, styles.overlayModal]}
-      pointerEvents="auto"
+      pointerEvents={boxLaidOut ? 'auto' : 'none'}
       accessibilityViewIsModal>
-      <View style={styles.box}>
+      <View style={styles.box} onLayout={onBoxLayout}>
         <Text style={styles.title}>
           Há uma nova atualização disponível!
         </Text>
@@ -159,12 +173,12 @@ export default function UpdatePrompt() {
           <>
             {!!status && <Text style={styles.text}>{status}</Text>}
             <View style={styles.actions}>
-              <TouchableOpacity style={styles.button} onPress={now}>
+              <TouchableOpacity style={styles.button} onPress={now} disabled={!boxLaidOut}>
                 <Text style={styles.buttonText}>
                   Atualizar agora
                 </Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.button} onPress={later}>
+              <TouchableOpacity style={styles.button} onPress={later} disabled={!boxLaidOut}>
                 <Text style={styles.buttonText}>Atualizar depois</Text>
               </TouchableOpacity>
             </View>
@@ -187,6 +201,7 @@ const styles = StyleSheet.create({
     padding: 24,
     zIndex: 1000,
     elevation: 1000,
+    opacity: 1,
   },
   overlayModal: {
     // A little dim while the pop-up is open; with

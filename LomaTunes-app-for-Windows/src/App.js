@@ -481,14 +481,14 @@ function AppNavigator() {
             <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
           </View>
         ) : null}
+        {/* Update pop-up over Home only, last inside the
+            NavigationContainer like the Android frame. Mounted
+            after/outside it (0.4.106Testing) the overlay took
+            every touch but painted under the navigation surface:
+            Davi 2026-12-30 got an invisible modal blocking the
+            whole screen and random clicks hit Atualizar agora. */}
+        {currentRoute === 'Home' && <UpdatePrompt />}
       </NavigationContainer>
-      {/* Update pop-up over Home only, at the app frame above the
-          tab bar (real modal). The Android frame mounts its own;
-          this Windows frame must mount it too -- moving it out of
-          the shared Home screen into only the Android App.js left
-          Windows with no pop-up at all (0.4.95Testing, Davi
-          2026-12-29 23:00). */}
-      {currentRoute === 'Home' && <UpdatePrompt />}
       </RootLayoutContext.Provider>
     </View>
   );

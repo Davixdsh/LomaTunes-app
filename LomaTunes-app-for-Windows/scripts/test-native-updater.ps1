@@ -81,6 +81,13 @@ if ($Mode -eq 'ParseAndUnit') {
   Assert-True (-not (Test-PythonComponentCurrent $other)) `
     'different pinned hash is not current'
   Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  # Reopen must be verified, not assumed (Davi 2026-12-30:
+  # updater closed the app and it never reopened).
+  $updaterSource = Get-Content -LiteralPath $updater -Raw
+  Assert-True ($updaterSource -match 'MainWindowHandle') `
+    'Start-App verifies a main window before claiming reopen'
+  Assert-True ($updaterSource -match 'Could not reopen the app') `
+    'Start-App fails honestly when the app does not reopen'
   Write-Host 'Test-PythonComponentCurrent behavioral cases OK'
   exit 0
 }

@@ -65,7 +65,10 @@ async function main() {
   // Modal from the moment it opens, before any click: dimmed
   // overlay takes every touch (Davi video: Home scrolled and
   // Profile opened behind the old box-none overlay).
-  assert.match(component, /pointerEvents="auto"/);
+  assert.match(component, /pointerEvents=\{boxLaidOut \? 'auto' : 'none'\}/,
+    'overlay traps only once its box really laid out (invisible modal, Davi 2026-12-30)');
+  assert.match(component, /onLayout=\{onBoxLayout\}/);
+  assert.match(component, /disabled=\{!boxLaidOut\}/);
   assert.doesNotMatch(component, /box-none/);
   assert.match(component, /styles\.overlay, styles\.overlayModal/);
   assert.match(component, /overlayModal/);
@@ -73,7 +76,7 @@ async function main() {
   assert.match(component, /ActivityIndicator/);
   const modalBranch = component.indexOf('{modal ? (');
   const buttonsAt = component.indexOf(
-    '<TouchableOpacity style={styles.button} onPress={now}>');
+    'onPress={now} disabled={!boxLaidOut}');
   assert.ok(modalBranch >= 0 && buttonsAt > modalBranch,
     'buttons render only outside the modal/progress branch');
   assert.match(component, /setApplied\(false\);/);
@@ -101,6 +104,10 @@ async function main() {
     __dirname, '../../LomaTunes-app-for-Windows/src/App.js'), 'utf8');
   assert.match(winApp, /currentRoute === 'Home' && <UpdatePrompt \/>/,
     'Windows frame mounts pop-up over Home');
+  assert.ok(winApp.indexOf('<UpdatePrompt />') <
+    winApp.indexOf('</NavigationContainer>'),
+    'Windows pop-up mounts inside NavigationContainer, not '
+    + 'painted under it (invisible modal, Davi 2026-12-30)');
   const player = fs.readFileSync(path.join(
     __dirname, '../src/screens/Player.js'), 'utf8');
   assert.doesNotMatch(player, /UpdatePrompt/);
