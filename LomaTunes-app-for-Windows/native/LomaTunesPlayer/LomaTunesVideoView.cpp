@@ -354,55 +354,69 @@ void LomaTunesVideoViewComponentView::MaybeCreateCore(
 }
 
 bool LomaTunesVideoViewComponentView::ApplyVisibility() {
-  // Visible + Opacity 0 until revealed, never Collapsed: a
-  // collapsed WebView2 does not load/present, so the first frame
-  // the reveal waits for could never arrive (reveal deadlock --
-  // clip audio over the cover, surface never shown). Opacity 0
-  // keeps layout, loading and presentation alive while painting
-  // nothing over cover/lyrics. Inactive is the same state: the
-  // root is parented into the island exactly once (Initialize)
-  // and never reparented on active toggles, which recreated the
-  // WebView2 surface and dropped its core/page.
+  // Never gate the WebView2 island by Opacity. Davi 2026-12-29/30:
+  // clip loaded, firstFrameReady, reveal acked -- grey screen, no
+  // image, twice. A WebView2 video plane that presented its first
+  // frames under an opacity-0 ancestor keeps a stale grey
+  // composition surface after the flip to 1; arrange/measure
+  // invalidation (0.4.104) did not revive it. The element/root stay
+  // Opacity 1 and Visible whenever active, so the video plane
+  // composites normally from the first frame. What covers the
+  // surface before that frame is the JS loading overlay (opaque,
+  // removed on the first-frame signal); after it, the only thing
+  // above the clip is the HUD on click (Davi's rule). Inactive
+  // collapses (nothing to present, engine pauses it anyway) and
+  // re-activating revalidates size + repaint below. The root is
+  // parented into the island exactly once (Initialize), never
+  // reparented on active toggles.
   try {
-    double const opacity = (m_active && m_revealed && !m_tornDown) ? 1.0 : 0.0;
-    // Ack only what was actually applied and read back on both
-    // layers: a missing element/root (teardown, failed island)
-    // used to ack a reveal that never happened, and the engine
-    // stopped retrying over a surface that was not there.
     if (!m_element || !m_root) return false;
-    bool const wasRevealed = m_root.Opacity() > 0.99;
-    m_element.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Visible);
-    m_element.Opacity(opacity);
-    m_root.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Visible);
-    m_root.Opacity(opacity);
-    bool const applied = std::abs(m_element.Opacity() - opacity) < 0.01 &&
-           std::abs(m_root.Opacity() - opacity) < 0.01;
-    if (applied && opacity > 0.99 && !wasRevealed) {
-      // Davi 2026-12-29: clip loaded, firstFrameReady, surface
-      // revealed -- grey screen, no image. A WebView2 island
-      // that presented its first frames at opacity 0 can keep
-      // a stale grey composition surface after the opacity
-      // flip; force a fresh arrange/measure + frame pin so the
-      // island repaints the video plane on reveal (also on
-      // flip back, next clip and F11 resettle, which all pass
-      // through here or SizeChanged -> ApplyVisibility).
-      ApplyFrameSize();
+    bool const show = m_active && !m_tornDown;
+    auto const visibility = show
+        ? winrt::Microsoft::UI::Xaml::Visibility::Visible
+        : winrt::Microsoft::UI::Xaml::Visibility::Collapsed;
+    m_element.Visibility(visibility);
+    m_element.Opacity(1.0);
+    m_root.Visibility(visibility);
+    m_root.Opacity(1.0);
+    if (!show) return true;
+    ApplyFrameSize();
+    int64_t const elementWidth =
+        static_cast<int64_t>(m_element.ActualWidth());
+    int64_t const elementHeight =
+        static_cast<int64_t>(m_element.ActualHeight());
+    int64_t const rootWidth =
+        static_cast<int64_t>(m_root.ActualWidth());
+    int64_t const rootHeight =
+        static_cast<int64_t>(m_root.ActualHeight());
+    // Ack a reveal only with a real painted size: opacity
+    // readback alone acked a 0-height surface and the engine
+    // stopped retrying over grey. Unacked keeps the bounded
+    // retry/watchdog path alive until layout delivers size.
+    bool const sized = elementWidth > 0 && elementHeight > 0 &&
+                       rootWidth > 0 && rootHeight > 0;
+    if (m_revealed) {
       try { m_root.InvalidateArrange(); } catch (...) {}
       try { m_element.InvalidateArrange(); } catch (...) {}
       try { m_root.InvalidateMeasure(); } catch (...) {}
       try { m_element.InvalidateMeasure(); } catch (...) {}
+      // Log every reveal apply, acked or not: the 2026-12-30 log
+      // had no reveal line at all, which proved nothing either
+      // way. Native lines ride to JS in the status nativeLog.
       lomatunes::player_log::Write(
           "video-surface revealed size=" +
-          std::to_string(static_cast<int64_t>(m_element.ActualWidth())) +
-          "x" +
-          std::to_string(static_cast<int64_t>(m_element.ActualHeight())) +
-          " root=" +
-          std::to_string(static_cast<int64_t>(m_root.ActualWidth())) +
-          "x" +
-          std::to_string(static_cast<int64_t>(m_root.ActualHeight())) +
-          " opacity=1 order=surface<overlay<hud repaint=1");
+          std::to_string(elementWidth) + "x" +
+          std::to_string(elementHeight) + " root=" +
+          std::to_string(rootWidth) + "x" +
+          std::to_string(rootHeight) +
+          " frame=" +
+          std::to_string(static_cast<int64_t>(m_frameWidth)) + "x" +
+          std::to_string(static_cast<int64_t>(m_frameHeight)) +
+          " opacity=1 ack=" + (sized ? "1" : "0") +
+          " order=surface<overlay<hud repaint=1");
+      return sized;
     }
-    return applied;
+    return true;
   } catch (...) {
     return false;
   }

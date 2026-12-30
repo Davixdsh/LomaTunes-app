@@ -1346,6 +1346,10 @@ export default function usePlayerPlayback({
             videoId: videoResolution.videoId,
             isLoaded: loadedStatus?.isLoaded === true,
             firstFrameReady: loadedStatus?.firstFrameReady === true,
+            // Reveal ack from the native surface (Windows): a
+            // first frame without it is a clip playing under
+            // grey, and the log must say so (Davi 2026-12-30).
+            surfaceVisible: loadedStatus?.surfaceVisible === true,
             isBuffering: loadedStatus?.isBuffering === true,
           },
         });

@@ -51,10 +51,12 @@ test('clip surface is WinUI WebView2 in XamlIsland with RNW XamlSupport', () => 
   assert.match(src, /--autoplay-policy=no-user-gesture-required/);
   assert.match(src, /m_element\.Width\(width\)/);
   assert.match(src, /m_element\.Height\(height\)/);
-  // Reveal is Visible+Opacity, never Collapsed (deadlock), and a
-  // 0 frame clears the pinned size instead of leaving it stale.
-  assert.match(src, /Opacity\(opacity\)/);
-  assert.doesNotMatch(src, /Visibility::Collapsed/);
+  // Reveal never gates by opacity (grey video plane, Davi
+  // 2026-12-30): element/root stay Opacity 1, inactive collapses,
+  // and a 0 frame clears the pinned size instead of leaving stale.
+  assert.match(src, /m_element\.Opacity\(1\.0\)/);
+  assert.match(src, /m_root\.Opacity\(1\.0\)/);
+  assert.doesNotMatch(src, /Opacity\(opacity\)/);
   assert.match(src, /quiet_NaN/);
   assert.doesNotMatch(src, /width - m_frameWidth > 1/);  // no deadband
   assert.match(src, /video-surface core timeout/);
@@ -529,7 +531,7 @@ test('failed clip hides the surface: no grey residue over audio', () => {
   const viewSrc = view();
   // Inactive hides the island root; teardown closes island and
   // controller with the component view.
-  assert.match(viewSrc, /m_active && m_revealed/);
+  assert.match(viewSrc, /bool const show = m_active && !m_tornDown;/);
   assert.match(viewSrc, /video-surface active=/);
   // Page error clears the element source.
   assert.match(src, /function fail\(code,http\)\{/);
@@ -1344,6 +1346,10 @@ test('grey screen after first frame: layer order and reveal repaint', () => {
   const native = fs.readFileSync(path.join(root,
     'native/LomaTunesPlayer/LomaTunesVideoView.cpp'), 'utf8');
   assert.match(native, /video-surface revealed size=/);
+  // Ack only with real size; every reveal apply logs ack=.
+  assert.match(native, /elementWidth > 0 && elementHeight > 0/);
+  assert.match(native, /ack=" \+ \(sized \? "1" : "0"\)/);
+  assert.doesNotMatch(native, /Opacity\(opacity\)/);
   assert.match(native, /order=surface<overlay<hud repaint=1/);
   assert.match(native, /InvalidateArrange/);
   const engine = fs.readFileSync(path.join(root,
