@@ -348,6 +348,10 @@ Var HelperDir
 Var AppVersionDisplay
 Var PythonUrl
 Var PythonSha256
+Var BootstrapDownloaded
+Var BootstrapReused
+Var BootstrapBytesDownloaded
+Var BootstrapBytesReused
 Var ResultLine
 Var ResultValue
 Var FailText
@@ -439,11 +443,39 @@ Function ReadBootstrapResult
       Goto readBootstrapLoop
     readBootstrapPythonSha:
     StrCpy $R2 $ResultLine 13
-    StrCmp $R2 "pythonSha256=" 0 readBootstrapLoop
+    StrCmp $R2 "pythonSha256=" 0 readBootstrapDownloaded
       StrCpy $ResultValue $ResultLine "" 13
       Call TrimResultValue
       StrCmp $ResultValue "" readBootstrapLoop
       StrCpy $PythonSha256 $ResultValue
+      Goto readBootstrapLoop
+    readBootstrapDownloaded:
+    StrCpy $R2 $ResultLine 16
+    StrCmp $R2 "filesDownloaded=" 0 readBootstrapReused
+      StrCpy $ResultValue $ResultLine "" 16
+      Call TrimResultValue
+      StrCpy $BootstrapDownloaded $ResultValue
+      Goto readBootstrapLoop
+    readBootstrapReused:
+    StrCpy $R2 $ResultLine 12
+    StrCmp $R2 "filesReused=" 0 readBootstrapBytesDown
+      StrCpy $ResultValue $ResultLine "" 12
+      Call TrimResultValue
+      StrCpy $BootstrapReused $ResultValue
+      Goto readBootstrapLoop
+    readBootstrapBytesDown:
+    StrCpy $R2 $ResultLine 16
+    StrCmp $R2 "bytesDownloaded=" 0 readBootstrapBytesReused
+      StrCpy $ResultValue $ResultLine "" 16
+      Call TrimResultValue
+      StrCpy $BootstrapBytesDownloaded $ResultValue
+      Goto readBootstrapLoop
+    readBootstrapBytesReused:
+    StrCpy $R2 $ResultLine 12
+    StrCmp $R2 "bytesReused=" 0 readBootstrapLoop
+      StrCpy $ResultValue $ResultLine "" 12
+      Call TrimResultValue
+      StrCpy $BootstrapBytesReused $ResultValue
       Goto readBootstrapLoop
   readBootstrapClose:
     FileClose $0
@@ -1162,6 +1194,14 @@ Section "Install"
     RMDir /r "$HelperDir"
     Abort "$(componentsFailed)"
   ${EndIf}
+  ; Davi 2026-12-29: show the difference plainly -- how many
+  ; files actually downloaded vs reused from the install on
+  ; disk (installed-vs-latest hash comparison; a first install
+  ; downloads everything, skipped versions still land in one go).
+  DetailPrint "Arquivos baixados: $BootstrapDownloaded ($BootstrapBytesDownloaded bytes) - reaproveitados da instalacao atual: $BootstrapReused ($BootstrapBytesReused bytes)"
+  FileOpen $R8 "$TEMP\lomatunes-installer-diag.log" a
+  FileWrite $R8 "bootstrap version=$AppVersionDisplay filesDownloaded=$BootstrapDownloaded filesReused=$BootstrapReused bytesDownloaded=$BootstrapBytesDownloaded bytesReused=$BootstrapBytesReused$\r$\n"
+  FileClose $R8
   DetailPrint "Installing ${PRODUCTNAME} $AppVersionDisplay"
 !endif
   ; Kill any running copy and CONFIRM it is gone before the swap:

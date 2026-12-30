@@ -763,8 +763,11 @@ function Invoke-NativeUpdate {
     }
   }
 
+  $unchangedCount = $files.Count - $changed.Count
   Write-Log ("Native update ${toVersion}: $($changed.Count) file(s) " +
-    "to update, $($removed.Count) to remove, python component: " +
+    "to download, $unchangedCount already current on disk " +
+    "(installed-vs-latest hash comparison), " +
+    "$($removed.Count) to remove, python component: " +
     $(if ($component) { [string]$component.version } else { 'unchanged' }) + '.')
   if ($CheckOnly) { return 0 }
   if ($changed.Count -eq 0 -and $removed.Count -eq 0 -and -not $component) {
@@ -773,7 +776,7 @@ function Invoke-NativeUpdate {
     return 0
   }
 
-  Write-UpdateResult 'running' 'download' 'Baixando e conferindo os arquivos da atualização…'
+  Write-UpdateResult 'running' 'download' ("Baixando $($changed.Count) arquivo(s) atualizado(s); " + "$unchangedCount já estão na versão atual e não serão baixados de novo…")
   # Download + verify everything BEFORE closing the app.
   $stage = Join-Path $TempDir 'stage'
   foreach ($file in $changed) {

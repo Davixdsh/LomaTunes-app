@@ -719,6 +719,9 @@ test('bootstrapper: single version-less installer, app downloaded by difference'
   assert.match(workflow, /\/DBOOTSTRAPPER/);
   assert.match(workflow, /must carry scripts only, never the app/);
   assert.match(workflow, /Bootstrapper delta reinstall OK/);
+  assert.match(workflow, /Bootstrapper delta counts/);
+  assert.match(nsi, /Arquivos baixados: \$BootstrapDownloaded/);
+  assert.match(bootstrap, /bytesReused=/);
   assert.match(workflow, /Output\/LomaTunes\*-Setup\*\.exe/);
   assert.match(workflow, /\/DVERSIONDISPLAY=\$deliveryVersion/);
 });
@@ -830,6 +833,56 @@ test('bootstrapper download stage is behavioral (PowerShell)', () => {
     assert.match(result, /versionDisplay=0\.4\.82Testing/);
     assert.match(result, /filesReused=[1-9]/);
     assert.match(result, /filesDownloaded=[1-9]/);
+    // Exact counts (Davi 2026-12-29): only the bundle was
+    // already current on disk, so exactly one file is reused
+    // and every other staged file downloads. The comparison
+    // is installed-on-disk vs the latest manifest, so a
+    // person who skipped versions still downloads only what
+    // differs from what they have.
+    const stagedCount = entries.length - 1; // minus distribution-manifest
+    assert.match(result, /filesReused=1\r?\n/);
+    assert.match(result, new RegExp(
+      `filesDownloaded=${stagedCount - 1}\\r?\\n`));
+    assert.match(ok.stdout, /Arquivos: \d+ baixado\(s\).*reaproveitado\(s\)/);
+    // First install (nothing on disk): everything downloads,
+    // nothing is reused.
+    const freshInstall = path.join(dir, 'fresh', 'LomaTunes Testing');
+    fs.mkdirSync(freshInstall, {recursive: true});
+    const freshStaging = path.join(dir, 'fresh-staging');
+    const fresh = spawnSync(ps, [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', script,
+      '-StagingDir', freshStaging,
+      '-InstallDir', freshInstall,
+      '-ManifestUrl', manifestPath,
+      '-FilesBaseUrl', filesDir,
+      '-ResultFile', path.join(dir, 'fresh-result.txt'),
+    ], {encoding: 'utf8', timeout: 120000,
+      env: {...process.env, TEMP: dir, TMP: dir}});
+    assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+    const freshResult = fs.readFileSync(
+      path.join(dir, 'fresh-result.txt'), 'utf8');
+    assert.match(freshResult, /filesReused=0\r?\n/);
+    assert.match(freshResult, new RegExp(
+      `filesDownloaded=${stagedCount}\\r?\\n`));
+    // Same delivery over itself: zero downloads, all reused.
+    const againStaging = path.join(dir, 'again-staging');
+    const again = spawnSync(ps, [
+      '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', script,
+      '-StagingDir', againStaging,
+      '-InstallDir', freshStaging,
+      '-ManifestUrl', manifestPath,
+      '-FilesBaseUrl', filesDir,
+      '-ResultFile', path.join(dir, 'again-result.txt'),
+    ], {encoding: 'utf8', timeout: 120000,
+      env: {...process.env, TEMP: dir, TMP: dir}});
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    const againResult = fs.readFileSync(
+      path.join(dir, 'again-result.txt'), 'utf8');
+    assert.match(againResult, /filesDownloaded=0\r?\n/);
+    assert.match(againResult, new RegExp(
+      `filesReused=${stagedCount}\\r?\\n`));
     // Install folder untouched by the download stage.
     assert.equal(fs.readFileSync(
       path.join(installDir, 'LomaTunesTesting.exe'), 'utf8'), 'exe-v1');

@@ -978,6 +978,20 @@ jobs:
             if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on delta reinstall' }
             $deltaVersion = (Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw).Trim()
             if ($deltaVersion -ne $packageVersion) { throw "Delta reinstall version marker $deltaVersion != $packageVersion" }
+            # Count the downloads (Davi 2026-12-29): reinstalling
+            # the SAME delivery over itself must download zero app
+            # files and reuse every one by hash. The installer
+            # diag log carries the bootstrapper counts; the last
+            # bootstrap line is this delta reinstall.
+            $diag = Get-Content (Join-Path $env:TEMP 'lomatunes-installer-diag.log') -Raw
+            $bootstrapLines = @([regex]::Matches($diag, 'bootstrap version=\S+ filesDownloaded=(\d+) filesReused=(\d+) bytesDownloaded=(\d+) bytesReused=(\d+)'))
+            if ($bootstrapLines.Count -eq 0) { throw 'Installer diag log has no bootstrap download counts' }
+            $last = $bootstrapLines[$bootstrapLines.Count - 1]
+            $dl = [int]$last.Groups[1].Value; $reused = [int]$last.Groups[2].Value
+            $dlBytes = [long]$last.Groups[3].Value; $reusedBytes = [long]$last.Groups[4].Value
+            Write-Host "Bootstrapper delta counts: downloaded=$dl ($dlBytes bytes) reused=$reused ($reusedBytes bytes)"
+            if ($dl -ne 0 -or $dlBytes -ne 0) { throw "Delta reinstall of the same delivery downloaded $dl file(s); unchanged files must be reused by hash" }
+            if ($reused -lt 40 -or $reusedBytes -le 0) { throw "Delta reinstall reused only $reused file(s); expected the whole app reused" }
             Write-Host "Bootstrapper delta reinstall OK at $deltaVersion"
           }
           $uninstaller2 = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1

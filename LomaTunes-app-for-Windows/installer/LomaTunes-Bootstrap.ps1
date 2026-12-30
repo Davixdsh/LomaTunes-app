@@ -322,6 +322,7 @@ try {
   $downloaded = 0
   $reused = 0
   $downloadedBytes = [int64]0
+  $reusedBytes = [int64]0
   # A crashed earlier install can leave the previous app in the
   # installer's backup sibling ("$INSTDIR.lomatunes-backup", the
   # NSIS swap naming) with no install folder: reuse from there
@@ -352,6 +353,7 @@ try {
     if ($reuseSource) {
       Copy-Item -LiteralPath $reuseSource -Destination $dest -Force
       $reused++
+      $reusedBytes += [int64]$file.size
       continue
     }
     $escaped = (([string]$file.path -split '/') |
@@ -460,12 +462,25 @@ try {
       "filesDownloaded=$downloaded"
       "filesReused=$reused"
       "bytesDownloaded=$downloadedBytes"
+      "bytesReused=$reusedBytes"
     ) | Set-Content -LiteralPath $ResultFile -Encoding Ascii
   }
+  # Davi 2026-12-29: the detail list only named downloaded
+  # files, concatenated, so every reinstall looked like a full
+  # download. The summary names both sides with sizes: first
+  # install downloads everything; with an install present, only
+  # files whose on-disk hash differs from the LATEST manifest
+  # download (skipped versions included -- the comparison is
+  # installed-vs-latest, never previous-vs-latest).
   Write-Host ("Bootstrap: LomaTunes Testing $($manifest.versionDisplay) " +
     "staged: $downloaded file(s) downloaded " +
     "($([Math]::Round($downloadedBytes / 1MB, 2)) MB), " +
-    "$reused reused from the current install.")
+    "$reused reused from the current install " +
+    "($([Math]::Round($reusedBytes / 1MB, 2)) MB).")
+  Write-Host ("Arquivos: $downloaded baixado(s) " +
+    "($([Math]::Round($downloadedBytes / 1MB, 2)) MB), " +
+    "$reused reaproveitado(s) da instalacao atual " +
+    "($([Math]::Round($reusedBytes / 1MB, 2)) MB).")
 } catch {
   # Nothing half-staged survives a failure, and the install
   # folder was never touched: retrying the installer starts clean.
