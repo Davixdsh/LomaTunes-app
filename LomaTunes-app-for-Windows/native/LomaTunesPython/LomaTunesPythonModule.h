@@ -231,15 +231,23 @@ struct LomaTunesPythonModule {
         if (!root.empty() &&
             lomatunes_hotupdate::ReadTextFile(
                 root / L"native-update-result.json", current)) {
+          // Parse fields, never substring-match compact JSON:
+          // the PowerShell updater writes pretty JSON
+          // ("resultId": "..." with a space), so the old
+          // compact substring check never saw its terminal
+          // result and this monitor overwrote the script's
+          // named failure with a bare "código 1" (Davi
+          // 2026-12-29 23:00, 0.4.95 -> 0.4.96).
+          std::string fileResultId;
+          std::string fileState;
           terminal =
-              current.find("\"resultId\":\"" + resultId + "\"") !=
-                  std::string::npos &&
-              (current.find("\"state\":\"failed\"") !=
-                   std::string::npos ||
-               current.find("\"state\":\"succeeded\"") !=
-                   std::string::npos ||
-               current.find("\"state\":\"up-to-date\"") !=
-                   std::string::npos);
+              lomatunes_hotupdate::JsonStringField(
+                  current, "resultId", fileResultId) &&
+              fileResultId == resultId &&
+              lomatunes_hotupdate::JsonStringField(
+                  current, "state", fileState) &&
+              (fileState == "failed" || fileState == "succeeded" ||
+               fileState == "up-to-date");
         }
         if (!terminal) {
           lomatunes_hotupdate::WriteNativeUpdateResult(

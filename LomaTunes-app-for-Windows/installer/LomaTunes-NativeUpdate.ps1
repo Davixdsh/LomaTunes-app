@@ -146,6 +146,7 @@ $script:PendingOutcome = 'none'
 $FailedPath = Join-Path $DataRoot 'update-failed.json'
 $ResultPath = Join-Path $DataRoot 'native-update-result.json'
 $script:UpdateStage = 'starting'
+$script:ResultTerminal = $false
 $script:UpdateVersion = ''
 
 function Write-Log([string]$Message) {
@@ -168,6 +169,9 @@ function Write-Log([string]$Message) {
 function Write-UpdateResult([string]$State, [string]$Stage,
     [string]$Message) {
   $script:UpdateStage = $Stage
+  if ($State -in @('failed', 'succeeded', 'up-to-date')) {
+    $script:ResultTerminal = $true
+  }
   try {
     Write-JsonFile $ResultPath @{
       resultId = $ResultId
@@ -465,6 +469,33 @@ function Resolve-PendingUpdate {
   $script:Pending = $pending
   Write-Log ("Found pending native update to $($pending.toVersion) " +
     "(attempts $($pending.attempts)); resolving before anything else.")
+  # A manual bootstrapper install over a leftover pending marker
+  # lands a version at or beyond the pending one without this
+  # script ever confirming it. That marker is stale, not a
+  # failed boot: confirm/clear it instead of rolling the newer
+  # manual install back to the old backup.
+  $installedIdentity = Read-JsonFile (Join-Path $AppDir 'native-fingerprint.json')
+  $installedVersion = if ($installedIdentity) {
+    [string]$installedIdentity.versionDisplay
+  } else { '' }
+  $pendingParts = ([string]$pending.toVersion) -replace 'Testing$', '' -split '\.'
+  $installedParts = $installedVersion -replace 'Testing$', '' -split '\.'
+  if ($pendingParts.Count -eq 3 -and $installedParts.Count -eq 3) {
+    $installedNewerOrEqual = $false
+    for ($i = 0; $i -lt 3; $i++) {
+      if ([int]$installedParts[$i] -gt [int]$pendingParts[$i]) {
+        $installedNewerOrEqual = $true; break
+      }
+      if ([int]$installedParts[$i] -lt [int]$pendingParts[$i]) { break }
+      if ($i -eq 2) { $installedNewerOrEqual = $true }
+    }
+    if ($installedNewerOrEqual -and
+        [string]$pending.toVersion -ne $installedVersion) {
+      Complete-ConfirmedUpdate $pending 'superseded by manual install'
+      $script:PendingOutcome = 'confirmed'
+      return $true
+    }
+  }
   if ($CheckOnly) {
     Write-Log 'CheckOnly: pending update left untouched.'
     $script:PendingOutcome = 'left'
@@ -581,6 +612,9 @@ function Invoke-NativeUpdate {
     throw 'Another native update is already running.'
   }
   if (-not (Resolve-PendingUpdate)) {
+    if (-not $CheckOnly) {
+      Write-UpdateResult 'failed' 'pending' 'Há uma atualização anterior pendente de confirmação; feche e abra o aplicativo e tente de novo. O aplicativo continua utilizável nesta versão.'
+    }
     return $(if ($CheckOnly) { 0 } else { 1 })
   }
   if ($script:PendingOutcome -eq 'rolled-back') {
@@ -588,6 +622,7 @@ function Invoke-NativeUpdate {
     # boot; the failed marker below also blocks later runs until
     # a different payload is published.
     Write-Log 'Pending update rolled back; not reapplying it in this run.'
+    Write-UpdateResult 'failed' 'boot-rollback' 'A versão anterior não confirmou a abertura e foi revertida; ela não será reaplicada agora. O aplicativo continua utilizável nesta versão.'
     return 1
   }
   if ($RecoverOnly) {
@@ -616,6 +651,7 @@ function Invoke-NativeUpdate {
     Write-Log ("Native update $toVersion previously failed boot " +
       'confirmation and was rolled back; not reapplying the same ' +
       'payload. A newer published payload will be offered instead.')
+    Write-UpdateResult 'failed' 'previous-boot-failed' ("A atualização $toVersion já falhou ao iniciar e foi revertida; ela não será reaplicada. Uma versão mais nova será oferecida quando for publicada.")
     return 1
   }
   $files = @($manifest.files)
@@ -775,14 +811,27 @@ function Invoke-NativeUpdate {
         $entryRel = ConvertTo-SafeRelativePath `
           ($zipEntry.FullName.TrimEnd('/', '\'))
         if ($zipEntry.FullName -match '[/\\]$') { continue }
+        # The real pinned payload (python-runtime-3.12.10-1)
+        # also carries PAYLOAD.json, README.txt,
+        # requirements.lock.txt, licenses\*.txt and .js files
+        # inside site-packages (urllib3, yt_dlp). The first
+        # validation rejected that exact zip, so any install
+        # whose python marker was not current could never
+        # update (exit 1, download stage). Docs/licenses are
+        # ignored on swap (only python\ + root DLLs land);
+        # script extensions stay banned outside the tree, and
+        # .bat/.cmd/.ps1/.vbs everywhere.
         if (-not $entryRel -or
-            $entryRel -match '\.(bat|cmd|ps1|vbs|js)$' -or
+            $entryRel -match '\.(bat|cmd|ps1|vbs)$' -or
             (Test-ProtectedPath $entryRel)) {
           throw "Unsafe entry in Python component: $($zipEntry.FullName)"
         }
         $isTree = $entryRel.StartsWith('python/')
         $isRootDll = ($entryRel -notmatch '/' -and $entryRel -match '\.dll$')
-        if (-not $isTree -and -not $isRootDll) {
+        $isDoc = ($entryRel -in @('PAYLOAD.json', 'README.txt',
+            'requirements.lock.txt')) -or
+          ($entryRel -match '^licenses/[A-Za-z0-9._+\-]+\.(txt|md|rst)$')
+        if (-not $isTree -and -not $isRootDll -and -not $isDoc) {
           throw "Unexpected entry in Python component: $($zipEntry.FullName)"
         }
       }
@@ -975,8 +1024,8 @@ if ($LibraryOnly) { return }
 $exitCode = 1
 try {
   $exitCode = Invoke-NativeUpdate
-  if ($exitCode -ne 0) {
-    Write-UpdateResult 'failed' $script:UpdateStage 'A atualização não foi aplicada; o aplicativo continua utilizável nesta versão.'
+  if ($exitCode -ne 0 -and -not $script:ResultTerminal) {
+    Write-UpdateResult 'failed' $script:UpdateStage ('A atualização não foi aplicada (etapa ' + $script:UpdateStage + '); o aplicativo continua utilizável nesta versão.')
   }
 } catch {
   Write-Log "Native update failed: $($_.Exception.Message)"

@@ -39,6 +39,7 @@ import {
 // Atualizar depois dismisses only until the app closes. Nothing
 // is persisted, so reopening checks and shows again.
 let checkedThisOpening = false;
+let lastCheckAt = 0;
 let dismissedThisOpeningVersion = '';
 
 export default function UpdatePrompt() {
@@ -55,8 +56,10 @@ export default function UpdatePrompt() {
       try {
         if (!shouldCheckForUpdate({
           alreadyCheckedThisOpening: checkedThisOpening,
+          lastCheckAt,
         })) return;
         checkedThisOpening = true;
+        lastCheckAt = Date.now();
         const result = await checkForUpdates(() => {});
         if (mountedRef.current
           && shouldShowUpdatePrompt(

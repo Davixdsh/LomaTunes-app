@@ -24,8 +24,19 @@ export function isUpdateDecision(decision) {
     || decision?.kind === 'native-update';
 }
 
-export function shouldCheckForUpdate({alreadyCheckedThisOpening}) {
-  return !alreadyCheckedThisOpening;
+// Recheck cadence inside one opening: the first Home mount
+// checks; returning to Home after this interval checks again, so
+// a version published while the app was already open still
+// pops up (0.4.96Testing was published after Davi had opened
+// 0.4.95Testing and the one-check-per-opening rule hid it).
+// Dismissal still hides that same version for the opening; a
+// newer version shows.
+export const UPDATE_RECHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+export function shouldCheckForUpdate(
+  {alreadyCheckedThisOpening, lastCheckAt = 0, now = Date.now()}) {
+  if (!alreadyCheckedThisOpening) return true;
+  return now - lastCheckAt >= UPDATE_RECHECK_INTERVAL_MS;
 }
 
 export function shouldShowUpdatePrompt(

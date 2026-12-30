@@ -73,6 +73,7 @@ import NowPlayingBar, {
   NOW_PLAYING_BAR_HEIGHT,
 } from '../../LomaTunes-app-for-Android/src/components/NowPlayingBar';
 import FocusManager from '../../LomaTunes-app-for-Android/src/native/FocusManager';
+import UpdatePrompt from '../../LomaTunes-app-for-Android/src/components/UpdatePrompt';
 import {getAdaptiveLayout} from '../../LomaTunes-app-for-Android/src/utils/adaptiveLayout';
 import useMeasuredDimensions from '../../LomaTunes-app-for-Android/src/components/useMeasuredDimensions';
 
@@ -474,6 +475,13 @@ function AppNavigator() {
           </View>
         ) : null}
       </NavigationContainer>
+      {/* Update pop-up over Home only, at the app frame above the
+          tab bar (real modal). The Android frame mounts its own;
+          this Windows frame must mount it too -- moving it out of
+          the shared Home screen into only the Android App.js left
+          Windows with no pop-up at all (0.4.95Testing, Davi
+          2026-12-29 23:00). */}
+      {currentRoute === 'Home' && <UpdatePrompt />}
       </RootLayoutContext.Provider>
     </View>
   );

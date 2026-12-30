@@ -1090,6 +1090,23 @@ test('native update failure returns honestly, PowerShell hidden', () => {
   assert.match(native, /SW_HIDE/);
   // Monitor writes the failure even when the script never ran.
   assert.match(native, /updater-exited/);
+  // Monitor must parse the script's pretty JSON, not substring
+  // compact JSON: the old check never saw the terminal result
+  // and overwrote the named failure with a bare codigo 1
+  // (Davi 0.4.95 -> 0.4.96, 2026-12-29 23:00).
+  assert.match(native, /JsonStringField\(\s*current, "resultId"/);
+  assert.doesNotMatch(native, /current\.find\([^)]*resultId/);
+  // Every script exit-1 path names stage+reason; the generic
+  // main handler never overwrites a terminal result.
+  assert.match(script, /ResultTerminal/);
+  assert.match(script, /previous-boot-failed/);
+  assert.match(script, /superseded by manual install/);
+  // Real pinned Python zip shape accepted (docs/licenses/.js).
+  assert.match(script, /PAYLOAD\.json/);
+  assert.match(script, /licenses\//);
+  const bootstrap = read(
+    'LomaTunes-app-for-Windows/installer/LomaTunes-Bootstrap.ps1');
+  assert.match(bootstrap, /manifest\.components/);
 
   const adapter = read(
     'LomaTunes-app-for-Windows/src/adapters/hotUpdate.windows.js');
@@ -1106,6 +1123,6 @@ test('native update failure returns honestly, PowerShell hidden', () => {
     'LomaTunes-app-for-Windows/scripts/test-native-updater.ps1');
   assert.match(gate, /Parser\]::ParseFile/);
   assert.match(gate, /Test-PythonComponentCurrent/);
-  assert.match(gate, /0\.4\.85Testing/);
+  assert.match(gate, /0\.4\.95Testing/);
   assert.match(gate, /nativeupdate-does-not-exist/);
 });

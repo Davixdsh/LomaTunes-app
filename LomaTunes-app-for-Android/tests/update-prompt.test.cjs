@@ -41,7 +41,13 @@ async function main() {
   assert.strictEqual(shouldCheckForUpdate(
     {alreadyCheckedThisOpening: false}), true);
   assert.strictEqual(shouldCheckForUpdate(
-    {alreadyCheckedThisOpening: true}), false);
+    {alreadyCheckedThisOpening: true, lastCheckAt: 1000, now: 2000}), false);
+  // Published while the app was already open (0.4.96 after
+  // 0.4.95 opened): returning to Home past the interval
+  // rechecks, so the new version still pops up.
+  assert.strictEqual(shouldCheckForUpdate(
+    {alreadyCheckedThisOpening: true, lastCheckAt: 0,
+     now: policy.UPDATE_RECHECK_INTERVAL_MS}), true);
 
   // Component contract: grey box, both buttons, Home-only mount,
   // session-only dismissal (nothing persisted), auto-restart.
@@ -88,6 +94,13 @@ async function main() {
     __dirname, '../App.js'), 'utf8');
   assert.match(app, /currentRoute === 'Home' && <UpdatePrompt \/>/,
     'pop-up over Home only, above the tab bar');
+  // Windows frame mounts it too (its own App.js): moving the
+  // pop-up only into the Android frame left Windows pop-up-less
+  // in 0.4.95Testing.
+  const winApp = fs.readFileSync(path.join(
+    __dirname, '../../LomaTunes-app-for-Windows/src/App.js'), 'utf8');
+  assert.match(winApp, /currentRoute === 'Home' && <UpdatePrompt \/>/,
+    'Windows frame mounts pop-up over Home');
   const player = fs.readFileSync(path.join(
     __dirname, '../src/screens/Player.js'), 'utf8');
   assert.doesNotMatch(player, /UpdatePrompt/);

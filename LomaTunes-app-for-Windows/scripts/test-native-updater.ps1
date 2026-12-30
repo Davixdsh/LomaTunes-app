@@ -98,7 +98,7 @@ $manifest = Invoke-RestMethod -Uri $manifestUrl -UseBasicParsing
 Assert-True ($manifest.versionDisplay -eq $DeliveryVersion) `
   "published manifest $($manifest.versionDisplay) != $DeliveryVersion"
 
-function New-SeededOldInstall([string]$Root) {
+function New-SeededOldInstall([string]$Root, [switch]$PythonCurrent) {
   $appDir = Join-Path $Root 'app'
   $dataDir = Join-Path $Root 'data'
   New-Item -ItemType Directory -Force $appDir, $dataDir | Out-Null
@@ -108,19 +108,25 @@ function New-SeededOldInstall([string]$Root) {
   # the updater must really download + swap by difference.
   $identityPath = Join-Path $appDir 'native-fingerprint.json'
   $identity = Get-Content -LiteralPath $identityPath -Raw | ConvertFrom-Json
-  $identity.versionDisplay = '0.4.85Testing'
+  $identity.versionDisplay = '0.4.95Testing'
   $identity | ConvertTo-Json -Depth 4 |
     Set-Content -LiteralPath $identityPath -Encoding utf8
   Add-Content -LiteralPath (Join-Path $appDir 'Bundle\index.windows.bundle') `
-    -Value "`n// seeded 0.4.85Testing bundle" -Encoding utf8
-  # CPython already current: marker + encodings + dll, so the
-  # component zip is not downloaded in this simulation.
+    -Value "`n// seeded 0.4.95Testing bundle" -Encoding utf8
+  # CPython marker deliberately NOT current in the happy seed:
+  # the updater must download and validate the real pinned
+  # component zip (PAYLOAD.json/licenses/.js inside), the path
+  # that always exited 1 before. The failure seed flips the
+  # marker back to current below via -PythonCurrent.
   $pythonDir = Join-Path $appDir 'python'
   $encodingsDir = Join-Path $pythonDir 'Lib\encodings'
   New-Item -ItemType Directory -Force $encodingsDir | Out-Null
   $component = @($manifest.components)[0]
+  $markerValue = if ($PythonCurrent) {
+    ([string]$component.sha256).ToLowerInvariant()
+  } else { '0' * 64 }
   Set-Content -LiteralPath (Join-Path $pythonDir '.payload-sha256') `
-    -Value ([string]$component.sha256).ToLowerInvariant() -NoNewline
+    -Value $markerValue -NoNewline
   Set-Content -LiteralPath (Join-Path $encodingsDir '__init__.py') `
     -Value '' -NoNewline
   Set-Content -LiteralPath (Join-Path $pythonDir 'python312.dll') `
@@ -157,11 +163,11 @@ try {
   Assert-True (Test-Path -LiteralPath `
     (Join-Path $seed.DataDir 'update-pending.json')) `
     'pending marker kept for boot confirmation'
-  Write-Host "Transition 0.4.85Testing -> $DeliveryVersion by updater script OK"
+  Write-Host "Transition 0.4.95Testing -> $DeliveryVersion by updater script OK"
 
   # Failure path: missing payload branch must fail honestly --
   # nonzero exit, failed result for this run, files untouched.
-  $seed = New-SeededOldInstall (Join-Path $tmp 'fail')
+  $seed = New-SeededOldInstall (Join-Path $tmp 'fail') -PythonCurrent
   $bundlePath = Join-Path $seed.AppDir 'Bundle\index.windows.bundle'
   $bundleHash = (Get-FileHash $bundlePath -Algorithm SHA256).Hash
   $script = Join-Path $seed.AppDir 'LomaTunes-NativeUpdate.ps1'
@@ -177,7 +183,8 @@ try {
     (Join-Path $seed.DataDir 'native-update-result.json') -Raw |
     ConvertFrom-Json
   Assert-True ($result.resultId -eq 'ci-failure' -and
-    $result.state -eq 'failed' -and $result.message) `
+    $result.state -eq 'failed' -and $result.message -and
+    $result.stage -and $result.stage -ne 'starting') `
     "failure result channel: $($result.state)/$($result.stage)"
   Assert-True ((Get-FileHash $bundlePath -Algorithm SHA256).Hash -eq
     $bundleHash) 'failed update left installed files untouched'

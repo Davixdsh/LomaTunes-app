@@ -275,9 +275,17 @@ try {
   # baked into the bootstrapper is used (today's payload).
   $pythonUrl = ''
   $pythonSha256 = ''
-  if ($manifest.python) {
-    $pythonUrl = [string]$manifest.python.url
-    $pythonSha256 = ([string]$manifest.python.sha256).ToLowerInvariant()
+  # The published manifest carries the pin in components[]
+  # (name=python); manifest.python never existed in it, so the
+  # payload pin was silently ignored for the baked one.
+  $pythonPin = $manifest.python
+  if (-not $pythonPin -and $manifest.components) {
+    $pythonPin = @($manifest.components |
+      Where-Object { [string]$_.name -eq 'python' })[0]
+  }
+  if ($pythonPin) {
+    $pythonUrl = [string]$pythonPin.url
+    $pythonSha256 = ([string]$pythonPin.sha256).ToLowerInvariant()
     if ($pythonUrl -notmatch '^https://' -or
         $pythonSha256 -notmatch '^[0-9a-f]{64}$') {
       throw 'Payload CPython component is malformed.'
