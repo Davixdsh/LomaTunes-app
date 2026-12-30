@@ -592,8 +592,14 @@ function Test-PythonComponentCurrent($Component) {
   $markerHash = (Get-Content -LiteralPath $marker -Raw).Trim().ToLowerInvariant()
   $pinnedHash = ([string]$Component.sha256).ToLowerInvariant()
   if ($markerHash -ne $pinnedHash) { return $false }
+  # Stdlib ships as python312.zip in the pinned payload (Lib
+  # holds only site-packages): requiring Lib\encodings made
+  # every install read as not-current and re-download the
+  # 21 MB component every time (Davi 2026-12-29).
   $encodings = Join-Path $pythonDir 'Lib\encodings\__init__.py'
-  if (-not (Test-Path -LiteralPath $encodings)) { return $false }
+  $stdlibZip = Join-Path $pythonDir 'python312.zip'
+  if (-not (Test-Path -LiteralPath $encodings) -and
+      -not (Test-Path -LiteralPath $stdlibZip)) { return $false }
   $dll = @(Get-ChildItem -LiteralPath $pythonDir -Filter 'python3*.dll' -File -ErrorAction SilentlyContinue)
   return ($dll.Count -gt 0)
 }
@@ -847,8 +853,11 @@ function Invoke-NativeUpdate {
       $zipPath, $componentStage)
     $stagedPython = Join-Path $componentStage 'python'
     $stagedEncodings = Join-Path $stagedPython 'Lib\encodings\__init__.py'
+    $stagedStdlibZip = Join-Path $stagedPython 'python312.zip'
     $stagedDlls = @(Get-ChildItem -LiteralPath $stagedPython -Filter 'python3*.dll' -File -ErrorAction SilentlyContinue)
-    if (-not (Test-Path -LiteralPath $stagedEncodings) -or $stagedDlls.Count -eq 0) {
+    if ((-not (Test-Path -LiteralPath $stagedEncodings) -and
+         -not (Test-Path -LiteralPath $stagedStdlibZip)) -or
+        $stagedDlls.Count -eq 0) {
       throw 'Downloaded Python component is incomplete.'
     }
     # Standard library only, same strip the installer applies.

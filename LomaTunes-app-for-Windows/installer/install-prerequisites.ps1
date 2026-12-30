@@ -249,7 +249,8 @@ if ($Mode -eq 'online') {
     (Test-Path (Join-Path $Destination 'python\vcruntime140.dll')) -and
     (Test-Path (Join-Path $Destination 'python\vcruntime140_1.dll')) -and
     (Test-Path (Join-Path $Destination 'python\msvcp140.dll')) -and
-    (Test-Path (Join-Path $Destination 'python\Lib\encodings\__init__.py')) -and
+    ((Test-Path (Join-Path $Destination 'python\Lib\encodings\__init__.py')) -or
+     (Test-Path (Join-Path $Destination 'python\python312.zip'))) -and
     (Test-Path (Join-Path $Destination 'python\Lib\site-packages'))
   if (-not $current) {
     # Download, hash-verify and extract to staging BEFORE touching

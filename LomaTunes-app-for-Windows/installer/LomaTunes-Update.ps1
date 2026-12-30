@@ -348,11 +348,15 @@ try {
       if (Test-Path $pythonDir) { Move-Item $pythonDir $pythonBackup }
       Expand-Archive -LiteralPath $payloadZip -DestinationPath $AppDir -Force
       foreach ($needed in @('python312.dll', 'vcruntime140.dll',
-          'vcruntime140_1.dll', 'msvcp140.dll',
-          'Lib\encodings\__init__.py')) {
+          'vcruntime140_1.dll', 'msvcp140.dll')) {
         if (-not (Test-Path (Join-Path $pythonDir $needed))) {
           throw "Downloaded Python components are incomplete: $needed"
         }
+      }
+      # Stdlib is python312.zip in the pinned payload.
+      if (-not (Test-Path (Join-Path $pythonDir 'python312.zip')) -and
+          -not (Test-Path (Join-Path $pythonDir 'Lib\encodings\__init__.py'))) {
+        throw 'Downloaded Python components are incomplete: stdlib'
       }
       # Standard library only, exactly like the installer: the
       # immutable payload still carries the legacy third-party
