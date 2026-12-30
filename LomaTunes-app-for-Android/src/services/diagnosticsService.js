@@ -438,11 +438,29 @@ export function formatLogLine(entry) {
   return `${head}${middle} ${entry.message}${detail}`;
 }
 
+// App identity for the exported header (Davi 2026-12-30): a log
+// pasted into an issue must say which version produced it. Set by
+// each platform entry point; no secrets, just version/variant/OS.
+let diagnosticsAppInfo = null;
+export function setDiagnosticsAppInfo(info) {
+  if (!info || typeof info !== 'object') return;
+  const clean = (value) => String(value || '').replace(/[^\w.+-]/g, '').slice(0, 40);
+  diagnosticsAppInfo = {
+    version: clean(info.version),
+    variant: clean(info.variant),
+    platform: clean(info.platform),
+  };
+}
+
 /** Full (filtered) text ready to copy/share. */
 export function getLogsText({ category = 'ALL', level = 'ALL' } = {}) {
   const list = getLogs({ category, level }).slice().reverse();
+  const info = diagnosticsAppInfo || {};
   const header = [
     'LomaTunes — Diagnóstico e Logs',
+    `Versão: ${info.version || 'desconhecida'}`
+      + `${info.variant ? ` (${info.variant})` : ''}`
+      + `${info.platform ? ` • ${info.platform}` : ''}`,
     `Gerado em ${new Date().toISOString()}`,
     `Filtro: ${category}${level !== 'ALL' ? ` • ${level}` : ''}`,
     `Registros: ${list.length}`,
@@ -472,6 +490,7 @@ export default {
   getLogCount,
   getDiagnosticsSnapshot,
   getLogsText,
+  setDiagnosticsAppInfo,
   formatLogLine,
   clearLogs,
   reloadLogs,

@@ -44,13 +44,20 @@ import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/serv
 import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
 import {notifyYouTubeAccountChanged} from '../../LomaTunes-app-for-Android/src/services/youtubeAccountService';
 import {getNowPlayingTrack, onPlaybackStatusChange, stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
-import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
+import {logEvent, setDiagnosticsAppInfo} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
 import {clearCacheAfterInstall, installerBaseVersion} from './services/updateCacheClear.cjs';
 import {ackHotUpdateBoot, restartForHotUpdate} from './adapters/hotUpdate.windows';
 import appIdentity from './appIdentity.json';
 import {version as appVersion} from '../package.json';
+
+setDiagnosticsAppInfo({
+  version: appIdentity?.testing && appIdentity?.versionDisplay
+    ? appIdentity.versionDisplay : appVersion,
+  variant: appIdentity?.testing ? 'Testing' : 'principal',
+  platform: 'Windows',
+});
 
 // Screens (shared Android implementation, imported directly)
 import AuthScreen from '../../LomaTunes-app-for-Android/src/screens/AuthScreen';

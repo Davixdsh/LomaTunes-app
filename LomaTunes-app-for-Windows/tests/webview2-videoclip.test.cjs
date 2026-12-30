@@ -1356,3 +1356,23 @@ test('grey screen after first frame: layer order and reveal repaint', () => {
     'native/LomaTunesPlayer/WebVideoEngine.cpp'), 'utf8');
   assert.match(engine, /translateZ\(0\)/);
 });
+
+test('diagnostics header names version, variant and platform', () => {
+  // Davi 2026-12-30: a log pasted into an issue (like #6) must
+  // say which app version produced it, in the first lines.
+  const svc = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/services/diagnosticsService.js'),
+  'utf8');
+  assert.match(svc, /export function setDiagnosticsAppInfo/);
+  assert.match(svc, /`Versão: \$\{info\.version/);
+  const headerAt = svc.indexOf("'LomaTunes — Diagnóstico e Logs'");
+  const versionAt = svc.indexOf('Versão:', headerAt);
+  const generatedAt = svc.indexOf('Gerado em', headerAt);
+  assert.ok(headerAt < versionAt && versionAt < generatedAt,
+    'version line sits in the initial header lines');
+  const app = fs.readFileSync(path.join(root, 'src/App.js'), 'utf8');
+  assert.match(app, /setDiagnosticsAppInfo\(\{/);
+  assert.match(app, /appIdentity\?\.versionDisplay/);
+  assert.match(app, /variant: appIdentity\?\.testing \? 'Testing' : 'principal'/);
+  assert.match(app, /platform: 'Windows'/);
+});

@@ -33,6 +33,14 @@ import { youtubeAuthSetProfile } from './src/native/YtDlpBridge';
 import { notifyYouTubeAccountChanged } from './src/services/youtubeAccountService';
 import { stopAudio } from './src/services/mediaService';
 import { hideMiniPlayer, clearPlayerSession } from './src/services/miniPlayerService';
+import { setDiagnosticsAppInfo } from './src/services/diagnosticsService';
+import { version as appVersion } from './package.json';
+
+setDiagnosticsAppInfo({
+  version: appVersion,
+  variant: 'principal',
+  platform: 'Android',
+});
 import ProfilePickerScreen from './src/screens/ProfilePicker';
 
 // Screens
