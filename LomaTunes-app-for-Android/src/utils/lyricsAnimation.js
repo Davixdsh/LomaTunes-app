@@ -242,20 +242,18 @@ function normalizedWordText(word) {
 
 export function wordEmphasisIntervals(words, syncLevel, declaredWordTiming = false) {
   if (syncLevel !== 'word' || declaredWordTiming !== true || !Array.isArray(words)) return [];
-  // Davi (2026-12-29): when the closing word repeats in the line
-  // ("It's JENNIE, JENNIE, JENNIE..."), every repetition animates,
-  // not only the last one. A contiguous repetition run counts the
-  // same ("lethal, lethal, lethal, le-le-le-le-"): each occurrence
-  // of the repeated word gets the last-word treatment, still only
-  // on real provider word timing and with duration-based strength.
+  // Davi (2026-12-29): any word repeated in the line animates at
+  // every occurrence ("It's JENNIE, JENNIE, JENNIE...",
+  // "lethal, lethal, lethal...", or a repeat mid-line), not only
+  // the last word. Each occurrence gets the last-word treatment,
+  // still only on real provider word timing and with
+  // duration-based strength.
   const texts = words.map(normalizedWordText);
-  const lastText = texts[texts.length - 1] || '';
-  const inRepeatRun = texts.map((text, index) => {
-    if (!text) return false;
-    if (lastText && text === lastText &&
-        texts.filter((item) => item === text).length > 1) return true;
-    return text === texts[index - 1] || text === texts[index + 1];
+  const counts = new Map();
+  texts.forEach((text) => {
+    if (text) counts.set(text, (counts.get(text) || 0) + 1);
   });
+  const inRepeatRun = texts.map((text) => !!text && counts.get(text) > 1);
   const intervals = [];
   words.forEach((word, wordIndex) => {
     const segments = Array.isArray(word?.segments) ? word.segments : [];

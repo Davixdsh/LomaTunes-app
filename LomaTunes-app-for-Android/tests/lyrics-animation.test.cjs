@@ -180,6 +180,14 @@ test('repeated closing word animates at every occurrence (Davi examples)', () =>
     animation.wordEmphasisIntervals(lethal, 'word', true).map((item) => item.wordIndex),
     [5, 6, 7, 8, 9, 10],
   );
+  // Repeat mid-line, not the closing word: every occurrence
+  // animates; the non-repeated short words around it do not.
+  const midLine = [word('dance', 0), word('tonight', 300), word('dance', 600),
+    word('with', 900), word('me', 1200), word('now', 1500)];
+  assert.deepEqual(
+    animation.wordEmphasisIntervals(midLine, 'word', true).map((item) => item.wordIndex),
+    [0, 2, 5],
+  );
   // No declared word timing: repeats invent nothing.
   assert.deepEqual(animation.wordEmphasisIntervals(jennie, 'word', false), []);
   assert.deepEqual(animation.wordEmphasisIntervals(jennie, 'line', true), []);
