@@ -28,8 +28,22 @@ export function rankCandidate(candidate) {
   return sync * 1000 + originalScript + provider;
 }
 
+// Davi (2026-12-29): never accept QQ Music lyrics, even when an
+// intermediary (LyricsPlus/LiriQo/...) declares QQ as the origin.
+// The candidate is refused and the next provider in the hierarchy
+// wins; with no alternative there is simply no lyric.
+export function isQqOrigin(candidate) {
+  const fields = [candidate?.origin, candidate?.upstreamProvider,
+    candidate?.originName, candidate?.attribution?.name,
+    candidate?.provider];
+  return fields.some((field) => {
+    const key = String(field || '').toLowerCase().replace(/[^a-z]/g, '');
+    return key === 'qq' || key === 'qqmusic' || key === 'qqportato';
+  });
+}
+
 export function pickBestCandidate(candidates) {
-  const usable = (candidates || []).filter(c => c && (c.lines?.length || c.plainText));
+  const usable = (candidates || []).filter(c => c && (c.lines?.length || c.plainText) && !isQqOrigin(c));
   if (!usable.length) return null;
   return usable.slice().sort((a, b) => rankCandidate(b) - rankCandidate(a))[0];
 }

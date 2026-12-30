@@ -7,7 +7,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { cleanArtistName, cleanNormalizedArtistKey } from './artistService';
-import { parseTtmlTime } from './lyricsEngine';
+import { parseTtmlTime, isQqOrigin } from './lyricsEngine';
 
 // v4: provider hierarchy corrected (Davi, 2026-12-29: LyricsPlus >
 // LRC.RED > Better Lyrics > LiriQo > LRCLIB, granularity first);
@@ -94,6 +94,13 @@ export function readCache(key) {
   // Pre-engine entries lack provider/syncLevel/attribution and hid both the
   // source credit and karaoke segments; treat them as a miss.
   const v = entry.value;
+  // QQ-origin lyrics cached before Davi's refusal rule (2026-12-29)
+  // are invalidated and refetched from the next provider.
+  if (v && isQqOrigin(v)) {
+    console.log(`[LYRICS] QQ-origin cache entry invalidated provider=${v.provider || ''}`);
+    delete memoryCache[key];
+    return null;
+  }
   if (!v || !v.provider || !v.syncLevel || !v.attribution?.name) {
     delete memoryCache[key];
     return null;

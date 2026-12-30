@@ -45,6 +45,26 @@ test('ranking: syllable beats word, LyricsPlus wins ties', () => {
   assert.equal(engine.pickBestCandidate([c('betterlyrics', 'line')]).provider, 'betterlyrics');
 });
 
+test('QQ Music origin is refused, next provider wins (Davi 2026-12-29)', () => {
+  const c = (provider, syncLevel, origin) => ({
+    provider, syncLevel, origin, lines: [{ text: 'x' }],
+  });
+  // QQ syllable loses to another provider's word.
+  assert.equal(
+    engine.pickBestCandidate([c('lyricsplus', 'syllable', 'qq'), c('liriqo', 'word', 'apple')]).provider,
+    'liriqo',
+  );
+  assert.equal(
+    engine.pickBestCandidate([c('liriqo', 'syllable', 'QQ Music'), c('lrclib', 'line', 'lrclib')]).provider,
+    'lrclib',
+  );
+  // No alternative: no QQ lyric at all.
+  assert.equal(engine.pickBestCandidate([c('lyricsplus', 'syllable', 'qq_portato')]), null);
+  assert.equal(engine.pickBestCandidate([
+    { provider: 'liriqo', syncLevel: 'word', attribution: { name: 'QQ Music' }, lines: [{ text: 'x' }] },
+  ]), null);
+});
+
 test('timed spans survive a Line declaration (real structure wins)', () => {
   const parsed = engine.parseTtml(TTML_WORD_KO.replace('timing="Word"', 'timing="Line"'), 'betterlyrics');
   assert.equal(parsed.syncLevel, 'word');

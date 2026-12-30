@@ -6,6 +6,7 @@
 
 import {
   parseTtml, parseLyricsPlus, parseLiriQo, webpDimensions, isValidIsrc,
+  isQqOrigin,
 } from './lyricsEngine';
 import { textSimilarity, candidateMatches } from './lyricsMatching';
 import { USER_AGENT } from './lyricsLrclib';
@@ -47,6 +48,12 @@ async function fetchProvider(url, { timeoutMs = PROVIDER_TIMEOUT_MS, headers = {
 
 export function finalizeCandidate(candidate, query) {
   if (!candidate || !candidateMatches(candidate, query)) return null;
+  if (isQqOrigin(candidate)) {
+    // Diagnostic only (provider + declared origin, no secrets):
+    // QQ-origin lyrics are refused by Davi's rule, next provider wins.
+    console.log(`[LYRICS] QQ-origin candidate refused provider=${candidate.provider || ''} sync=${candidate.syncLevel || ''}`);
+    return null;
+  }
   // Synced is a fact about the lines, not a label a provider may
   // forget: timed lines always display synced (Davi: synced source
   // shown as plain lines with no highlight).
