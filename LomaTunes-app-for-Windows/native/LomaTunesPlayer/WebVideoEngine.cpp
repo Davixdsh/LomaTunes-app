@@ -938,6 +938,42 @@ std::optional<std::wstring> LookupHeader(
   }
 }
 
+// Content headers (Content-Range, Content-Length, Content-Type)
+// live on the content, not on the response: in Windows.Web.Http
+// they are exposed through HttpContentHeaderCollection
+// (response.Content().Headers()), while response.Headers() is the
+// HttpResponseHeaderCollection (Location, ETag, Last-Modified).
+// Reading Content-Range from the response collection returned
+// nothing, so every valid upstream 206 failed slice validation
+// and the DASH proxy answered 502 on both sides (grey screen).
+std::optional<std::wstring> LookupContentHeader(
+    http::HttpResponseMessage const& response, const wchar_t* name) {
+  try {
+    return CleanHeaderValue(
+        std::wstring(response.Content().Headers().Lookup(name)));
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+// Content-Range specifically: raw content-header lookup first,
+// then the typed HttpContentHeaderCollection.ContentRange value,
+// so a header the raw map does not surface still parses.
+std::optional<std::wstring> LookupContentRange(
+    http::HttpResponseMessage const& response) {
+  if (auto raw = LookupContentHeader(response, L"Content-Range")) {
+    if (!raw->empty()) return raw;
+  }
+  try {
+    auto typed = response.Content().Headers().ContentRange();
+    if (typed) {
+      return CleanHeaderValue(std::wstring(typed.ToString()));
+    }
+  } catch (...) {
+  }
+  return std::nullopt;
+}
+
 // Bounded await for proxy I/O: WinRT HttpClient has no timeout,
 // and an unbounded SendRequest/Read held the WebResourceRequested
 // deferral (and Chromium's media fetch) forever on a stalled CDN.
@@ -1223,7 +1259,7 @@ winrt::fire_and_forget ProxyMediaRequest(
     }
     auto etag = LookupHeader(response, L"ETag");
     auto lastModified = LookupHeader(response, L"Last-Modified");
-    auto upstreamContentRange = LookupHeader(response, L"Content-Range");
+    auto upstreamContentRange = LookupContentRange(response);
 
     int outStatus = status;
     winrt::hstring reason = response.ReasonPhrase();
@@ -1233,6 +1269,19 @@ winrt::fire_and_forget ProxyMediaRequest(
     uint64_t outContentLength = 0;
     bool failed = badContentType;
     std::string failReason = badContentType ? "content-type" : "";
+    // Range diagnostics for the failure log (no URL/token/cookie):
+    // whether Content-Range arrived, what it parsed to, what was
+    // asked, the upstream Content-Length, and the validation
+    // outcome. Filled by the HEAD/206 branches below.
+    std::string rangeDiag =
+        " crPresent=" + std::string(upstreamContentRange ? "1" : "0") +
+        " reqStart=" + std::to_string(logRangeStart) +
+        " reqEnd=" +
+        (capped.suffix ? std::string("suffix")
+                       : std::to_string(capped.end)) +
+        " clength=" +
+        (contentLength ? std::to_string(*contentLength)
+                       : std::string("none"));
     if (badContentType) {
       // Diagnosis without secrets: side, upstream status and the
       // declared type only -- never the signed URL or headers.
@@ -1260,6 +1309,11 @@ winrt::fire_and_forget ProxyMediaRequest(
           upstreamContentRange &&
           http_range::ParseContentRangeFull(*upstreamContentRange, hs, he,
                                             ht, hUnknown);
+      rangeDiag += " crStart=" + std::to_string(hs) +
+                   " crEnd=" + std::to_string(he) +
+                   " crTotal=" +
+                   (hUnknown ? std::string("*") : std::to_string(ht)) +
+                   " crParsed=" + (rangeOk ? "1" : "0");
       if (status == 206 && !rangeOk) {
         failed = true;
         failReason = "head-range";
@@ -1288,6 +1342,12 @@ winrt::fire_and_forget ProxyMediaRequest(
                     capped.start, !capped.suffix, capped.end,
                     sliceCap, contentLength)
               : 0;
+      rangeDiag += " crStart=" + std::to_string(rangeStart) +
+                   " crEnd=" + std::to_string(rangeEnd) +
+                   " crTotal=" +
+                   (unknown ? std::string("*") : std::to_string(total)) +
+                   " crParsed=" + (parsedRange ? "1" : "0") +
+                   " validateWant=" + std::to_string(want);
       if (want == 0) {
         failed = true;  // wrong slice: never serve it
         failReason = "slice-validation";
@@ -1452,7 +1512,7 @@ winrt::fire_and_forget ProxyMediaRequest(
           " ctype=" + (upstreamContentType.empty()
                            ? std::string("(none)")
                            : upstreamContentType) +
-          " rangeStart=" + std::to_string(logRangeStart));
+          " rangeStart=" + std::to_string(logRangeStart) + rangeDiag);
       outStatus = 502;
       reason = L"Bad Gateway";
       bytes.clear();

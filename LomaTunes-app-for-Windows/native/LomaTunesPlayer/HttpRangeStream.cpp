@@ -37,6 +37,27 @@ winrt::hresult_error HttpError(int status) {
       L"HTTP stream request failed");
 }
 
+// Content-Range is a content header: in Windows.Web.Http it
+// lives on HttpContentHeaderCollection
+// (response.Content().Headers()), not on the response header
+// collection. Reading it from response.Headers() returned
+// nothing and made valid 206 slices look invalid.
+std::optional<std::wstring> LookupContentRange(
+    HttpResponseMessage const& response) {
+  try {
+    auto raw = std::wstring(
+        response.Content().Headers().Lookup(L"Content-Range"));
+    if (!raw.empty()) return raw;
+  } catch (...) {
+  }
+  try {
+    auto typed = response.Content().Headers().ContentRange();
+    if (typed) return std::wstring(typed.ToString());
+  } catch (...) {
+  }
+  return std::nullopt;
+}
+
 void CopyInto(IBuffer const& target, uint8_t const* source, uint32_t length) {
   auto targetAccess = target.as<::Windows::Storage::Streams::IBufferByteAccess>();
   uint8_t* targetBytes = nullptr;
@@ -144,12 +165,8 @@ IAsyncAction HttpRangeStream::ProbeAsync(std::shared_ptr<HttpRangeState> state) 
   if (auto length = response.Content().Headers().ContentLength()) {
     contentLength = length.Value();
   }
-  std::optional<std::wstring> contentRange;
-  try {
-    contentRange = std::wstring(response.Headers().Lookup(L"Content-Range"));
-  } catch (...) {
-    // Absent header: ResolveProbeSize decides per status.
-  }
+  // Absent header: ResolveProbeSize decides per status.
+  std::optional<std::wstring> contentRange = LookupContentRange(response);
   if (auto type = response.Content().Headers().ContentType()) {
     state->contentType = type.MediaType();
   }
@@ -165,6 +182,7 @@ IAsyncAction HttpRangeStream::ProbeAsync(std::shared_ptr<HttpRangeState> state) 
       (contentLength ? std::to_string(*contentLength) : std::string("none")) +
       " totalBytes=" +
       (resolved.known ? std::to_string(resolved.total) : std::string("unknown")) +
+      " crPresent=" + std::string(contentRange ? "1" : "0") +
       " valid=" + (resolved.valid ? "true" : "false") +
       " mime=" + winrt::to_string(winrt::hstring(state->contentType)));
   if (status != 206 && status != 200) throw HttpError(status);
@@ -265,14 +283,23 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
         // a different range would silently corrupt the media timeline.
         uint64_t rangeStart = 0, rangeEnd = 0, total = 0;
         bool unknown = false;
-        bool parsed = false;
-        try {
-          auto value = std::wstring(response.Headers().Lookup(L"Content-Range"));
-          parsed = http_range::ParseContentRangeFull(
-              value, rangeStart, rangeEnd, total, unknown);
-        } catch (...) {
-        }
+        auto contentRange = LookupContentRange(response);
+        bool parsed =
+            contentRange &&
+            http_range::ParseContentRangeFull(
+                *contentRange, rangeStart, rangeEnd, total, unknown);
         if (!parsed || rangeStart != start || rangeEnd < rangeStart) {
+          // No URL/header values: presence and parsed numbers only.
+          player_log::Write(
+              "range_slice_rejected crPresent=" +
+              std::string(contentRange ? "1" : "0") +
+              " crParsed=" + (parsed ? "1" : "0") +
+              " crStart=" + std::to_string(rangeStart) +
+              " crEnd=" + std::to_string(rangeEnd) +
+              " crTotal=" +
+              (unknown ? std::string("*") : std::to_string(total)) +
+              " reqStart=" + std::to_string(start) +
+              " reqEnd=" + std::to_string(start + fetchWanted - 1));
           throw winrt::hresult_error(
               static_cast<winrt::hresult>(0x80070000u | 416u),
               L"HTTP range response did not match the request");

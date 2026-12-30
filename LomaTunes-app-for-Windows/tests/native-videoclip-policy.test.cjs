@@ -297,3 +297,100 @@ test('module callbacks capture a lifetime guard, not raw this', () => {
   assert.match(src, /CallbackLifetime/);
   assert.doesNotMatch(src, /\[this, jsDispatcher/);
 });
+
+test('content-range: read from content headers, 206 slices validate', (t) => {
+  // Issue 2026-12-29: DASH proxy 502 reason=slice-validation with
+  // upstream=206 and correct ctype on both sides. Content-Range
+  // is a content header (HttpContentHeaderCollection); reading
+  // it from response.Headers() found nothing and every valid
+  // 206 was rejected. Pin the wiring and run the slice logic.
+  const engine = web();
+  const stream = read('native/LomaTunesPlayer/HttpRangeStream.cpp');
+  for (const src of [engine, stream]) {
+    assert.match(src, /Content\(\)\.Headers\(\)\s*\.Lookup\(/);
+    assert.match(src, /Content\(\)\.Headers\(\)\.ContentRange\(\)/);
+    assert.doesNotMatch(src, /response\.Headers\(\)\s*\.Lookup\(L"Content-Range"\)/);
+  }
+  // Response headers stay on the response collection; content
+  // length/type were already typed content headers.
+  assert.match(engine, /LookupHeader\(response, L"Location"\)/);
+  assert.match(engine, /LookupHeader\(response, L"ETag"\)/);
+  assert.match(engine, /Content\(\)\.Headers\(\)\.ContentLength\(\)/);
+  assert.match(engine, /Content\(\)\.Headers\(\)\.ContentType\(\)/);
+  // Failure log names the range evidence, no secrets.
+  assert.match(engine, /crPresent=/);
+  assert.match(engine, /validateWant=/);
+  assert.match(stream, /range_slice_rejected crPresent=/);
+
+  const compiler = ['g++', 'clang++', 'c++'].find(
+    (cmd) => spawnSync(cmd, ['--version']).status === 0);
+  if (!compiler) { t.skip('no host C++ compiler'); return; }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'loma-range-'));
+  const harness = path.join(dir, 'range_test.cpp');
+  fs.writeFileSync(harness, `
+#include "HttpRangeProbe.h"
+#include "WebVideoPolicy.h"
+#include <cassert>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <string>
+using namespace lomatunes;
+// Model the WinRT split: Content-Range exists ONLY in the
+// content collection; the response collection has no such key.
+struct FakeResponse {
+  std::map<std::wstring, std::wstring> responseHeaders;
+  std::map<std::wstring, std::wstring> contentHeaders;
+};
+static std::optional<std::wstring> ContentRangeOf(FakeResponse const& r) {
+  auto it = r.contentHeaders.find(L"Content-Range");
+  if (it == r.contentHeaders.end()) return std::nullopt;
+  return it->second;
+}
+static uint64_t Serve206(FakeResponse const& r, uint64_t reqStart,
+                         uint64_t reqEnd, uint64_t cap,
+                         std::optional<uint64_t> clength) {
+  auto cr = ContentRangeOf(r);
+  uint64_t s = 0, e = 0, total = 0; bool unknown = false;
+  bool parsed = cr && http_range::ParseContentRangeFull(*cr, s, e, total, unknown);
+  return parsed ? http_range::Validate206Slice(
+      s, e, total, unknown, false, reqStart, true, reqEnd, cap, clength)
+    : 0;
+}
+int main() {
+  const uint64_t cap = 4ull * 1024 * 1024;
+  // 1080p dash-video side, first segment.
+  FakeResponse v1080;
+  v1080.contentHeaders[L"Content-Range"] = L"bytes 741-1048575/52428800";
+  assert(web_video::AcceptableMediaContentType("video/mp4", "dash-video"));
+  assert(Serve206(v1080, 741, 1048575, cap, 1047835) == 1047835);
+  // dash-audio side, audio/mp4.
+  FakeResponse aSide;
+  aSide.contentHeaders[L"Content-Range"] = L"bytes 723-524287/6291456";
+  assert(web_video::AcceptableMediaContentType("audio/mp4", "dash-audio"));
+  assert(Serve206(aSide, 723, 524287, cap, 523565) == 523565);
+  // 720p side.
+  FakeResponse v720;
+  v720.contentHeaders[L"Content-Range"] = L"bytes 0-1048575/26214400";
+  assert(Serve206(v720, 0, 1048575, cap, 1048576) == 1048576);
+  // Seek: range from the middle.
+  FakeResponse seek;
+  seek.contentHeaders[L"Content-Range"] =
+      L"bytes 20000000-21048575/52428800";
+  assert(Serve206(seek, 20000000, 21048575, cap, 1048576) == 1048576);
+  // Wrong slice (start mismatch) still rejected, not relaxed.
+  assert(Serve206(v1080, 0, 1048575, cap, 1047835) == 0);
+  // Missing Content-Range still rejected.
+  FakeResponse missing;
+  assert(Serve206(missing, 0, 99, cap, 100) == 0);
+  // Malformed / total not covering slice still rejected.
+  FakeResponse bad;
+  bad.contentHeaders[L"Content-Range"] = L"bytes 0-99/50";
+  assert(Serve206(bad, 0, 99, cap, 100) == 0);
+  std::cout << "range-ok\\n";
+}`);
+  const exe = path.join(dir, 'range_test');
+  execFileSync(compiler, ['-std=c++17', '-I',
+    path.join(root, 'native/LomaTunesPlayer'), harness, '-o', exe]);
+  assert.match(execFileSync(exe, {encoding: 'utf8'}), /range-ok/);
+});
