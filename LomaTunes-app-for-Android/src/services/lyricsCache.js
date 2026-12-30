@@ -9,10 +9,12 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { cleanArtistName, cleanNormalizedArtistKey } from './artistService';
 import { parseTtmlTime } from './lyricsEngine';
 
-// v3: provider hierarchy changed (LyricsPlus first); entries cached
-// under the old order would keep serving the previous winner for the
-// 30-day TTL. The cache is disposable; approved lyrics live elsewhere.
-const STORAGE_KEY = '@loma_lyrics_cache_v3';
+// v4: provider hierarchy corrected (Davi, 2026-12-29: LyricsPlus >
+// LRC.RED > Better Lyrics > LiriQo > LRCLIB, granularity first);
+// entries cached under the old LRCLIB-before-LiriQo order would keep
+// serving the previous winner for the 30-day TTL. The cache is
+// disposable; approved lyrics live elsewhere.
+const STORAGE_KEY = '@loma_lyrics_cache_v4';
 const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 // 1. Negative cache reduced to 15 minutes (it was too long before)
@@ -140,6 +142,7 @@ export async function clearLyricsCacheEntries() {
   await AsyncStorage.removeItem(STORAGE_KEY);
   await AsyncStorage.removeItem('@loma_lyrics_cache_v1');
   await AsyncStorage.removeItem('@loma_lyrics_cache_v2');
+  await AsyncStorage.removeItem('@loma_lyrics_cache_v3');
   return { success: true };
 }
 

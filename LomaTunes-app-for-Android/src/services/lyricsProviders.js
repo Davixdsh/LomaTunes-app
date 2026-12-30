@@ -12,7 +12,8 @@ import { USER_AGENT } from './lyricsLrclib';
 
 // ---------------------------------------------------------------------------
 // Multi-provider Lyrics Engine: LyricsPlus > LRC.RED > Better
-// Lyrics > LRCLIB, ranked by real sync granularity first. Unison is never
+// Lyrics > LiriQo > LRCLIB, ranked by real sync granularity first
+// (syllable > word > line; LRCLIB last, Davi 2026-12-29). Unison is never
 // contacted (its servers do not work). No endpoint is invented: every URL
 // below is the provider's documented/public contract from the brief.
 // ---------------------------------------------------------------------------

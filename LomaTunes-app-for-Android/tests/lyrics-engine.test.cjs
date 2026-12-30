@@ -51,10 +51,23 @@ test('timed spans survive a Line declaration (real structure wins)', () => {
   assert.equal(parsed.lines[0].segments.length, 2);
 });
 
-test('provider preference: LyricsPlus beats LiriQo on ties', () => {
+test('provider preference: LyricsPlus > LRC.RED > Better Lyrics > LiriQo > LRCLIB', () => {
   const c = (provider, syncLevel) => ({ provider, syncLevel, lines: [{ text: 'x' }] });
   assert.equal(engine.pickBestCandidate([c('liriqo', 'word'), c('lyricsplus', 'word')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('lrclib', 'line'), c('betterlyrics', 'line')]).provider, 'betterlyrics');
+  // Davi (2026-12-29): LiriQo before LRCLIB at the same granularity;
+  // LRCLIB is last (word at best, mostly line-only).
+  assert.equal(engine.pickBestCandidate([c('lrclib', 'word'), c('liriqo', 'word')]).provider, 'liriqo');
+  assert.equal(engine.pickBestCandidate([c('lrclib', 'line'), c('liriqo', 'line')]).provider, 'liriqo');
+  // Granularity outranks provider order: syllable from a later
+  // provider beats word from an earlier one; word beats line even
+  // from LRCLIB; line only when nothing better exists.
+  assert.equal(engine.pickBestCandidate([c('lyricsplus', 'word'), c('lrclib', 'syllable')]).provider, 'lrclib');
+  assert.equal(engine.pickBestCandidate([c('liriqo', 'line'), c('lrclib', 'word')]).provider, 'lrclib');
+  assert.equal(engine.pickBestCandidate([c('lrclib', 'line'), c('lyricsplus', 'plain')]).provider, 'lrclib');
+  // Granularity also outranks original-script preference.
+  const ko = (provider, syncLevel) => ({ provider, syncLevel, lines: [{ text: '딩동댕' }] });
+  assert.equal(engine.pickBestCandidate([ko('lyricsplus', 'line'), c('liriqo', 'word')]).provider, 'liriqo');
 });
 
 test('LyricsPlus Word with syllabus stays word; origin and ISRC extracted', () => {
