@@ -983,7 +983,13 @@ jobs:
             # files and reuse every one by hash. The installer
             # diag log carries the bootstrapper counts; the last
             # bootstrap line is this delta reinstall.
-            $diag = Get-Content (Join-Path $env:TEMP 'lomatunes-installer-diag.log') -Raw
+            # NSIS $TEMP is the per-user temp, not the runner's
+            # $env:TEMP (D:\a\_temp): check both.
+            $diagPath = @((Join-Path $env:TEMP 'lomatunes-installer-diag.log'),
+              (Join-Path $env:LOCALAPPDATA 'Temp\lomatunes-installer-diag.log')) |
+              Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $diagPath) { throw 'Installer diag log not found in TEMP or LOCALAPPDATA\Temp' }
+            $diag = Get-Content $diagPath -Raw
             $bootstrapLines = @([regex]::Matches($diag, 'bootstrap version=\S+ filesDownloaded=(\d+) filesReused=(\d+) bytesDownloaded=(\d+) bytesReused=(\d+)'))
             if ($bootstrapLines.Count -eq 0) { throw 'Installer diag log has no bootstrap download counts' }
             $last = $bootstrapLines[$bootstrapLines.Count - 1]
