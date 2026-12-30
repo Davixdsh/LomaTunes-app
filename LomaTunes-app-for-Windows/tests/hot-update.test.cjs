@@ -226,7 +226,7 @@ test('0.1.6 feedback: lead 0 off live, rectangular cover, URL text, lyrics load'
     assert.match(view, /preparingUrl \?\? isLoading/, rel);
   }
   const player = read('LomaTunes-app-for-Android/src/screens/Player.js');
-  assert.match(player, /const preparingUrl = isLoading && !getPrefetchedStream/);
+  assert.match(player, /const preparingUrl = shouldShowPreparingUrl\(\{/);
   const prefetch = read('LomaTunes-app-for-Android/src/services/prefetchService.js');
   // Gradual priority scheduler replaced the fixed 1.5s task gap.
   assert.match(prefetch, /scheduleBackgroundWork/);
