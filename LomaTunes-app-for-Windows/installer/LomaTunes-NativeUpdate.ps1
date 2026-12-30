@@ -61,6 +61,9 @@ param(
   [switch]$LibraryOnly
 )
 $ErrorActionPreference = 'Stop'
+# Never sit with cwd inside the install folder: it locks the
+# folder rename for the installer/updater swap (Davi 2026-12-30).
+Set-Location $env:TEMP
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 

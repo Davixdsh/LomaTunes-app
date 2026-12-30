@@ -1139,6 +1139,7 @@ Section "Install"
   SetOutPath "$HelperDir"
   File "install-prerequisites.ps1"
   File "distribution-files.ps1"
+  File "close-install-processes.ps1"
 !ifdef BOOTSTRAPPER
   File "LomaTunes-Bootstrap.ps1"
 !endif
@@ -1226,6 +1227,18 @@ Section "Install"
       RMDir /r "$HelperDir"
       Abort "$(closeAppFailed)"
     notRunning:
+  ; Leftover updater PowerShell / WebView2 children can hold the
+  ; folder after the app itself closed (Davi 2026-12-30: "close
+  ; the app" with the app already closed). Close scoped holders
+  ; and name any that remain instead of a generic refusal.
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\close-install-processes.ps1" -InstallDir "$INSTDIR"'
+  Pop $0
+  Pop $2
+  DetailPrint "$2"
+  ${If} $0 != 0
+    RMDir /r "$HelperDir"
+    Abort "$2"
+  ${EndIf}
   Call KillOrphanFFmpeg
   ; Staging + backup are siblings of the install folder (same
   ; volume, so the swap is a rename, never a copy). Leftovers
