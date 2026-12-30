@@ -249,6 +249,15 @@ if(globalThis.addEventListener)globalThis.addEventListener('unhandledrejection',
       return;
     }
     firstFrame=true;
+    // Force the video plane to repaint at reveal: frames
+    // presented while the island was opacity 0 left a grey
+    // surface on Davi's screen (2026-12-29) even though
+    // firstFrameReady latched. A transform nudge + rAF makes
+    // Chromium recomposite the current frame.
+    try{ v.style.transform='translateZ(0)';
+      requestAnimationFrame(function(){
+        try{ v.style.transform=''; }catch(e){} });
+    }catch(e){}
     stage('first-frame',{detail:source||'rvfc',readyState:v.readyState,
       width:v.videoWidth,height:v.videoHeight});
     state();

@@ -370,12 +370,39 @@ bool LomaTunesVideoViewComponentView::ApplyVisibility() {
     // used to ack a reveal that never happened, and the engine
     // stopped retrying over a surface that was not there.
     if (!m_element || !m_root) return false;
+    bool const wasRevealed = m_root.Opacity() > 0.99;
     m_element.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Visible);
     m_element.Opacity(opacity);
     m_root.Visibility(winrt::Microsoft::UI::Xaml::Visibility::Visible);
     m_root.Opacity(opacity);
-    return std::abs(m_element.Opacity() - opacity) < 0.01 &&
+    bool const applied = std::abs(m_element.Opacity() - opacity) < 0.01 &&
            std::abs(m_root.Opacity() - opacity) < 0.01;
+    if (applied && opacity > 0.99 && !wasRevealed) {
+      // Davi 2026-12-29: clip loaded, firstFrameReady, surface
+      // revealed -- grey screen, no image. A WebView2 island
+      // that presented its first frames at opacity 0 can keep
+      // a stale grey composition surface after the opacity
+      // flip; force a fresh arrange/measure + frame pin so the
+      // island repaints the video plane on reveal (also on
+      // flip back, next clip and F11 resettle, which all pass
+      // through here or SizeChanged -> ApplyVisibility).
+      ApplyFrameSize();
+      try { m_root.InvalidateArrange(); } catch (...) {}
+      try { m_element.InvalidateArrange(); } catch (...) {}
+      try { m_root.InvalidateMeasure(); } catch (...) {}
+      try { m_element.InvalidateMeasure(); } catch (...) {}
+      lomatunes::player_log::Write(
+          "video-surface revealed size=" +
+          std::to_string(static_cast<int64_t>(m_element.ActualWidth())) +
+          "x" +
+          std::to_string(static_cast<int64_t>(m_element.ActualHeight())) +
+          " root=" +
+          std::to_string(static_cast<int64_t>(m_root.ActualWidth())) +
+          "x" +
+          std::to_string(static_cast<int64_t>(m_root.ActualHeight())) +
+          " opacity=1 order=surface<overlay<hud repaint=1");
+    }
+    return applied;
   } catch (...) {
     return false;
   }

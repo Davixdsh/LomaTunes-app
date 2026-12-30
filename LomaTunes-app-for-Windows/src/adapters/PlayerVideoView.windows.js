@@ -378,14 +378,18 @@ const layerStyles = StyleSheet.create({
   // with height 0 under the fill insets. Percentage size against
   // the flex:1 videoContainer gives Yoga a real height to hand
   // the native component.
+  // zIndex 1: above the container backdrop, below the loading
+  // overlay (2) and HUD (3). Davi 2026-12-29: clip loaded with
+  // firstFrameReady but grey on screen -- the surface must
+  // never sit behind an opaque sibling layer.
   surface: {
     position: 'absolute',
     top: 0,
     left: 0,
     width: '100%',
     height: '100%',
-    zIndex: 0,
+    zIndex: 1,
   },
-  hud: {zIndex: 2},
-  modals: {zIndex: 3},
+  hud: {zIndex: 3},
+  modals: {zIndex: 4},
 });

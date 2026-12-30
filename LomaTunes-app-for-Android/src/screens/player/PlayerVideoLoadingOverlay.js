@@ -78,7 +78,8 @@ const overlayStyles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: '#121212',
     overflow: 'hidden',
-    zIndex: 1,
+    // Above the video surface (zIndex 1 on Windows), below HUD (3).
+    zIndex: 2,
   },
   content: {
     flex: 1,

@@ -740,7 +740,7 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   assert.match(winView, /PlayerVideoLoadingOverlay/);
   assert.match(winView, /onReadyForDisplay/);
   assert.match(winView, /status\?\.firstFrameReady/);
-  assert.match(winView, /hud: \{zIndex: 2\}/);
+  assert.match(winView, /hud: \{zIndex: 3\}/);
   // Reveal only on firstFrame/onReadyForDisplay, never on
   // loaded+playing; buffering brings the overlay back; the
   // per-generation reset is synchronous during render (no
@@ -1325,4 +1325,28 @@ test('PO token mint: 9s budget, named stages, live offscreen page', () => {
   assert.match(media, /poTokenMintFailures\.get\(profileId\)/);
   assert.match(media, /cachedFailure: true/);
   assert.match(media, /stage: minted\?\.stage/);
+});
+
+test('grey screen after first frame: layer order and reveal repaint', () => {
+  // Davi 2026-12-29 23:27: clip loaded 1080p, firstFrameReady,
+  // no 502 -- grey screen, no image. Surface above backdrop,
+  // below loading overlay, HUD on top; reveal forces repaint.
+  const view = fs.readFileSync(path.join(root,
+    'src/adapters/PlayerVideoView.windows.js'), 'utf8');
+  const overlay = fs.readFileSync(path.join(root,
+    '../LomaTunes-app-for-Android/src/screens/player/' +
+    'PlayerVideoLoadingOverlay.js'), 'utf8');
+  const surfaceZ = Number(view.match(/surface: \{[^}]*zIndex: (\d+)/)[1]);
+  const overlayZ = Number(overlay.match(/root: \{[^}]*zIndex: (\d+)/)[1]);
+  const hudZ = Number(view.match(/hud: \{zIndex: (\d+)/)[1]);
+  assert.ok(surfaceZ < overlayZ && overlayZ < hudZ,
+    `surface ${surfaceZ} < overlay ${overlayZ} < hud ${hudZ}`);
+  const native = fs.readFileSync(path.join(root,
+    'native/LomaTunesPlayer/LomaTunesVideoView.cpp'), 'utf8');
+  assert.match(native, /video-surface revealed size=/);
+  assert.match(native, /order=surface<overlay<hud repaint=1/);
+  assert.match(native, /InvalidateArrange/);
+  const engine = fs.readFileSync(path.join(root,
+    'native/LomaTunesPlayer/WebVideoEngine.cpp'), 'utf8');
+  assert.match(engine, /translateZ\(0\)/);
 });
