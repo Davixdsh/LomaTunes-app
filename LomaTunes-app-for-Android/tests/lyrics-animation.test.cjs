@@ -157,6 +157,34 @@ test('word emphasis only uses declared word timing, never syllable sums or line 
   ], 'word', true), []);
 });
 
+test('repeated closing word animates at every occurrence (Davi examples)', () => {
+  const word = (text, startMs) => ({
+    segments: [{ text, startMs, endMs: startMs + 300 }],
+  });
+  // "It's JENNIE, JENNIE, JENNIE, JENNIE, JENNIE": short repeats
+  // below the duration threshold; every JENNIE animates, "It's"
+  // (not repeated, not last, short) still does not.
+  const jennie = [word("It's", 0), word('JENNIE,', 300), word('JENNIE,', 600),
+    word('JENNIE,', 900), word('JENNIE,', 1200), word('JENNIE', 1500)];
+  const jennieIntervals = animation.wordEmphasisIntervals(jennie, 'word', true);
+  assert.deepEqual(jennieIntervals.map((item) => item.wordIndex), [1, 2, 3, 4, 5]);
+  assert.ok(jennieIntervals.every((item) => item.repeated && item.scale > 1 && item.liftPx > 0));
+  // "Looks can kill, we're so lethal, lethal, lethal, lethal,
+  // lethal, le-le-le-le-": the lethal run animates at each
+  // occurrence; non-repeated short words stay as before.
+  const lethal = [word('Looks', 0), word('can', 300), word('kill,', 600),
+    word("we're", 900), word('so', 1200), word('lethal,', 1500),
+    word('lethal,', 1800), word('lethal,', 2100), word('lethal,', 2400),
+    word('lethal,', 2700), word('le-le-le-le-', 3000)];
+  assert.deepEqual(
+    animation.wordEmphasisIntervals(lethal, 'word', true).map((item) => item.wordIndex),
+    [5, 6, 7, 8, 9, 10],
+  );
+  // No declared word timing: repeats invent nothing.
+  assert.deepEqual(animation.wordEmphasisIntervals(jennie, 'word', false), []);
+  assert.deepEqual(animation.wordEmphasisIntervals(jennie, 'line', true), []);
+});
+
 test('inferred word level and fabricated line ends do not qualify', () => {
   const words = [{ segments: [{ text: 'long', startMs: 0, endMs: 900 }] }];
   assert.deepEqual(animation.wordEmphasisIntervals(words, 'word'), []);

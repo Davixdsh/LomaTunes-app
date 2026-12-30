@@ -233,8 +233,29 @@ export function wordEmphasisStrength(durationMs, isLastWord = false) {
   };
 }
 
+function normalizedWordText(word) {
+  const segments = Array.isArray(word?.segments) ? word.segments : [];
+  return segments.map((segment) => String(segment?.text || '')).join('')
+    .toLowerCase()
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+}
+
 export function wordEmphasisIntervals(words, syncLevel, declaredWordTiming = false) {
   if (syncLevel !== 'word' || declaredWordTiming !== true || !Array.isArray(words)) return [];
+  // Davi (2026-12-29): when the closing word repeats in the line
+  // ("It's JENNIE, JENNIE, JENNIE..."), every repetition animates,
+  // not only the last one. A contiguous repetition run counts the
+  // same ("lethal, lethal, lethal, le-le-le-le-"): each occurrence
+  // of the repeated word gets the last-word treatment, still only
+  // on real provider word timing and with duration-based strength.
+  const texts = words.map(normalizedWordText);
+  const lastText = texts[texts.length - 1] || '';
+  const inRepeatRun = texts.map((text, index) => {
+    if (!text) return false;
+    if (lastText && text === lastText &&
+        texts.filter((item) => item === text).length > 1) return true;
+    return text === texts[index - 1] || text === texts[index + 1];
+  });
   const intervals = [];
   words.forEach((word, wordIndex) => {
     const segments = Array.isArray(word?.segments) ? word.segments : [];
@@ -244,14 +265,17 @@ export function wordEmphasisIntervals(words, syncLevel, declaredWordTiming = fal
     if (startMs === null || endMs === null || endMs <= startMs) return;
     const durationMs = endMs - startMs;
     const isLastWord = wordIndex === words.length - 1;
-    if (durationMs <= LYRICS_ANIMATION.wordMinDurationMs && !isLastWord) return;
-    const strength = wordEmphasisStrength(durationMs, isLastWord);
+    const repeated = inRepeatRun[wordIndex] === true;
+    if (durationMs <= LYRICS_ANIMATION.wordMinDurationMs &&
+        !isLastWord && !repeated) return;
+    const strength = wordEmphasisStrength(durationMs, isLastWord || repeated);
     intervals.push({
       wordIndex,
       startMs,
       endMs,
       durationMs,
       isLastWord,
+      repeated,
       scale: strength.scale,
       liftPx: strength.liftPx,
     });
