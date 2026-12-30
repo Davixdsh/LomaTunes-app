@@ -80,11 +80,15 @@ export default function ProfileActions({
       setHotUpdateBusy(false);
     }
   };
-  const runHotUpdate = async (action) => {
+  const runHotUpdate = async (action, decision = null) => {
     if (hotUpdateBusy) return;
     setHotUpdateBusy(true);
     try {
       const result = await action(setHotUpdateStatus);
+      if (result?.kind === 'up-to-date') {
+        setHotUpdateStatus(result.label
+          || 'Você já está na versão mais recente.');
+      }
       if (result?.kind === 'applied' || result?.kind === 'rolled-back') {
         // No restart question (Davi 2026-12-29 17:40): once the
         // update finishes the app closes and reopens by itself.
@@ -100,7 +104,10 @@ export default function ProfileActions({
         }
       }
     } catch (e) {
-      setHotUpdateStatus('Falhou: ' + String(e?.message ?? e));
+      // Honest failure with the box and buttons back, so the
+      // person can retry or dismiss instead of a dead end.
+      setHotUpdateStatus(String(e?.message ?? e));
+      if (decision) setPendingUpdate(decision);
     } finally {
       setHotUpdateBusy(false);
       refreshHotUpdateInstalled();
@@ -197,13 +204,13 @@ export default function ProfileActions({
                   onPress={() => {
                     const decision = pendingUpdate;
                     setPendingUpdate(null);
-                    runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus));
+                    runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus), decision);
                   }}>
                   <TouchableOpacity focusable={false} style={styles.updatePromptButton}
                     disabled={hotUpdateBusy} onPress={() => {
                       const decision = pendingUpdate;
                       setPendingUpdate(null);
-                      runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus));
+                      runHotUpdate((onStatus) => applyCheckedUpdate(decision, onStatus), decision);
                     }}>
                     <Text style={styles.loginButtonText}>Atualizar agora</Text>
                   </TouchableOpacity>
@@ -233,7 +240,7 @@ export default function ProfileActions({
               <Text style={styles.loginButtonText}>Reverter atualização</Text>
             </TouchableOpacity>
           </Focusable>
-          {!!hotUpdateStatus && !pendingUpdate && (
+          {!!hotUpdateStatus && (
             <Text accessibilityLiveRegion="polite" style={styles.infoText}>{hotUpdateStatus}</Text>
           )}
         </>

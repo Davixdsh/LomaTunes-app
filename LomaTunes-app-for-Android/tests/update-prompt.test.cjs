@@ -56,7 +56,12 @@ async function main() {
   // progress/state in their place, background dimmed and
   // untouchable; failure brings buttons/background back.
   assert.match(component, /const modal = busy \|\| applied;/);
-  assert.match(component, /pointerEvents=\{modal \? 'auto' : 'box-none'\}/);
+  // Modal from the moment it opens, before any click: dimmed
+  // overlay takes every touch (Davi video: Home scrolled and
+  // Profile opened behind the old box-none overlay).
+  assert.match(component, /pointerEvents="auto"/);
+  assert.doesNotMatch(component, /box-none/);
+  assert.match(component, /styles\.overlay, styles\.overlayModal/);
   assert.match(component, /overlayModal/);
   assert.match(component, /rgba\(0, 0, 0, 0\.55\)/);
   assert.match(component, /ActivityIndicator/);
@@ -77,7 +82,12 @@ async function main() {
     'applied update must auto-restart');
   const home = fs.readFileSync(path.join(
     __dirname, '../src/screens/Home.js'), 'utf8');
-  assert.match(home, /<UpdatePrompt \/>/);
+  assert.doesNotMatch(home, /UpdatePrompt/,
+    'pop-up mounts at the app frame, not inside Home');
+  const app = fs.readFileSync(path.join(
+    __dirname, '../App.js'), 'utf8');
+  assert.match(app, /currentRoute === 'Home' && <UpdatePrompt \/>/,
+    'pop-up over Home only, above the tab bar');
   const player = fs.readFileSync(path.join(
     __dirname, '../src/screens/Player.js'), 'utf8');
   assert.doesNotMatch(player, /UpdatePrompt/);
@@ -93,6 +103,8 @@ async function main() {
   assert.ok(runAt >= 0 && profileRestartAt > runAt,
     'Verificar atualizações must auto-restart after applying');
   assert.match(profile, /continua utilizável/);
+  // Failure restores the pending box/buttons for retry/dismiss.
+  assert.match(profile, /if \(decision\) setPendingUpdate\(decision\);/);
 
   console.log('update-prompt: ok');
 }

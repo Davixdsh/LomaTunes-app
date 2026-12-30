@@ -625,11 +625,40 @@ function decideNativeUpdate(
     installedVersionDisplay};
 }
 
+/** Classify one native-update-result.json read for the run the
+ * app just launched. A result from another run (stale id) or an
+ * unreadable one is 'waiting', never a terminal outcome: only
+ * this run's failed/succeeded/up-to-date ends the wait. That is
+ * what unsticks the pop-up when the updater dies before closing
+ * the app (0.4.85Testing parse error, Davi video 2026-12-29). */
+function classifyNativeUpdateResult(result, resultId) {
+  if (!result || typeof result !== 'object'
+      || !resultId || String(result.resultId || '') !== String(resultId)) {
+    return {kind: 'waiting'};
+  }
+  const message = typeof result.message === 'string'
+    ? result.message : '';
+  if (result.state === 'failed') {
+    return {kind: 'failed', stage: result.stage || '',
+      message: message || 'A atualização falhou. O aplicativo '
+        + 'continua utilizável nesta versão.'};
+  }
+  if (result.state === 'up-to-date') {
+    return {kind: 'up-to-date', stage: result.stage || '',
+      message: message || 'Você já está na versão mais recente.'};
+  }
+  if (result.state === 'succeeded') {
+    return {kind: 'succeeded', stage: result.stage || '', message};
+  }
+  return {kind: 'running', stage: result.stage || '', message};
+}
+
 module.exports = {
   HOTUPDATE_BASE,
   HOTUPDATE_MANIFEST_URL,
   NATIVEUPDATE_MANIFEST_URL,
   decideNativeUpdate,
+  classifyNativeUpdateResult,
   validateNativeManifest,
   isSafeNativePath,
   isAllowedNativePath,

@@ -66,6 +66,19 @@ jobs:
           # main builds stay shallow.
           fetch-depth: 0
 
+      # PowerShell 5.1 parse gate + updater unit cases: the
+      # installed app launches powershell.exe, and pwsh 7 parses
+      # shapes 5.1 rejects -- a multi-line Test-Path shipped in
+      # 0.4.85Testing was a parse error on Davi's PC and killed
+      # the button update before it started (video 2026-12-29).
+      # Parse every shipped .ps1 with the 5.1 parser (nothing
+      # executes) before anything is built or published.
+      - name: PowerShell 5.1 parse gate and updater unit test
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\test-native-updater.ps1 -Mode ParseAndUnit
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell 5.1 parse/unit gate failed: $LASTEXITCODE" }
+
       # Pin npm's cache to a known runner path (runner context is not
       # available in job env). The default Windows profile path did not
       # exist after npm ci on this runner image (0.1.11 run), so
@@ -973,6 +986,18 @@ jobs:
           if (Test-Path (Join-Path $appDir $exeName)) { throw 'App executable remains after second uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by second uninstall' }
           .\scripts\workflow-timing.ps1 mark reinstall_end
+
+      # Button/pop-up transition proof (not the bootstrapper):
+      # seed a 0.4.85Testing-shaped install from this dist and
+      # run the shipped updater script hidden against the payload
+      # published above, plus a failure simulation that must
+      # return an honest failed result with files untouched.
+      - name: Native updater transition simulation (0.4.85 to delivery)
+        if: success() && inputs.app_variant == 'testing' && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File scripts\test-native-updater.ps1 -Mode Transition -DistDir (Resolve-Path dist\LomaTunes).Path -DeliveryVersion $env:LOMATUNES_DELIVERY_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "Native updater transition simulation failed: $LASTEXITCODE" }
 
       # Publish only after build + distribution + install/launch/
       # uninstall/reinstall tests all passed. The Setup is the main

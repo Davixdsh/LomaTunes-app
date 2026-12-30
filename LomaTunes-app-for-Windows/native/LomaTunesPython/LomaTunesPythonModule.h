@@ -176,21 +176,85 @@ struct LomaTunesPythonModule {
             "{\"success\":false,\"error\":\"native update script missing\"}");
         return;
       }
+      // Correlation id + initial result BEFORE spawning: JS
+      // polls native-update-result.json for this id, so even a
+      // script that dies instantly (the 0.4.85Testing parse
+      // error) returns as an honest failure with the buttons
+      // restored, never a spinner stuck forever.
+      std::string resultId =
+          std::to_string(GetTickCount64()) + "-" +
+          std::to_string(GetCurrentProcessId());
+      lomatunes_hotupdate::WriteNativeUpdateResult(
+          resultId, "running", "launch",
+          "Abrindo o atualizador…", 0);
+      std::wstring resultIdW(resultId.begin(), resultId.end());
+      // PowerShell must NEVER be visible (Davi video 2026-12-29:
+      // blue full-screen console): -WindowStyle Hidden plus
+      // CREATE_NO_WINDOW and SW_HIDE, no new console.
       std::wstring commandLine =
-          L"powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"" +
-          script.wstring() + L"\" -AppDir \"" + exeDir.wstring() + L"\"";
+          L"powershell.exe -NoProfile -NonInteractive "
+          L"-WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
+          script.wstring() + L"\" -AppDir \"" + exeDir.wstring() +
+          L"\" -ResultId \"" + resultIdW + L"\"";
       STARTUPINFOW si{sizeof(si)};
+      si.dwFlags = STARTF_USESHOWWINDOW;
+      si.wShowWindow = SW_HIDE;
       PROCESS_INFORMATION pi{};
       if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr,
-                          FALSE, CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP,
+                          FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
                           nullptr, exeDir.wstring().c_str(), &si, &pi)) {
+        lomatunes_hotupdate::WriteNativeUpdateResult(
+            resultId, "failed", "launch",
+            "Não consegui abrir o atualizador. O aplicativo "
+            "continua utilizável nesta versão.",
+            static_cast<long>(GetLastError()));
         promise.Resolve(
             "{\"success\":false,\"error\":\"native update: CreateProcess failed\"}");
         return;
       }
       CloseHandle(pi.hThread);
-      CloseHandle(pi.hProcess);
-      promise.Resolve("{\"success\":true}");
+      // Monitor: if the updater exits while this app is still
+      // alive, the update did not take the close/swap/reopen
+      // path -- record the failure (unless the script already
+      // wrote a terminal result for this id) so JS can surface
+      // it. On the success path this process is closed by the
+      // updater first, so the monitor dies with it.
+      HANDLE process = pi.hProcess;
+      std::thread([process, resultId] {
+        WaitForSingleObject(process, INFINITE);
+        DWORD exitCode = 1;
+        GetExitCodeProcess(process, &exitCode);
+        CloseHandle(process);
+        auto root = lomatunes_hotupdate::DataRoot();
+        std::string current;
+        bool terminal = false;
+        if (!root.empty() &&
+            lomatunes_hotupdate::ReadTextFile(
+                root / L"native-update-result.json", current)) {
+          terminal =
+              current.find("\"resultId\":\"" + resultId + "\"") !=
+                  std::string::npos &&
+              (current.find("\"state\":\"failed\"") !=
+                   std::string::npos ||
+               current.find("\"state\":\"succeeded\"") !=
+                   std::string::npos ||
+               current.find("\"state\":\"up-to-date\"") !=
+                   std::string::npos);
+        }
+        if (!terminal) {
+          lomatunes_hotupdate::WriteNativeUpdateResult(
+              resultId, "failed", "updater-exited",
+              "O atualizador terminou sem aplicar a atualização "
+              "(código " +
+                  std::to_string(exitCode) +
+                  "). O aplicativo continua utilizável nesta "
+                  "versão; tente de novo em Perfil > Verificar "
+                  "atualizações.",
+              static_cast<long>(exitCode));
+        }
+      }).detach();
+      promise.Resolve("{\"success\":true,\"resultId\":\"" + resultId +
+                      "\"}");
       return;
     }
     promise.Resolve(lomatunes_hotupdate::HandleAction(action, payloadJson));

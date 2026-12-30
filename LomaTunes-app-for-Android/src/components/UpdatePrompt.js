@@ -13,12 +13,14 @@
  * silence, normal Home. Mounted only on Home, never over the
  * Player.
  *
- * While downloading/applying (Davi 2026-12-29 19:31) it is a
- * real modal: the Atualizar agora/depois buttons disappear,
- * progress/state takes their place, the background dims a
- * little and cannot be touched. Finished: closes and reopens
- * by itself. Failed: honest error, buttons and background use
- * come back.
+ * Real modal from the moment it opens (Davi video 2026-12-29:
+ * he scrolled Home and navigated to Profile behind it): the
+ * background dims a little and cannot be touched or scrolled
+ * while the pop-up is open. While downloading/applying the
+ * Atualizar agora/depois buttons disappear and progress/state
+ * takes their place. Finished: closes and reopens by itself.
+ * Failed: honest error, buttons come back; the background
+ * stays locked until Atualizar depois dismisses the pop-up.
  */
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -98,6 +100,9 @@ export default function UpdatePrompt() {
             + 'reiniciar sozinho. Feche e abra o LomaTunes '
             + 'Testing para usar a nova versão.');
         }
+      } else if (result?.kind === 'up-to-date') {
+        setStatus(result.label
+          || 'Você já está na versão mais recente.');
       } else if (result?.kind === 'native-launched') {
         setApplied(true);
         setStatus('O aplicativo vai fechar, atualizar e reabrir '
@@ -110,7 +115,10 @@ export default function UpdatePrompt() {
       }
     } catch (e) {
       setApplied(false);
-      setStatus('Não consegui atualizar agora. O aplicativo '
+      // Honest reason from the updater when it sent one (stage +
+      // message), buttons return below.
+      setStatus(String(e?.message || '')
+        || 'Não consegui atualizar agora. O aplicativo '
         + 'continua utilizável nesta versão; tente de novo em '
         + 'Perfil > Verificar atualizações.');
     } finally {
@@ -118,15 +126,16 @@ export default function UpdatePrompt() {
     }
   };
 
-  // Downloading/applying (or waiting for the automatic close):
-  // a real modal -- dimmed background that takes every touch,
-  // no buttons, progress/state in their place.
+  // Real modal while open, before any click too: dimmed
+  // background that takes every touch, so Home cannot scroll
+  // and the tab bar cannot navigate behind it. Downloading/
+  // applying only swaps the buttons for progress/state.
   const modal = busy || applied;
   return (
     <View
-      style={[styles.overlay, modal && styles.overlayModal]}
-      pointerEvents={modal ? 'auto' : 'box-none'}
-      accessibilityViewIsModal={modal}>
+      style={[styles.overlay, styles.overlayModal]}
+      pointerEvents="auto"
+      accessibilityViewIsModal>
       <View style={styles.box}>
         <Text style={styles.title}>
           Há uma nova atualização disponível!
@@ -173,11 +182,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
-    zIndex: 50,
+    zIndex: 1000,
+    elevation: 1000,
   },
   overlayModal: {
-    // A little dim while the update runs; with
-    // pointerEvents="auto" the background cannot be used.
+    // A little dim while the pop-up is open; with
+    // pointerEvents="auto" over the whole app frame the
+    // background cannot be scrolled, touched or navigated.
     backgroundColor: 'rgba(0, 0, 0, 0.55)',
   },
   progress: {

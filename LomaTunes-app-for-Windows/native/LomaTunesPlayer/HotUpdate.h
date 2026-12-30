@@ -625,6 +625,25 @@ inline std::string Result(bool ok, std::string const& extra = "") {
   return std::string("{\"success\":") + (ok ? "true" : "false") + extra + "}";
 }
 
+inline std::filesystem::path DataRoot() {
+  auto root = Root();
+  return root.empty() ? root : root.parent_path();
+}
+
+inline bool WriteNativeUpdateResult(std::string const& resultId,
+                                    std::string const& state,
+                                    std::string const& stage,
+                                    std::string const& message,
+                                    long exitCode) {
+  auto root = DataRoot();
+  if (root.empty()) return false;
+  std::string json = "{\"resultId\":\"" + JsonEscape(resultId) +
+      "\",\"state\":\"" + JsonEscape(state) + "\",\"stage\":\"" +
+      JsonEscape(stage) + "\",\"message\":\"" + JsonEscape(message) +
+      "\",\"exitCode\":" + std::to_string(exitCode) + "}";
+  return WriteTextFile(root / L"native-update-result.json", json);
+}
+
 // Generic entry point for the TurboModule. Testing identity only; the
 // main app gets success:false for every action.
 inline std::string HandleAction(std::string const& action,
@@ -654,9 +673,17 @@ inline std::string HandleAction(std::string const& action,
     ReadTextFile(ExeDirectory() / L"native-fingerprint.json",
                  installedNative);
     std::string updateFailed;
+    std::string nativeUpdateResult;
     if (!root.empty()) {
       ReadTextFile(root.parent_path() / L"update-failed.json",
                    updateFailed);
+      // Stage/result of the last native update run, written by
+      // the PowerShell updater (and by the native monitor when
+      // the script dies before it can write, e.g. a parse error):
+      // JS polls it so a failure before the app closes returns
+      // as an honest error instead of a stuck spinner.
+      ReadTextFile(root.parent_path() / L"native-update-result.json",
+                   nativeUpdateResult);
     }
     return Result(true,
                   ",\"installedFingerprint\":\"" +
@@ -664,6 +691,8 @@ inline std::string HandleAction(std::string const& action,
                   ",\"installedNative\":\"" +
                   JsonEscape(installedNative) + "\"" +
                   ",\"updateFailed\":\"" + JsonEscape(updateFailed) + "\"" +
+                  ",\"nativeUpdateResult\":\"" +
+                  JsonEscape(nativeUpdateResult) + "\"" +
                   ",\"hasCurrent\":" + std::string(hasCurrent ? "true" : "false") +
                   ",\"hasPrevious\":" +
                   std::string(std::filesystem::exists(root / L"previous", ec)

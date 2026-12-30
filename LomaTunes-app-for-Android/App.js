@@ -57,6 +57,7 @@ import TopTabBar, {
   MAIN_NAV_HEIGHT,
 } from './src/components/TopTabBar';
 import NowPlayingBar, { NOW_PLAYING_BAR_HEIGHT } from './src/components/NowPlayingBar';
+import UpdatePrompt from './src/components/UpdatePrompt';
 import { getAdaptiveLayout } from './src/utils/adaptiveLayout';
 import { getNowPlayingTrack, onPlaybackStatusChange } from './src/services/mediaService';
 
@@ -243,6 +244,14 @@ function AppNavigator() {
       {/* Bottom now-playing bar: one surface outside the Player,
           across the main scenes and playlist/data/logs stack. */}
       <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
+
+      {/* Update pop-up (Davi 2026-12-29): over Home only, never
+          over the Player, silent with no update. Mounted at the
+          app frame, above the tab bar, so while it is open the
+          dimmed overlay really locks scrolling AND navigation
+          (inside Home it could not cover the tab bar, and Davi
+          navigated to Profile behind it). */}
+      {currentRoute === 'Home' && <UpdatePrompt />}
     </NavigationContainer>
   );
 }

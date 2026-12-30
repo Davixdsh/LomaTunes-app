@@ -51,7 +51,14 @@ param(
   [switch]$RecoverOnly,
   [int]$BootTimeoutSeconds = 120,
   # Testing data root; overridable for CI/manual recovery tests.
-  [string]$DataRoot = ''
+  [string]$DataRoot = '',
+  # Correlation id the app writes into native-update-result.json
+  # before launching us; every stage/result below echoes it so a
+  # stale result from an earlier run can never be read as this
+  # run's outcome.
+  [string]$ResultId = '',
+  # CI only: load functions without relocating or running main.
+  [switch]$LibraryOnly
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -60,7 +67,7 @@ $ProgressPreference = 'SilentlyContinue'
 # Relocate to TEMP first: the payload includes this very script,
 # and replacing a running script file can fail/be inconsistent.
 # Only the script copy lives in TEMP; backup/pending/log do not.
-if ($PSScriptRoot -and $env:LOMATUNES_NATIVE_UPDATE_RELOCATED -ne '1') {
+if (-not $LibraryOnly -and $PSScriptRoot -and $env:LOMATUNES_NATIVE_UPDATE_RELOCATED -ne '1') {
   $selfCopy = Join-Path $env:TEMP ("lomatunes-native-update-self-" + [Guid]::NewGuid().ToString('N') + '.ps1')
   Copy-Item -LiteralPath $PSCommandPath -Destination $selfCopy -Force
   $env:LOMATUNES_NATIVE_UPDATE_RELOCATED = '1'
@@ -68,13 +75,15 @@ if ($PSScriptRoot -and $env:LOMATUNES_NATIVE_UPDATE_RELOCATED -ne '1') {
   # PowerShell 5.1 drops empty-string arguments to native exes,
   # which would leave -DataRoot without a value on the default
   # path. Switches are only passed when set.
-  $relocArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass',
+  $relocArgs = @('-NoProfile', '-NonInteractive', '-WindowStyle',
+    'Hidden', '-ExecutionPolicy', 'Bypass',
     '-File', $selfCopy, '-AppDir', $AppDir, '-Repo', $Repo,
     '-Branch', $Branch, '-BootTimeoutSeconds', $BootTimeoutSeconds)
   if ($CheckOnly) { $relocArgs += '-CheckOnly' }
   if ($NoRestart) { $relocArgs += '-NoRestart' }
   if ($RecoverOnly) { $relocArgs += '-RecoverOnly' }
   if ($DataRoot) { $relocArgs += @('-DataRoot', $DataRoot) }
+  if ($ResultId) { $relocArgs += @('-ResultId', $ResultId) }
   & powershell.exe @relocArgs
   exit $LASTEXITCODE
 }
@@ -135,6 +144,9 @@ $script:SwapStarted = $false
 $script:Pending = $null
 $script:PendingOutcome = 'none'
 $FailedPath = Join-Path $DataRoot 'update-failed.json'
+$ResultPath = Join-Path $DataRoot 'native-update-result.json'
+$script:UpdateStage = 'starting'
+$script:UpdateVersion = ''
 
 function Write-Log([string]$Message) {
   $line = ('{0} {1}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Message)
@@ -146,6 +158,26 @@ function Write-Log([string]$Message) {
       Move-Item -LiteralPath $LogPath -Destination "$LogPath.1" -Force
     }
     Add-Content -LiteralPath $LogPath -Value $line -Encoding utf8
+  } catch { }
+}
+# Stage/result channel back to the still-running app. The app
+# polls native-update-result.json while we work; a failure before
+# the app closes must come back as an honest error with the
+# buttons restored, never a spinner stuck forever (Davi video
+# 2026-12-29: parse error, pop-up stuck). No secrets, no URLs.
+function Write-UpdateResult([string]$State, [string]$Stage,
+    [string]$Message) {
+  $script:UpdateStage = $Stage
+  try {
+    Write-JsonFile $ResultPath @{
+      resultId = $ResultId
+      state = $State
+      stage = $Stage
+      toVersion = $script:UpdateVersion
+      message = $Message
+      updatedUtc = (Get-Date).ToUniversalTime().ToString(
+        'yyyy-MM-ddTHH:mm:ssZ')
+    }
   } catch { }
 }
 function Get-Sha256([string]$Path) {
@@ -515,16 +547,23 @@ function Get-InstalledManifestPaths {
 # writes (python\.payload-sha256 = zip SHA-256) matches the pinned
 # zip and the tree is intact, mirroring install-prerequisites.ps1.
 function Test-PythonComponentCurrent($Component) {
-  $marker = Join-Path $AppDir 'python\.payload-sha256'
+  # Windows PowerShell 5.1 does not continue a command invocation
+  # onto the next line inside parentheses the way pwsh 7 does:
+  # the multi-line Test-Path below shipped in 0.4.85Testing was a
+  # parse error on Davi's PC (missing closing ')', lines
+  # 517-523) and killed the whole update before it started.
+  # Keep every command invocation on one line here; the CI parse
+  # gate (powershell.exe Parser::ParseFile over every .ps1)
+  # guards the rest of the script.
+  $pythonDir = Join-Path $AppDir 'python'
+  $marker = Join-Path $pythonDir '.payload-sha256'
   if (-not (Test-Path -LiteralPath $marker)) { return $false }
-  if ((Get-Content -LiteralPath $marker -Raw).Trim().ToLowerInvariant() -ne
-      ([string]$Component.sha256).ToLowerInvariant()) { return $false }
-  if (-not (Test-Path -LiteralPath
-        (Join-Path $AppDir 'python\Lib\encodings\__init__.py'))) {
-    return $false
-  }
-  $dll = @(Get-ChildItem (Join-Path $AppDir 'python') -Filter 'python3*.dll' `
-    -File -ErrorAction SilentlyContinue)
+  $markerHash = (Get-Content -LiteralPath $marker -Raw).Trim().ToLowerInvariant()
+  $pinnedHash = ([string]$Component.sha256).ToLowerInvariant()
+  if ($markerHash -ne $pinnedHash) { return $false }
+  $encodings = Join-Path $pythonDir 'Lib\encodings\__init__.py'
+  if (-not (Test-Path -LiteralPath $encodings)) { return $false }
+  $dll = @(Get-ChildItem -LiteralPath $pythonDir -Filter 'python3*.dll' -File -ErrorAction SilentlyContinue)
   return ($dll.Count -gt 0)
 }
 
@@ -556,6 +595,7 @@ function Invoke-NativeUpdate {
     return 0
   }
 
+  Write-UpdateResult 'running' 'manifest' 'Verificando a atualização no GitHub…'
   New-Item -ItemType Directory -Force $TempDir | Out-Null
   $manifestPath = Join-Path $TempDir 'native-manifest.json'
   Invoke-WebRequest -Uri "$BaseUrl/native-manifest.json" `
@@ -565,6 +605,7 @@ function Invoke-NativeUpdate {
     throw 'Native manifest is not a Testing payload.'
   }
   $toVersion = [string]$manifest.versionDisplay
+  $script:UpdateVersion = $toVersion
   if ($toVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+Testing$') {
     throw "Native manifest version is malformed: $toVersion"
   }
@@ -692,9 +733,11 @@ function Invoke-NativeUpdate {
   if ($CheckOnly) { return 0 }
   if ($changed.Count -eq 0 -and $removed.Count -eq 0 -and -not $component) {
     Write-Log 'Native update: already up to date.'
+    Write-UpdateResult 'up-to-date' 'done' 'Você já está na versão mais recente.'
     return 0
   }
 
+  Write-UpdateResult 'running' 'download' 'Baixando e conferindo os arquivos da atualização…'
   # Download + verify everything BEFORE closing the app.
   $stage = Join-Path $TempDir 'stage'
   foreach ($file in $changed) {
@@ -750,10 +793,10 @@ function Invoke-NativeUpdate {
     $componentStage = Join-Path $TempDir 'python-stage'
     [System.IO.Compression.ZipFile]::ExtractToDirectory(
       $zipPath, $componentStage)
-    if (-not (Test-Path -LiteralPath
-          (Join-Path $componentStage 'python\Lib\encodings\__init__.py')) -or
-        @(Get-ChildItem (Join-Path $componentStage 'python') `
-          -Filter 'python3*.dll' -File -ErrorAction SilentlyContinue).Count -eq 0) {
+    $stagedPython = Join-Path $componentStage 'python'
+    $stagedEncodings = Join-Path $stagedPython 'Lib\encodings\__init__.py'
+    $stagedDlls = @(Get-ChildItem -LiteralPath $stagedPython -Filter 'python3*.dll' -File -ErrorAction SilentlyContinue)
+    if (-not (Test-Path -LiteralPath $stagedEncodings) -or $stagedDlls.Count -eq 0) {
       throw 'Downloaded Python component is incomplete.'
     }
     # Standard library only, same strip the installer applies.
@@ -772,6 +815,7 @@ function Invoke-NativeUpdate {
       Where-Object { -not $seen.ContainsKey($_.ToLowerInvariant()) })
   }
 
+  Write-UpdateResult 'running' 'apply' 'Aplicando a atualização; o aplicativo vai fechar e reabrir sozinho.'
   Close-App
 
   # Persistent backup + pending marker BEFORE the first mutation.
@@ -906,6 +950,7 @@ function Invoke-NativeUpdate {
   if ($NoRestart) {
     Write-Log ('NoRestart: pending marker + backup kept; the next ' +
       'updater run or -RecoverOnly confirms or rolls back.')
+    Write-UpdateResult 'succeeded' 'applied-pending' 'Atualização aplicada; confirmação de abertura pendente.'
     return 0
   }
   # Arm the boot guard, then reopen without asking.
@@ -913,6 +958,7 @@ function Invoke-NativeUpdate {
   $proc = Start-App
   if (Wait-BootAck $proc $script:Pending) {
     Complete-ConfirmedUpdate $script:Pending 'ackBoot'
+    Write-UpdateResult 'succeeded' 'done' 'Atualização concluída.'
     return 0
   }
   Write-Log ("Native update $toVersion did not confirm boot within " +
@@ -921,14 +967,20 @@ function Invoke-NativeUpdate {
   Restore-FromPending $script:Pending
   [void](Start-App)
   Write-Log 'Rollback complete; previous version reopened.'
+  Write-UpdateResult 'failed' 'boot-rollback' 'A nova versão não confirmou a abertura e a anterior foi restaurada.'
   return 1
 }
 
+if ($LibraryOnly) { return }
 $exitCode = 1
 try {
   $exitCode = Invoke-NativeUpdate
+  if ($exitCode -ne 0) {
+    Write-UpdateResult 'failed' $script:UpdateStage 'A atualização não foi aplicada; o aplicativo continua utilizável nesta versão.'
+  }
 } catch {
   Write-Log "Native update failed: $($_.Exception.Message)"
+  Write-UpdateResult 'failed' $script:UpdateStage ('A atualização falhou (' + $script:UpdateStage + '): ' + $_.Exception.Message + ' O aplicativo continua utilizável nesta versão.')
   # Never leave the user with a closed or half-swapped app: if the
   # swap had started, the pending backup restores the previous
   # version; if only the app was closed, just reopen it.

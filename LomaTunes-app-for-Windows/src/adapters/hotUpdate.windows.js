@@ -17,6 +17,7 @@ import {
   NATIVEUPDATE_MANIFEST_URL,
   decideUpdate,
   decideNativeUpdate,
+  classifyNativeUpdateResult,
   hotUpdateFileUrl,
   isTextHotUpdatePath,
   sha256Bytes,
@@ -160,7 +161,9 @@ export async function getHotUpdateStatus() {
   // update-failed.json): that version+fingerprint must not be
   // offered again.
   const updateFailed = parseNativeJson(status.updateFailed);
-  return {...status, localManifest, installedNative, updateFailed};
+  const nativeUpdateResult = parseNativeJson(status.nativeUpdateResult);
+  return {...status, localManifest, installedNative, updateFailed,
+    nativeUpdateResult};
 }
 
 /**
@@ -343,9 +346,38 @@ export async function checkForUpdates(onStatus = () => {}) {
 /** Apply a checked update after the user confirmed. */
 export async function applyCheckedUpdate(decision, onStatus = () => {}) {
   if (decision?.kind === 'native-update') {
-    onStatus('Abrindo o atualizador nativo… o aplicativo vai fechar e reabrir.');
-    await native('launchNativeUpdate');
-    return {kind: 'native-launched'};
+    onStatus('Abrindo o atualizador…');
+    const launched = await native('launchNativeUpdate');
+    // Wait for THIS run's result instead of assuming success:
+    // on the happy path the updater closes this app mid-wait
+    // (this promise simply never resolves here); a failure
+    // before the close -- script parse error, download, hash --
+    // must throw so the pop-up/Profile show the honest error
+    // and the buttons come back (Davi video 2026-12-29).
+    const deadline = Date.now() + 30 * 60 * 1000;
+    for (;;) {
+      const status = await getHotUpdateStatus().catch(() => null);
+      const outcome = classifyNativeUpdateResult(
+        status?.nativeUpdateResult, launched?.resultId);
+      if (outcome.kind === 'failed') {
+        throw new Error(outcome.message);
+      }
+      if (outcome.kind === 'up-to-date') {
+        onStatus(outcome.message);
+        return {kind: 'up-to-date', label: outcome.message};
+      }
+      if (outcome.kind === 'succeeded') {
+        return {kind: 'native-launched'};
+      }
+      if (outcome.message) onStatus(outcome.message);
+      if (Date.now() > deadline) {
+        throw new Error('A atualização demorou demais e foi '
+          + 'interrompida na tela; o aplicativo continua '
+          + 'utilizável nesta versão. Tente de novo em Perfil > '
+          + 'Verificar atualizações.');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   }
   return checkAndApplyHotUpdate(onStatus);
 }

@@ -923,7 +923,7 @@ Function ${un}KillOrphanFFmpeg
   System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_INSTDIR", t "$INSTDIR")'
   StrCpy $R6 0
   orphanFFmpegKillLoop:
-    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$target = Join-Path $$env:LOMATUNES_INSTDIR $\'ffmpeg\ffmpeg.exe$\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target }) { exit 1 }"'
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$$target = Join-Path $$env:LOMATUNES_INSTDIR $\'ffmpeg\ffmpeg.exe$\'; Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target } | Stop-Process -Force -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 250; if (Get-Process ffmpeg -ErrorAction SilentlyContinue | Where-Object { $$_.Path -eq $$target }) { exit 1 }"'
     Pop $R4
     Pop $R5
     FileOpen $R8 "$TEMP\lomatunes-installer-diag.log" a
@@ -971,7 +971,7 @@ Function VerifyFFmpegPayload
   IfErrors ffmpegPayloadBad ffmpegPayloadExtracted
   ffmpegPayloadExtracted:
   System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_FFMPEG_VERIFY", t "$R6")'
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$dir = $$env:LOMATUNES_FFMPEG_VERIFY; $$sha = [Security.Cryptography.SHA256]::Create(); $$hash = ([BitConverter]::ToString($$sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path $$dir $\'ffmpeg.exe$\'))))).Replace($\'-$\', $\'$\').ToLowerInvariant(); $$recorded = (Get-Content -LiteralPath (Join-Path $$dir $\'ffmpeg.exe.sha256$\') -Raw).Trim().ToLowerInvariant(); if ($$hash -ne $$recorded) { exit 1 }; $$version = & (Join-Path $$dir $\'ffmpeg.exe$\') -version 2>&1 | Out-String; if (-not $$version.Contains($\'ffmpeg version ${FFMPEG_VERSION}$\')) { exit 1 }; if ($$version -match $\'--enable-gpl|--enable-nonfree$\') { exit 1 }; $$notice = Get-Content -LiteralPath (Join-Path $$dir $\'FFMPEG-NOTICE.txt$\') -Raw; if (-not $$notice.Contains($\'FFmpeg ${FFMPEG_VERSION}$\') -or -not $$notice.Contains($\'LomaAudioEngine$\')) { exit 1 }; $$license = Get-Content -LiteralPath (Join-Path $$dir $\'LICENSE.txt$\') -Raw; if ($$license -notmatch $\'GNU LESSER GENERAL PUBLIC LICENSE$\') { exit 1 }"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$$dir = $$env:LOMATUNES_FFMPEG_VERIFY; $$sha = [Security.Cryptography.SHA256]::Create(); $$hash = ([BitConverter]::ToString($$sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path $$dir $\'ffmpeg.exe$\'))))).Replace($\'-$\', $\'$\').ToLowerInvariant(); $$recorded = (Get-Content -LiteralPath (Join-Path $$dir $\'ffmpeg.exe.sha256$\') -Raw).Trim().ToLowerInvariant(); if ($$hash -ne $$recorded) { exit 1 }; $$version = & (Join-Path $$dir $\'ffmpeg.exe$\') -version 2>&1 | Out-String; if (-not $$version.Contains($\'ffmpeg version ${FFMPEG_VERSION}$\')) { exit 1 }; if ($$version -match $\'--enable-gpl|--enable-nonfree$\') { exit 1 }; $$notice = Get-Content -LiteralPath (Join-Path $$dir $\'FFMPEG-NOTICE.txt$\') -Raw; if (-not $$notice.Contains($\'FFmpeg ${FFMPEG_VERSION}$\') -or -not $$notice.Contains($\'LomaAudioEngine$\')) { exit 1 }; $$license = Get-Content -LiteralPath (Join-Path $$dir $\'LICENSE.txt$\') -Raw; if ($$license -notmatch $\'GNU LESSER GENERAL PUBLIC LICENSE$\') { exit 1 }"'
   Pop $R4
   Pop $R5
   FileOpen $R8 "$TEMP\lomatunes-installer-diag.log" a
@@ -1124,9 +1124,9 @@ Section "Install"
   ; previous installation and hot update completely untouched.
   ; The Python payload phase runs after the staged swap.
 !ifdef ONLINE
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Prerequisites -Destination "$INSTDIR" -PythonUrl "$PythonUrl" -PythonSha256 "$PythonSha256"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Prerequisites -Destination "$INSTDIR" -PythonUrl "$PythonUrl" -PythonSha256 "$PythonSha256"'
 !else
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Prerequisites -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Prerequisites -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
 !endif
   Pop $0
   Pop $2
@@ -1146,7 +1146,7 @@ Section "Install"
   ; on failure and this block removes any remainder.
   StrCpy $StagingDir "$INSTDIR.lomatunes-staging"
   DetailPrint "Downloading the current ${PRODUCTNAME} from GitHub..."
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\LomaTunes-Bootstrap.ps1" -StagingDir "$StagingDir" -InstallDir "$INSTDIR" -Repo "${BOOTSTRAP_REPO}" -Branch "${BOOTSTRAP_BRANCH}" -ExeName "${EXENAME}" -ResultFile "$HelperDir\bootstrap-result.txt"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\LomaTunes-Bootstrap.ps1" -StagingDir "$StagingDir" -InstallDir "$INSTDIR" -Repo "${BOOTSTRAP_REPO}" -Branch "${BOOTSTRAP_BRANCH}" -ExeName "${EXENAME}" -ResultFile "$HelperDir\bootstrap-result.txt"'
   Pop $0
   Pop $2
   DetailPrint "$2"
@@ -1232,7 +1232,7 @@ Section "Install"
   ; (bootstrapper: the distribution manifest the payload carried
   ; or the download stage synthesized from the native manifest).
   StrCpy $FailStep "verify-staging"
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$StagingDir"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$StagingDir"'
   Pop $0
   Pop $2
   DetailPrint "$2"
@@ -1279,7 +1279,7 @@ Section "Install"
   ; manifest are reconciled away by the swap (never copied).
   IfFileExists "$INSTDIR\*.*" 0 preserveDone
   StrCpy $FailStep "preserve-user-files"
-    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Preserve -Root "$INSTDIR" -Staging "$StagingDir"'
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Preserve -Root "$INSTDIR" -Staging "$StagingDir"'
     Pop $0
     Pop $2
     DetailPrint "$2"
@@ -1293,7 +1293,7 @@ Section "Install"
     ; rollback still has the untouched original in the backup.
     System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_OLD_INSTDIR", t "$INSTDIR")'
     System::Call 'kernel32::SetEnvironmentVariable(t "LOMATUNES_STAGING", t "$StagingDir")'
-    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$old = $$env:LOMATUNES_OLD_INSTDIR; $$stage = $$env:LOMATUNES_STAGING; if ((Test-Path (Join-Path $$old $\'python$\')) -and -not (Test-Path (Join-Path $$stage $\'python$\'))) { Copy-Item (Join-Path $$old $\'python$\') (Join-Path $$stage $\'python$\') -Recurse -Force }; foreach ($$dll in @($\'python312.dll$\', $\'vcruntime140.dll$\', $\'vcruntime140_1.dll$\', $\'msvcp140.dll$\')) { $$src = Join-Path $$old $$dll; $$dst = Join-Path $$stage $$dll; if ((Test-Path $$src) -and -not (Test-Path $$dst)) { Copy-Item $$src $$dst -Force } }"'
+    nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -Command "$$old = $$env:LOMATUNES_OLD_INSTDIR; $$stage = $$env:LOMATUNES_STAGING; if ((Test-Path (Join-Path $$old $\'python$\')) -and -not (Test-Path (Join-Path $$stage $\'python$\'))) { Copy-Item (Join-Path $$old $\'python$\') (Join-Path $$stage $\'python$\') -Recurse -Force }; foreach ($$dll in @($\'python312.dll$\', $\'vcruntime140.dll$\', $\'vcruntime140_1.dll$\', $\'msvcp140.dll$\')) { $$src = Join-Path $$old $$dll; $$dst = Join-Path $$stage $$dll; if ((Test-Path $$src) -and -not (Test-Path $$dst)) { Copy-Item $$src $$dst -Force } }"'
     Pop $0
     Pop $2
     DetailPrint "$2"
@@ -1364,7 +1364,7 @@ Section "Install"
   swapDone:
   StrCpy $Swapped "1"
   ; Post-copy hash verify on the installed tree itself.
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$INSTDIR"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Verify -Root "$INSTDIR"'
   Pop $0
   Pop $2
   DetailPrint "$2"
@@ -1379,9 +1379,9 @@ Section "Install"
   ; Python payload phase (online download/repair or offline
   ; verification). Failure rolls the whole install back.
 !ifdef ONLINE
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Python -Destination "$INSTDIR" -PythonUrl "$PythonUrl" -PythonSha256 "$PythonSha256"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode online -Phase Python -Destination "$INSTDIR" -PythonUrl "$PythonUrl" -PythonSha256 "$PythonSha256"'
 !else
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Python -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\install-prerequisites.ps1" -Mode offline -Phase Python -Destination "$INSTDIR" -OfflineRuntimeInstaller "$HelperDir\windowsappruntimeinstall-x64.exe" -OfflineWebView2Installer "$HelperDir\MicrosoftEdgeWebview2Setup.exe"'
 !endif
   Pop $0
   Pop $2
@@ -1677,7 +1677,7 @@ Section "Uninstall"
   SetOutPath "$HelperDir"
   File "distribution-files.ps1"
   IfErrors unHelperFailed
-  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Uninstall -Root "$INSTDIR"'
+  nsExec::ExecToStack '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$HelperDir\distribution-files.ps1" -Mode Uninstall -Root "$INSTDIR"'
   Pop $0
   Pop $2
   DetailPrint "$2"

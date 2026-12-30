@@ -1051,3 +1051,61 @@ test('native update script: removed[], allowlist, limits, python component', () 
     'LomaTunes-app-for-Windows/scripts/prepare-distribution.ps1');
   assert.match(prepare, /'LomaTunes-NativeUpdate\.ps1',/);
 });
+
+test('native update failure returns honestly, PowerShell hidden', () => {
+  // Davi video 2026-12-29: 0.4.85 -> 0.4.94 by button opened a
+  // visible blue PowerShell, the installed script died on a
+  // parse error in Test-PythonComponentCurrent, and the pop-up
+  // stayed on the spinner with no error and no buttons.
+  const classify = core.classifyNativeUpdateResult;
+  assert.equal(classify(null, 'run-1').kind, 'waiting');
+  assert.equal(classify({resultId: 'old', state: 'failed'}, 'run-1').kind,
+    'waiting', 'stale result never ends this run');
+  assert.equal(classify({resultId: 'run-1', state: 'running',
+    stage: 'download', message: 'Baixando…'}, 'run-1').kind, 'running');
+  const failed = classify({resultId: 'run-1', state: 'failed',
+    stage: 'updater-exited', message: 'falhou'}, 'run-1');
+  assert.equal(failed.kind, 'failed');
+  assert.equal(failed.message, 'falhou');
+  assert.equal(classify({resultId: 'run-1', state: 'up-to-date'},
+    'run-1').kind, 'up-to-date');
+  assert.equal(classify({resultId: 'run-1', state: 'succeeded'},
+    'run-1').kind, 'succeeded');
+
+  const script = read(
+    'LomaTunes-app-for-Windows/installer/LomaTunes-NativeUpdate.ps1');
+  // The exact parse-error shape is gone: no command invocation
+  // continued onto the next line inside Test-Path parentheses.
+  assert.doesNotMatch(script, /Test-Path -LiteralPath\s*\n/);
+  assert.match(script, /Write-UpdateResult 'failed'/);
+  assert.match(script, /native-update-result\.json/);
+  assert.match(script, /'-WindowStyle',\s*\n?\s*'Hidden'/);
+
+  const native = read(
+    'LomaTunes-app-for-Windows/native/LomaTunesPython/' +
+    'LomaTunesPythonModule.h');
+  assert.doesNotMatch(native, /CREATE_NEW_CONSOLE/);
+  assert.match(native, /CREATE_NO_WINDOW/);
+  assert.match(native, /-WindowStyle Hidden/);
+  assert.match(native, /SW_HIDE/);
+  // Monitor writes the failure even when the script never ran.
+  assert.match(native, /updater-exited/);
+
+  const adapter = read(
+    'LomaTunes-app-for-Windows/src/adapters/hotUpdate.windows.js');
+  assert.match(adapter, /classifyNativeUpdateResult/);
+  assert.match(adapter, /outcome\.kind === 'failed'/);
+
+  // CI parse gate with Windows PowerShell 5.1 (not pwsh) over
+  // every shipped .ps1, plus the 0.4.85 transition simulation.
+  const workflow = read('.github/workflows/lomatunes-windows.yml');
+  assert.match(workflow, /powershell\.exe[^\n]*test-native-updater\.ps1/);
+  assert.match(workflow, /ParseAndUnit/);
+  assert.match(workflow, /Transition/);
+  const gate = read(
+    'LomaTunes-app-for-Windows/scripts/test-native-updater.ps1');
+  assert.match(gate, /Parser\]::ParseFile/);
+  assert.match(gate, /Test-PythonComponentCurrent/);
+  assert.match(gate, /0\.4\.85Testing/);
+  assert.match(gate, /nativeupdate-does-not-exist/);
+});
