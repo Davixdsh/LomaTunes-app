@@ -250,7 +250,7 @@ test('0.1.7 video: CRLF payload, joined prefetch, lyrics, fade pacing', async ()
   const media = read('LomaTunes-app-for-Android/src/services/mediaService.js');
   assert.match(media, /JOINED in-flight/);
   const lyrics = read('LomaTunes-app-for-Android/src/services/lyricsService.js');
-  assert.match(lyrics, /Providers run in PARALLEL/);
+  assert.match(lyrics, /Provider cascade/);
   assert.match(lyrics, /result\.data \|\| result\.notFound/);
   const providers = read('LomaTunes-app-for-Android/src/services/lyricsProviders.js');
   assert.match(providers, /candidate\.synced = true/);
@@ -328,9 +328,9 @@ test('0.1.8: restart spawns replacement before exit, never exits on failure', ()
   const workflow = read('.github/workflows/lomatunes-windows.yml');
 });
 
-test('lyrics: candidates array declared after parallel providers', () => {
+test('lyrics: candidates come from the provider cascade', () => {
   const lyrics = read('LomaTunes-app-for-Android/src/services/lyricsService.js');
-  assert.match(lyrics, /await Promise\.all\(\[isrcChain, othersChain, lrclibChain\]\);\s+const candidates = \[\];/);
+  assert.match(lyrics, /const \{ candidates \} = await runLyricsCascade\(\[/);
 });
 
 test('0.2.1: stale hot update discarded by installed fingerprint gate', () => {
