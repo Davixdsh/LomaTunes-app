@@ -994,7 +994,10 @@ jobs:
             }
             if (-not $diag) { throw 'Installer diag log not found in TEMP or LOCALAPPDATA\Temp' }
             $bootstrapLines = @([regex]::Matches($diag, 'bootstrap version=\S+ filesDownloaded=(\d+) filesReused=(\d+) bytesDownloaded=(\d+) bytesReused=(\d+)'))
-            if ($bootstrapLines.Count -eq 0) { throw 'Installer diag log has no bootstrap download counts' }
+            if ($bootstrapLines.Count -eq 0) {
+              Write-Host "Installer diag log tail:`n$(($diag -split "`n" | Select-Object -Last 20) -join "`n")"
+              throw 'Installer diag log has no bootstrap download counts'
+            }
             $last = $bootstrapLines[$bootstrapLines.Count - 1]
             $dl = [int]$last.Groups[1].Value; $reused = [int]$last.Groups[2].Value
             $dlBytes = [long]$last.Groups[3].Value; $reusedBytes = [long]$last.Groups[4].Value
