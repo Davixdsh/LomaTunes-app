@@ -342,11 +342,17 @@ inline uint64_t ProxySliceCap(uint64_t rangeStart, bool suffix) {
   return (!suffix && rangeStart == 0) ? kFirstSlice : kSlice;
 }
 
-// A 200/206 body is media only when its declared type is a media
-// or generic binary type. An HTML/JSON error page served as
-// video/mp4 (the old code relabelled anything generic, and
-// forwarded anything else) made the element fail opaquely.
-inline bool AcceptableMediaContentType(std::string const& contentType) {
+// A 200/206 body is media only when its declared type is the
+// media type of the side being proxied or a generic binary type.
+// An HTML/JSON error page forwarded as media made the element
+// fail opaquely. The check is per side (Davi's 0.4.85Testing log,
+// 2026-12-29): googlevideo serves the DASH audio side as
+// audio/mp4, which the old video-only allowlist rejected, and
+// the proxy converted every audio segment to 502 while the
+// extraction itself had succeeded. The video side stays
+// video/mp4-only and the audio side audio/mp4 (AAC) only --
+// webm/opus/vp9 error or alternate-codec bodies stay rejected.
+inline std::string NormalizedContentType(std::string const& contentType) {
   std::string lower;
   for (char c : contentType) {
     if (c == ';') break;
@@ -355,10 +361,26 @@ inline bool AcceptableMediaContentType(std::string const& contentType) {
                                       : c;
     }
   }
-  return lower.empty() || lower == "video/mp4" ||
-         lower == "application/octet-stream" ||
-         lower == "binary/octet-stream" || lower == "text/plain" ||
-         lower.rfind("video/", 0) == 0;
+  return lower;
+}
+
+inline bool AcceptableMediaContentType(std::string const& contentType,
+                                       std::string const& kind) {
+  std::string const lower = NormalizedContentType(contentType);
+  if (lower.empty() || lower == "application/octet-stream" ||
+      lower == "binary/octet-stream" || lower == "text/plain") {
+    return true;
+  }
+  if (kind == "dash-audio") {
+    return lower == "audio/mp4" || lower == "audio/aac" ||
+           lower == "audio/x-m4a";
+  }
+  // dash-video and the muxed progressive MP4: H.264 in MP4 only.
+  return lower == "video/mp4";
+}
+
+inline bool AcceptableMediaContentType(std::string const& contentType) {
+  return AcceptableMediaContentType(contentType, "mp4");
 }
 
 // MP4 body sniff for slices that start at offset 0: bytes 4..8

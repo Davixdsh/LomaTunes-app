@@ -103,6 +103,21 @@ int main() {
   assert(AcceptableMediaContentType("video/mp4; codecs=avc1"));
   assert(AcceptableMediaContentType("application/octet-stream"));
   assert(!AcceptableMediaContentType("text/html; charset=utf-8"));
+  // DASH sides (Davi 0.4.85Testing log): googlevideo serves the
+  // audio side as audio/mp4; the video-only allowlist turned
+  // every audio segment into a proxy 502.
+  assert(AcceptableMediaContentType("video/mp4", "dash-video"));
+  assert(AcceptableMediaContentType("audio/mp4", "dash-audio"));
+  assert(AcceptableMediaContentType("audio/mp4; codecs=mp4a.40.2", "dash-audio"));
+  assert(AcceptableMediaContentType("audio/aac", "dash-audio"));
+  assert(AcceptableMediaContentType("application/octet-stream", "dash-audio"));
+  assert(!AcceptableMediaContentType("audio/mp4", "dash-video"));
+  assert(!AcceptableMediaContentType("video/mp4", "dash-audio"));
+  assert(!AcceptableMediaContentType("audio/webm", "dash-audio"));
+  assert(!AcceptableMediaContentType("video/webm", "dash-video"));
+  assert(!AcceptableMediaContentType("text/html", "dash-audio"));
+  assert(!AcceptableMediaContentType("application/json", "dash-video"));
+  assert(NormalizedContentType("Audio/MP4; codecs=x") == "audio/mp4");
   const uint8_t mp4[] = {0,0,0,24,'f','t','y','p','i','s','o','m'};
   const uint8_t html[] = {'<','h','t','m','l','>',' ',' ',' ',' ',' ',' '};
   assert(LooksLikeMp4Start(mp4, sizeof(mp4)));
@@ -193,7 +208,9 @@ test('engine: queue, watchdog, ack reveal, generation guards', () => {
   assert.match(src, /seek-timeout/);
   assert.match(src, /AllowAutoRedirect\(false\)/);
   assert.match(src, /proxy redirect rejected/);
-  assert.match(src, /content-type rejected/);
+  assert.match(src, /content-type rejected kind=/);
+  assert.match(src, /webvideo proxy failed kind=/);
+  assert.match(src, /AcceptableMediaContentType\(upstreamContentType, kind\)/);
   assert.match(src, /body sniff rejected/);
   assert.match(src, /Cache-Control: no-store/);
   assert.match(src, /MoveFileExW\(temp\.c_str\(\), target\.c_str\(\)/);

@@ -1206,15 +1206,21 @@ winrt::fire_and_forget ProxyMediaRequest(
           std::wstring(parsedType.ToString()));
     } catch (...) {
     }
+    std::string const upstreamContentType =
+        web_video::NormalizedContentType(
+            winrt::to_string(winrt::hstring(contentType)));
     bool const badContentType =
         (status == 200 || status == 206) &&
-        !web_video::AcceptableMediaContentType(
-            winrt::to_string(winrt::hstring(contentType)));
+        !web_video::AcceptableMediaContentType(upstreamContentType, kind);
     bool const genericType =
         contentType.empty() ||
         contentType.find(L"octet-stream") != std::wstring::npos ||
         contentType.find(L"text/plain") != std::wstring::npos;
-    if (genericType) contentType = L"video/mp4";
+    // A generic upstream type is relabelled with the side's real
+    // type: the DASH audio side is audio/mp4, never video/mp4.
+    if (genericType) {
+      contentType = kind == "dash-audio" ? L"audio/mp4" : L"video/mp4";
+    }
     auto etag = LookupHeader(response, L"ETag");
     auto lastModified = LookupHeader(response, L"Last-Modified");
     auto upstreamContentRange = LookupHeader(response, L"Content-Range");
@@ -1226,8 +1232,19 @@ winrt::fire_and_forget ProxyMediaRequest(
     size_t bytesOffset = 0;
     uint64_t outContentLength = 0;
     bool failed = badContentType;
+    std::string failReason = badContentType ? "content-type" : "";
     if (badContentType) {
-      player_log::Write("webvideo proxy content-type rejected");
+      // Diagnosis without secrets: side, upstream status and the
+      // declared type only -- never the signed URL or headers.
+      // The bare "content-type rejected" line cost a full round
+      // trip on Davi's 0.4.85Testing log.
+      player_log::Write(
+          "webvideo proxy content-type rejected kind=" + kind +
+          " upstream=" + std::to_string(status) +
+          " ctype=" + (upstreamContentType.empty()
+                           ? std::string("(none)")
+                           : upstreamContentType) +
+          " rangeStart=" + std::to_string(logRangeStart));
     }
 
     if (failed) {
@@ -1245,6 +1262,7 @@ winrt::fire_and_forget ProxyMediaRequest(
                                             ht, hUnknown);
       if (status == 206 && !rangeOk) {
         failed = true;
+        failReason = "head-range";
       } else {
         outContentLength = http_range::HeadContentLength(
             status, contentLength, rangeOk);
@@ -1272,6 +1290,7 @@ winrt::fire_and_forget ProxyMediaRequest(
               : 0;
       if (want == 0) {
         failed = true;  // wrong slice: never serve it
+        failReason = "slice-validation";
       } else {
         auto input = AwaitBound(
             response.Content().ReadAsInputStreamAsync(), remainingMs(), isCurrent);
@@ -1298,11 +1317,16 @@ winrt::fire_and_forget ProxyMediaRequest(
         input.Close();
         if (bytes.empty()) {
           failed = true;
+          failReason = "empty-body";
         } else if (rangeStart == 0 && bytes.size() >= 12 &&
                    !web_video::LooksLikeMp4Start(bytes.data(),
                                                  bytes.size())) {
-          player_log::Write("webvideo proxy body sniff rejected");
+          player_log::Write("webvideo proxy body sniff rejected kind=" +
+                            kind + " upstream=" +
+                            std::to_string(status) + " ctype=" +
+                            upstreamContentType);
           failed = true;
+          failReason = "body-sniff";
         } else {
           // A short read still serves a consistent shorter slice;
           // Chromium ranges again for the remainder.
@@ -1326,6 +1350,7 @@ winrt::fire_and_forget ProxyMediaRequest(
         // Upstream ignored Range: bytes from offset 0 at a nonzero
         // start would corrupt the timeline. Fail specifically.
         failed = true;
+        failReason = "range-ignored";
       } else {
         uint64_t const want =
             contentLength
@@ -1360,12 +1385,17 @@ winrt::fire_and_forget ProxyMediaRequest(
         input.Close();
         if (!bytes.empty() && bytes.size() >= 12 &&
             !web_video::LooksLikeMp4Start(bytes.data(), bytes.size())) {
-          player_log::Write("webvideo proxy body sniff rejected");
+          player_log::Write("webvideo proxy body sniff rejected kind=" +
+                            kind + " upstream=" +
+                            std::to_string(status) + " ctype=" +
+                            upstreamContentType);
           failed = true;
+          failReason = "body-sniff";
         } else if (bytes.empty()) {
           // Empty body (incl. Content-Length 0) is a failed
           // fetch, never a synthesized 206 of size-1 bytes.
           failed = true;
+          failReason = "empty-body";
         } else if (capped.suffix &&
                    ((contentLength &&
                      bytes.size() != *contentLength) ||
@@ -1413,6 +1443,16 @@ winrt::fire_and_forget ProxyMediaRequest(
       outContentLength = 0;
     }
     if (failed) {
+      // Every proxy-side 502 names its reason plus the upstream
+      // status/type, so the next log settles cause in one read.
+      player_log::Write(
+          "webvideo proxy failed kind=" + kind +
+          " reason=" + (failReason.empty() ? "unknown" : failReason) +
+          " upstream=" + std::to_string(status) +
+          " ctype=" + (upstreamContentType.empty()
+                           ? std::string("(none)")
+                           : upstreamContentType) +
+          " rangeStart=" + std::to_string(logRangeStart));
       outStatus = 502;
       reason = L"Bad Gateway";
       bytes.clear();

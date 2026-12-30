@@ -257,8 +257,16 @@ const char* kMintScript = R"JS(
       var token = await withTimeout(
         m.mintAsWebsafeString(String(msg.videoId || '')),
         2000, 'mint');
+      // The scripts now run at document-created, possibly
+      // before ytcfg lands: give the page a short window to
+      // publish its anonymous visitor identity.
+      var vis = visitor();
+      for (var i = 0; !vis && i < 15; i++) {
+        await new Promise(function(r){ setTimeout(r, 200); });
+        vis = visitor();
+      }
       post({type:'mint-result', requestId: msg.requestId,
-        success: !!token, token: token || '', visitor: visitor(),
+        success: !!token, token: token || '', visitor: vis,
         stage: token ? 'mint' : 'mint-empty'});
     }catch(e){
       minter = null;
@@ -603,6 +611,18 @@ struct Engine {
                  webview2::CoreWebView2NavigationCompletedEventArgs const&
                      args) {
             if (!controller) return;
+            if (!args.IsSuccess() && pageReady) {
+              // The mint scripts ran at document-created and the
+              // page is already usable; a late navigation failure
+              // (subresource/consent churn on the heavy homepage)
+              // must not tear down a working minter.
+              player_log::Write(
+                  "potoken navigation late-failure ignored "
+                  "status=" +
+                  std::to_string(
+                      static_cast<long long>(args.WebErrorStatus())));
+              return;
+            }
             if (!args.IsSuccess()) {
               // A failed/cancelled navigation (consent redirect
               // off the pinned origin, network error) used to be
@@ -621,11 +641,30 @@ struct Engine {
               }
               return;
             }
-            // Inject bgutils-js (MIT) + the mint script into the
-            // anonymous YouTube page; mint-ready releases the
-            // queued mint.
-            InjectScripts(controller.CoreWebView2());
+            // Fallback injection only: the scripts normally ran
+            // at document-created (below) and mint-ready already
+            // released the queued mint long before the heavy
+            // homepage finished loading.
+            if (!pageReady) InjectScripts(controller.CoreWebView2());
           });
+      // Register bgutils-js (MIT) + the mint script for
+      // document-created BEFORE navigating: Davi's 0.4.85Testing
+      // log shows NavigationCompleted never firing within the
+      // 9 s budget on the full youtube.com homepage (stage=
+      // navigate, elapsedMs=9067), so waiting for it made the
+      // mint fail before it started. At document-created the
+      // scripts install as soon as the anonymous origin exists
+      // and mint-ready releases the mint while the page is
+      // still loading.
+      {
+        std::string documentScript(
+            reinterpret_cast<const char*>(vendor::kBgUtilsJs),
+            vendor::kBgUtilsJsSize);
+        documentScript += "\n";
+        documentScript += kMintScript;
+        co_await core.AddScriptToExecuteOnDocumentCreatedAsync(
+            winrt::to_hstring(documentScript));
+      }
       creating = false;
       SetMintStage("navigate");
       core.Navigate(L"https://www.youtube.com/");
@@ -667,6 +706,10 @@ struct Engine {
       return;
     }
     if (type == "mint-ready") {
+      // Document-created scripts run per document (consent
+      // redirects included): a second mint-ready must not resend
+      // a mint already in flight.
+      bool const alreadyReady = pageReady;
       pageReady = true;
       const std::string visibility =
           SafeStage(JsonStringField(json, "visibility"));
@@ -675,7 +718,8 @@ struct Engine {
                         " elapsedMs=" +
                         std::to_string(MintElapsedMs()));
       if (current &&
-          current->kind == Operation::Kind::kMint) {
+          current->kind == Operation::Kind::kMint &&
+          !(alreadyReady && currentRequestId != 0)) {
         SetMintStage("mint-send");
         SendMint();
       }

@@ -270,7 +270,7 @@ test('remote MP4 proxy: chunked ranges, exact 200/206, expired status', () => {
   assert.match(src, /LookupHeader\(response, L"ETag"\)/);
   assert.match(src, /LookupHeader\(response, L"Last-Modified"\)/);
   assert.match(src, /Accept-Ranges: bytes/);
-  assert.match(src, /contentType = L"video\/mp4"/);
+  assert.match(src, /kind == "dash-audio" \? L"audio\/mp4" : L"video\/mp4"/);
   // HEAD is headers-only.
   assert.match(src, /http::HttpMethod::Head\(\)/);
   assert.match(src, /if \(!head && bytes\.size\(\) > bytesOffset\)/);
@@ -1301,6 +1301,15 @@ test('PO token mint: 9s budget, named stages, live offscreen page', () => {
   assert.doesNotMatch(src, /controller\.IsVisible\(false\)/);
   assert.match(src, /WS_EX_NOACTIVATE/);
   assert.match(src, /SW_SHOWNOACTIVATE/);
+  // 0.4.85Testing: NavigationCompleted never fired within 9 s
+  // on the full homepage (stage=navigate). Scripts register for
+  // document-created before Navigate; late navigation failure
+  // after mint-ready is ignored, not a teardown.
+  assert.match(src, /AddScriptToExecuteOnDocumentCreatedAsync/);
+  assert.ok(src.indexOf('AddScriptToExecuteOnDocumentCreatedAsync') <
+    src.indexOf('core.Navigate'));
+  assert.match(src, /navigation late-failure ignored/);
+  assert.match(src, /if \(!pageReady\) InjectScripts/);
   assert.match(src, /fetchWithTimeout/);
   assert.match(src, /AbortController/);
   assert.match(src, /elapsedMs/);
