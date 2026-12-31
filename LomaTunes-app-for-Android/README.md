@@ -32,9 +32,7 @@ Configuration values are read from environment variables (see
 ## Building
 
 Release APKs are built by the maintainer with the project's own
-signing key. The GitHub Actions workflow
-(`.github/workflows/lomatunes-apk.yml`) builds a debug-signed APK for
-pull requests as a compile check.
+signing key.
 
 See the repository root [`README.md`](../README.md) for the project
 overview, trademark notice, and license status.

@@ -240,12 +240,11 @@ test('windows device: WASAPI shared pinned, HRESULT diagnostics', () => {
   assert.match(player, /\\"nativeHr\\":" << engine\.nativeHr/);
   assert.match(player, /\\"message\\":\\"" << JsonEscape\(engine\.message\)/);
 
-  // Isolated CI: manual dispatch, no installer/Release/publish.
-  const wf = read('.github/workflows/loma-audio-engine-windows.yml');
-  assert.match(wf, /workflow_dispatch/);
-  assert.match(wf, /windows-2025-vs2026/);
-  assert.match(wf, /loma_audio_engine_smoke/);
-  assert.doesNotMatch(wf, /makensis|gh release|publish/);
+  // Removed workflows stay removed (Davi 2026-12-31).
+  assert.equal(fs.existsSync(path.join(root,
+    '.github/workflows/loma-audio-engine-windows.yml')), false);
+  assert.equal(fs.existsSync(path.join(root,
+    '.github/workflows/lomatunes-apk.yml')), false);
 });
 
 test('0.2.1: HTTP pacing, reconnect and ring cushion', () => {

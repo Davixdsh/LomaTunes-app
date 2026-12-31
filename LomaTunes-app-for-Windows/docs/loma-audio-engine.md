@@ -1,11 +1,8 @@
 # LomaAudioEngine on Windows (only audio mechanism in Testing)
 
 Status: integrated on `feature/lomamix-visual-transition`.
-MSVC/WASAPI validation runs isolated in CI
-(`.github/workflows/loma-audio-engine-windows.yml`, manual
-dispatch: core + facade + test target compiled with MSVC, WASAPI
-shared probe, facade load/play/pause/seek/unload of a generated
-WAV through the pinned FFmpeg payload; no installer/Release).
+MSVC/WASAPI validation runs in the Windows build workflow
+(`.github/workflows/lomatunes-windows.yml`).
 Real-device playback on Davi's machine is still the proof that
 counts; a runner without a render endpoint reports an explicit
 BLOCKER with the WASAPI HRESULT/step instead of passing.
