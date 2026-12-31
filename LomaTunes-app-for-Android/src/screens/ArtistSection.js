@@ -12,6 +12,7 @@ import {
 import Focusable from '../components/Focusable';
 import TrackArtwork from '../components/TrackArtwork';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
+import { dedupeAudioVideoPairs } from '../utils/queuePairs';
 
 export default function ArtistSectionScreen({ navigation, route }) {
   const title = route?.params?.title || 'Lista';
@@ -31,7 +32,7 @@ export default function ArtistSectionScreen({ navigation, route }) {
       });
       return;
     }
-    const queue = items.map((entry) => ({
+    const mapped = items.map((entry) => ({
       ...entry,
       id: entry.videoId || entry.id,
       artist: entry.artist || artistName,
@@ -39,9 +40,16 @@ export default function ArtistSectionScreen({ navigation, route }) {
       uri: entry.uri
         || `https://www.youtube.com/watch?v=${entry.videoId || entry.id}`,
     }));
-    prefetchLyricsForTrack(queue[index]).catch(() => {});
+    // Audio section: ATV/OMV pair is one queue slot. Video
+    // section (explicit clips) stays exactly as listed.
+    const prepared = kind === 'video'
+      ? { queue: mapped, index }
+      : dedupeAudioVideoPairs(mapped, index);
+    const queue = prepared.queue;
+    prefetchLyricsForTrack(queue[prepared.index]).catch(() => {});
     navigation.navigate('Player', {
-      track: queue[index], queue, initialIndex: index,
+      track: queue[prepared.index], queue,
+      initialIndex: prepared.index,
       playlistName: title, queueSource: 'artist',
       initialMediaType: kind === 'video' ? 'video' : 'audio',
       reattachTrackUri: null,

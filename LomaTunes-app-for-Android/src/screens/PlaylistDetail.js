@@ -34,6 +34,7 @@ import Focusable from '../components/Focusable';
 import { getUserId } from '../services/userService';
 import { getPlaylistTracks } from '../services/musicService';
 import { initialMediaTypeForTrack } from '../utils/playbackMode';
+import { dedupeAudioVideoPairs } from '../utils/queuePairs';
 import { youtubePlaylist } from '../native/YtDlpBridge';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import {
@@ -130,18 +131,21 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       : tracks;
 
   const playFrom = (list, index) => {
-    const track = list[index];
-    if (!track) return;
+    if (!list[index]) return;
+    // Playlist stays the queue, but an ATV/OMV pair is one slot
+    // (studio audio; clip via flip), never the song twice. The
+    // chosen entry's mode is preserved through the counterpart.
+    const mode = initialMediaTypeForTrack(list[index]);
+    const prepared = dedupeAudioVideoPairs(list, index);
+    const track = prepared.queue[prepared.index];
     prefetchLyricsForTrack(track).catch(() => {});
-    // The whole playlist is the queue, starting at the chosen track:
-    // "próximas músicas" are the next playlist tracks, not recommendations.
     navigation.navigate('Player', {
       track,
-      queue: list,
-      initialIndex: index,
+      queue: prepared.queue,
+      initialIndex: prepared.index,
       playlistName: playlist.name,
       queueSource: 'playlist',
-      initialMediaType: initialMediaTypeForTrack(track),
+      initialMediaType: mode,
       reattachTrackUri: null,
     });
   };

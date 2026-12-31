@@ -22,6 +22,7 @@ import BackdropFade from '../components/BackdropFade';
 import { search, youtubeArtist, youtubeArtistSubscribe, youtubeRadio } from '../native/YtDlpBridge';
 import { normalizeName } from '../services/artistService';
 import { buildArtistMix } from '../services/artistMix';
+import { dedupeAudioVideoPairs } from '../utils/queuePairs';
 import { artistHeroHeight } from '../services/artistBanner';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { getHistory } from '../services/musicService';
@@ -128,24 +129,33 @@ export default function ArtistScreen({ navigation, route }) {
         if (cancelled) return;
         const wanted = normalizeName(name);
         const seen = new Set();
-        setLibraryTracks((result.history || []).filter((track) => {
-          const id = track.videoId || track.id;
-          if (!id || seen.has(id)) return false;
-          if (!normalizeName(track.artist).includes(wanted)) return false;
-          seen.add(id);
-          return true;
-        }));
+        // Audio row: an ATV/OMV pair from history is one song
+        // (studio audio, clip via flip), never both versions.
+        setLibraryTracks(dedupeAudioVideoPairs(
+          (result.history || []).filter((track) => {
+            const id = track.videoId || track.id;
+            if (!id || seen.has(id)) return false;
+            if (!normalizeName(track.artist).includes(wanted)) return false;
+            seen.add(id);
+            return true;
+          })).queue);
       } catch (_) { /* row simply stays hidden */ }
     })();
     return () => { cancelled = true; };
   }, [name]);
 
   const playFrom = useCallback((list, index, mediaType = 'audio') => {
-    const track = list[index];
+    if (!list[index]) return;
+    // Audio queues carry each song once (ATV; OMV via flip).
+    // Explicit video rows keep every chosen clip untouched.
+    const prepared = mediaType === 'video'
+      ? { queue: list, index }
+      : dedupeAudioVideoPairs(list, index);
+    const track = prepared.queue[prepared.index];
     if (!track) return;
     prefetchLyricsForTrack(track).catch(() => {});
     navigation.navigate('Player', {
-      track, queue: list, initialIndex: index,
+      track, queue: prepared.queue, initialIndex: prepared.index,
       playlistName: page?.name || name, queueSource: 'artist',
       initialMediaType: mediaType === 'video' ? 'video' : 'audio',
       reattachTrackUri: null,

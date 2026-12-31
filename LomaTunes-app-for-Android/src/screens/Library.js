@@ -27,6 +27,7 @@ import { onYouTubeAccountChange } from '../services/youtubeAccountService';
 import { normalizeName } from '../services/artistService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { initialMediaTypeForTrack } from '../utils/playbackMode';
+import { dedupeAudioVideoPairs } from '../utils/queuePairs';
 import {
   getPlaylists, createPlaylist, getHistory,
 } from '../services/musicService';
@@ -107,8 +108,11 @@ export default function LibraryScreen({ navigation }) {
   useEffect(() => onYouTubeAccountChange(() => { loadData(false); }), [loadData]);
   useFocusEffect(useCallback(() => { loadData(false); }, [loadData]));
 
+  // Músicas is an audio list: history keeps both plays, but an
+  // ATV/OMV pair shows once as studio audio (clip via flip).
   const songs = useMemo(
-    () => dedupeSongs(history, youtubeHistoryTracks),
+    () => dedupeAudioVideoPairs(
+      dedupeSongs(history, youtubeHistoryTracks)).queue,
     [history, youtubeHistoryTracks]);
   const artists = useMemo(() => deriveArtists(songs), [songs]);
   const albums = useMemo(() => deriveAlbums(songs), [songs]);

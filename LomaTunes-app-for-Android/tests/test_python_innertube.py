@@ -1881,6 +1881,26 @@ class YouTubeRecommendationSourceTests(unittest.TestCase):
         self.assertEqual(result["artist"]["thumbnailHeight"], 1080)
         self.assertEqual(result["artist"]["thumbnailAspect"], 1.0)
 
+    def test_artist_top_tracks_are_studio_audio_only(self):
+        # Davi 2026-12-31: artist page mixed videoclip + audio of
+        # the same song. Principais faixas keeps proven ATV only;
+        # the OMV belongs to the Vídeos shelf.
+        payload = {"contents": [
+            {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "BTS"}]}}},
+            _music_item("aaaaaaaaaaa", "Dynamite",
+                        "Música • BTS • 3:19", "MUSIC_VIDEO_TYPE_ATV"),
+            _music_item("bbbbbbbbbbb", "Dynamite (Official MV)",
+                        "Vídeo • BTS • 3:44", "MUSIC_VIDEO_TYPE_OMV"),
+            _music_item("ccccccccccc", "Butter",
+                        "Música • BTS • 2:44", None),
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "BTS", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["aaaaaaaaaaa"])
 
 
 class AlternateAndDeadlineTest(unittest.TestCase):

@@ -6555,6 +6555,12 @@ def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
         track = _playlist_track(item, music=True)
         if not track or track["videoId"] in seen:
             continue
+        # Principais faixas is an audio list (Davi 2026-12-31):
+        # proven studio ATV only. OMV/UGC items from any shelf
+        # the walk crosses belong to the Vídeos row, never mixed
+        # into the song queue as a second copy of the song.
+        if track.get("musicVideoType") != "MUSIC_VIDEO_TYPE_ATV":
+            continue
         if not track.get("artist"):
             track["artist"] = title
             track["artists"] = [{"name": title, "browseId": browse_id}]

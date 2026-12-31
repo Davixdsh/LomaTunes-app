@@ -9,6 +9,7 @@
  * (Principais faixas order from the server), then filtered radio.
  */
 import { normalizeName } from './artistService.js';
+import { dedupeAudioVideoPairs } from '../utils/queuePairs.js';
 
 export function isArtistTrack(track, artistName, browseId) {
   if (!track) return false;
@@ -54,39 +55,29 @@ export function buildArtistMix({
   const top = onlyArtist(topTracks);
   const radio = onlyArtist(radioTracks);
   const library = onlyArtist(libraryTracks);
-  const seen = new Set();
-  const queue = [];
+  // Collect in Mix order first, dedupe pairs after: an OMV seen
+  // before its ATV twin must not block the studio audio (the pair
+  // collapses to the ATV slot, clip via flip).
+  const candidates = [];
+  const seenIds = new Set();
   const push = (track) => {
     const id = track?.videoId || track?.id;
-    if (!id || seen.has(id) || queue.length >= limit) return false;
-    // Same song as ATV + OMV must not repeat.
-    const songKey = normalizeName(track.title || track.name);
-    if (songKey && seen.has(`song:${songKey}`)) return false;
-    seen.add(id);
-    if (songKey) seen.add(`song:${songKey}`);
-    queue.push(track);
-    return true;
+    if (!id || seenIds.has(id)) return;
+    seenIds.add(id);
+    candidates.push(track);
   };
   if (loggedIn) {
     // Personal: what the person listens to of the artist leads,
     // interleaved with artist-based recommendations and top tracks.
     const pools = [library, radio, top];
-    let added = true;
-    while (added && queue.length < limit) {
-      added = false;
-      for (const pool of pools) {
-        const next = pool.find((track) => {
-          const id = track?.videoId || track?.id;
-          return id && !seen.has(id)
-            && !seen.has(`song:${normalizeName(track.title || track.name)}`);
-        });
-        if (next && push(next)) added = true;
-      }
+    const longest = Math.max(0, ...pools.map((pool) => pool.length));
+    for (let i = 0; i < longest; i += 1) {
+      pools.forEach((pool) => { if (pool[i]) push(pool[i]); });
     }
   } else {
     // Logged out: most famous / trending first, in server order.
     top.forEach(push);
     radio.forEach(push);
   }
-  return queue;
+  return dedupeAudioVideoPairs(candidates).queue.slice(0, limit);
 }
