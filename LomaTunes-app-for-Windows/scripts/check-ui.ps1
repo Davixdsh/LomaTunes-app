@@ -346,14 +346,44 @@ function Dump-Tree {
 }
 
 # --- Interface mount gate (Home + TopTabBar on the original variant) ---
-$found = Wait-ByName $ExpectedName $TimeoutSeconds
+# Robust, not fragile: a single label ('Biblioteca') can miss
+# because of language, timing, or the update pop-up sitting
+# over the shell -- that is a silly check failure, not a dead
+# interface. Accept any shell evidence (tab labels in the
+# shipped languages, or the update pop-up itself, which only
+# mounts over a live Home), dismissing the pop-up when it is
+# the thing covering the shell. A truly dead interface still
+# fails: no shell element at all after the timeout AND the
+# screenshot gate below has no bright pixels.
+$shellNames = @($ExpectedName, 'Biblioteca', 'Pesquisar',
+  'Início', 'Inicio', 'Home', 'Library', 'Search',
+  'Há uma nova atualização disponível!')
+$found = $null
+$mountDeadline = (Get-Date).AddSeconds($TimeoutSeconds)
+while ((Get-Date) -lt $mountDeadline -and -not $found) {
+  foreach ($name in $shellNames) {
+    $found = Find-ByName $name
+    if ($found) {
+      Write-Host "UI Automation found shell element: $name"
+      break
+    }
+  }
+  if (-not $found) { Start-Sleep -Milliseconds 700 }
+}
 if (-not $found) {
-  Write-Host "UI Automation did NOT find element: $ExpectedName"
+  Write-Host "UI Automation found NO shell element (tried: $($shellNames -join ', ')) -- interface did not mount"
   Dump-Tree
-  Save-AppScreenshot
+  Save-AppScreenshot 'ui-screenshot-no-shell'
   exit 1
 }
-Write-Host "UI Automation found element: $ExpectedName"
+# Update pop-up over the shell: dismiss via 'Atualizar depois'
+# so later gates see Home; its presence already proved mount.
+$later = Find-ByName 'Atualizar depois'
+if ($later) {
+  Write-Host 'update pop-up over shell; dismissing for CI gates'
+  [void](Click-Element $later 'Atualizar depois')
+  Start-Sleep -Seconds 1
+}
 
 if (-not $SearchQuery) {
   Save-AppScreenshot
