@@ -6,7 +6,13 @@
  * settles in stages, each with its own watchdog:
  *   1. loaded   -- the player opened the source;
  *   2. first frame -- a frame was actually presented
- *      (firstFrameReady status or onReadyForDisplay).
+ *      (firstFrameReady status or onReadyForDisplay);
+ *   3. surface visible (Windows, requireSurfaceVisible) --
+ *      the native surface acked at a real size in the tree.
+ *      A first frame without it is a clip playing under grey
+ *      (Davi 0.4.111: firstFrame + ack 1366x768, no image --
+ *      and earlier flips stopped the audio on firstFrame
+ *      alone while the surface never acked).
  * Only then may the caller stop the audio and declare the flip
  * a success. A stage that never arrives rejects with a
  * stage-specific code so recovery (720p alternate, then audio)
@@ -25,12 +31,15 @@
 // native verdict (MediaFailed/adaptive status) was destroyed.
 export const VIDEO_LOAD_TIMEOUT_MS = 50000;
 export const VIDEO_FIRST_FRAME_TIMEOUT_MS = 20000;
+export const VIDEO_SURFACE_TIMEOUT_MS = 8000;
 
 export function createVideoLoadGate(options = {}) {
   const {
     timeoutMs = VIDEO_LOAD_TIMEOUT_MS,
     firstFrameTimeoutMs = VIDEO_FIRST_FRAME_TIMEOUT_MS,
     requireFirstFrame = true,
+    requireSurfaceVisible = false,
+    surfaceTimeoutMs = VIDEO_SURFACE_TIMEOUT_MS,
     generation = null,
   } = typeof options === 'number' ? { timeoutMs: options } : options;
   let settle;
@@ -38,6 +47,8 @@ export function createVideoLoadGate(options = {}) {
   let finished = false;
   let loadedStatus = null;
   let firstFrameStatus = null;
+  let surfaceStatus = null;
+  let surfaceWatchdogArmed = false;
   let stage = 'loaded';
   const promise = new Promise((resolve, reject) => {
     settle = resolve;
@@ -64,14 +75,38 @@ export function createVideoLoadGate(options = {}) {
     || noteGeneration == null || noteGeneration === generation;
   const maybeResolve = () => {
     if (finished || !loadedStatus) return;
-    if (!requireFirstFrame || firstFrameStatus) {
-      resolve({
-        ...loadedStatus,
-        ...(firstFrameStatus || {}),
-        isLoaded: true,
-        firstFrameReady: Boolean(firstFrameStatus)
-          || loadedStatus.firstFrameReady === true,
-      });
+    if (requireFirstFrame && !firstFrameStatus) return;
+    if (requireSurfaceVisible && !surfaceStatus) {
+      // Arm the surface watchdog once, when every earlier
+      // stage is done: repeated status notes must not push
+      // the deadline out forever over a grey surface.
+      if (!surfaceWatchdogArmed) {
+        surfaceWatchdogArmed = true;
+        stage = 'surface-visible';
+        armWatchdog(surfaceTimeoutMs, 'PLAYER_SURFACE_TIMEOUT',
+          'O videoclipe carregou, mas a superfície de vídeo não foi confirmada na tela.');
+      }
+      return;
+    }
+    resolve({
+      ...loadedStatus,
+      ...(firstFrameStatus || {}),
+      ...(surfaceStatus || {}),
+      isLoaded: true,
+      firstFrameReady: Boolean(firstFrameStatus)
+        || loadedStatus.firstFrameReady === true,
+      surfaceVisible: Boolean(surfaceStatus)
+        || loadedStatus.surfaceVisible === true
+        || firstFrameStatus?.surfaceVisible === true,
+    });
+  };
+  const noteSurface = (status) => {
+    if (status?.surfaceVisible === true) {
+      surfaceStatus = status;
+    } else if (status?.surfaceVisible === false && surfaceStatus) {
+      // Layout invalidated the ack before the gate settled:
+      // the earlier ack no longer proves this size paints.
+      surfaceStatus = null;
     }
   };
   armWatchdog(timeoutMs, 'PLAYER_LOAD_TIMEOUT',
@@ -108,6 +143,7 @@ export function createVideoLoadGate(options = {}) {
       if (loadedStatus.firstFrameReady) {
         firstFrameStatus = loadedStatus;
       }
+      noteSurface(loadedStatus);
       if (requireFirstFrame && !firstFrameStatus && firstLoadedNote) {
         // Arm the first-frame watchdog ONCE, on the
         // loaded -> first-frame transition. Status samples
@@ -138,6 +174,22 @@ export function createVideoLoadGate(options = {}) {
       firstFrameStatus = status || { firstFrameReady: true };
       if (!loadedStatus && firstFrameStatus.isLoaded) {
         loadedStatus = firstFrameStatus;
+      }
+      noteSurface(firstFrameStatus);
+      maybeResolve();
+      return true;
+    },
+    /** Native surface acked visible at a real size (Windows). */
+    noteSurfaceVisible(status, noteGeneration) {
+      if (finished || !generationMatches(noteGeneration)) return false;
+      if ((status?.error || status?.errorCode)
+          && status?.isPlaying !== true) return false;
+      noteSurface(status === true ? { surfaceVisible: true }
+        : status === false ? { surfaceVisible: false }
+        : status || { surfaceVisible: true });
+      if (!loadedStatus && status?.isLoaded) loadedStatus = status;
+      if (!firstFrameStatus && status?.firstFrameReady) {
+        firstFrameStatus = status;
       }
       maybeResolve();
       return true;

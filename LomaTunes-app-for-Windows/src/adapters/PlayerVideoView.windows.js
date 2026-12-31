@@ -72,6 +72,14 @@ export default function PlayerVideoView({
   const [firstFrameReady, setFirstFrameReady] = useState(false);
   const [surfaceVisible, setSurfaceVisible] = useState(false);
   const [buffering, setBuffering] = useState(false);
+  // Frozen-frame watchdog (heartbeat): playing with no new
+  // presented frame for >2.5s is a dead/grey surface even when
+  // audio/position advance -- the overlay returns instead of
+  // leaving a frozen/grey rectangle with no explanation.
+  const [frameFrozen, setFrameFrozen] = useState(false);
+  const heartbeatRef = useRef({frames: -1, mediaTimeMs: -1, atMs: 0,
+    playing: false, firstFrame: false});
+  const frozenTimerRef = useRef(null);
   const [bufferProgress, setBufferProgress] = useState(null);
   const overlayTrackerRef = useRef(null);
   if (!overlayTrackerRef.current) {
@@ -82,8 +90,45 @@ export default function PlayerVideoView({
   const lastOverlayStatusRef = useRef(null);
   useEffect(() => () => {
     if (overlayTimerRef.current) clearTimeout(overlayTimerRef.current);
+    if (frozenTimerRef.current) clearTimeout(frozenTimerRef.current);
   }, []);
+  const noteHeartbeat = (status) => {
+    const frames = Number(status?.presentedFrames);
+    const mediaTimeMs = Number(status?.presentedMediaTimeMs);
+    const hasHeartbeat = Number.isFinite(frames) && frames >= 0;
+    const hb = heartbeatRef.current;
+    hb.playing = status?.isPlaying === true;
+    hb.firstFrame = hb.firstFrame || status?.firstFrameReady === true;
+    if (hasHeartbeat
+        && (frames !== hb.frames
+          || (Number.isFinite(mediaTimeMs)
+            && mediaTimeMs !== hb.mediaTimeMs))) {
+      hb.frames = frames;
+      hb.mediaTimeMs = Number.isFinite(mediaTimeMs) ? mediaTimeMs : hb.mediaTimeMs;
+      hb.atMs = Date.now();
+      setFrameFrozen(false);
+    } else if (!hasHeartbeat && hb.atMs === 0) {
+      // Older native without heartbeat: seed once, never freeze
+      // on missing evidence.
+      hb.atMs = Date.now();
+    }
+    if (frozenTimerRef.current) clearTimeout(frozenTimerRef.current);
+    frozenTimerRef.current = null;
+    if (hb.playing && hb.firstFrame && hasHeartbeat) {
+      const notedGeneration = generation;
+      frozenTimerRef.current = setTimeout(() => {
+        frozenTimerRef.current = null;
+        if (notedGeneration !== loadGenerationRef.current) return;
+        const current = heartbeatRef.current;
+        if (current.playing && current.firstFrame
+            && Date.now() - current.atMs >= 2500) {
+          setFrameFrozen(true);
+        }
+      }, 2600);
+    }
+  };
   const lastMouseActivityRef = useRef(null);
+  const lastPointerDownRef = useRef(null);
   const errorNotifiedKeyRef = useRef('');
   const [seenGeneration, setSeenGeneration] = useState(videoSource.loadGeneration);
   if (seenGeneration !== videoSource.loadGeneration) {
@@ -95,6 +140,10 @@ export default function PlayerVideoView({
     overlayTrackerRef.current.reset();
     errorNotifiedKeyRef.current = '';
     lastMouseActivityRef.current = null;
+    lastPointerDownRef.current = null;
+    heartbeatRef.current = {frames: -1, mediaTimeMs: -1, atMs: 0,
+      playing: false, firstFrame: false};
+    setFrameFrozen(false);
   }
   const generation = videoSource.loadGeneration;
   // A late callback from the previous clip must not reveal this
@@ -132,66 +181,63 @@ export default function PlayerVideoView({
     }
     return decision;
   };
-  // HUD wakes on mouse movement in video (brief section 7);
-  // throttled so pointer motion cannot render-storm. Cursor
-  // hides with the HUD via the container style below.
-  // onMouseMove alone is NOT a reliable channel on RNW: the
-  // native WebView2 island covers the surface and swallows
-  // pointer input, and View may not deliver mouse-move at
-  // all. Three channels feed the same wake, whichever the
-  // host actually provides:
-  //  1. the native status mouse-activity field (the island /
-  //     window reports movement; status emits carry it),
-  //  2. onPointerMove/onMouseMove on the container (RNW
-  //     pointer events over the HUD/letterbox area),
-  //  3. a document mousemove listener where a DOM exists.
-  const onMouseMove = () => {
+  // HUD wakes on CLICK only (Davi's rule: "clique abre o menu
+  // ao apertar"; moving the mouse must neither wake it nor
+  // renew its 3.5s timer -- that hid lyrics while he only
+  // moved the pointer). A stationary click over the clip
+  // surface reaches us through three channels, whichever the
+  // host provides:
+  //  1. the native status pointer-down field (the clip page /
+  //     native element posts pointerdown; status emits carry
+  //     its timestamp),
+  //  2. onPointerDown on the container (RNW pointer events
+  //     over the HUD/letterbox area),
+  //  3. a document pointerdown listener where a DOM exists.
+  // Movement only restores the native cursor (window side);
+  // it never touches the HUD here.
+  const onPointerDownWake = () => {
     const now = Date.now();
-    if (now - mouseMoveAtRef.current < 250) return;
+    if (now - mouseMoveAtRef.current < 120) return;
     mouseMoveAtRef.current = now;
     if (!controlsVisibleRef.current) showControls();
     else touchVisibleControls();
   };
-  const mouseMoveRef = useRef(onMouseMove);
-  mouseMoveRef.current = onMouseMove;
+  const pointerDownRef = useRef(onPointerDownWake);
+  pointerDownRef.current = onPointerDownWake;
   useEffect(() => {
     if (typeof document === 'undefined'
         || typeof document.addEventListener !== 'function') {
       return undefined;
     }
-    const wake = () => mouseMoveRef.current();
-    document.addEventListener('mousemove', wake);
-    document.addEventListener('pointermove', wake);
+    const wake = () => pointerDownRef.current();
+    document.addEventListener('pointerdown', wake);
     return () => {
-      document.removeEventListener('mousemove', wake);
-      document.removeEventListener('pointermove', wake);
+      document.removeEventListener('pointerdown', wake);
     };
   }, []);
-  // Native status channel: a changed mouse-activity timestamp
-  // (or an explicit activity flag on the emit) is movement
-  // over the clip surface itself, where no RN pointer event
-  // can reach. The first sample only seeds the baseline --
-  // a stale timestamp from before this clip must not wake
-  // the HUD on load.
+  // Native status channel: only a changed POINTER-DOWN
+  // timestamp wakes the HUD. Mouse-move timestamps are
+  // deliberately ignored here (click-opens rule above); they
+  // exist for the native cursor idle timer. The first sample
+  // only seeds the baseline -- a stale click from before this
+  // clip must not wake the HUD on load.
   const noteMouseActivity = (status) => {
     if (!status || typeof status !== 'object') return;
-    if (status.mouseActivity === true || status.mouseMoved === true) {
-      onMouseMove();
-      return;
-    }
     const activity = status.mouseActivityMs
-      ?? status.lastMouseActivityMs
-      ?? status.mouseMovedAtMs
-      ?? null;
-    if (activity == null || !Number.isFinite(Number(activity))) return;
-    const value = Number(activity);
-    if (lastMouseActivityRef.current === null) {
-      lastMouseActivityRef.current = value;
+      ?? status.lastMouseActivityMs ?? null;
+    if (activity != null && Number.isFinite(Number(activity))) {
+      lastMouseActivityRef.current = Number(activity);
+    }
+    const down = status.pointerDownMs ?? status.mouseDownMs ?? null;
+    if (down == null || !Number.isFinite(Number(down))) return;
+    const value = Number(down);
+    if (lastPointerDownRef.current === null) {
+      lastPointerDownRef.current = value;
       return;
     }
-    if (value !== lastMouseActivityRef.current) {
-      lastMouseActivityRef.current = value;
-      if (value > 0) onMouseMove();
+    if (value !== lastPointerDownRef.current) {
+      lastPointerDownRef.current = value;
+      if (value > 0) onPointerDownWake();
     }
   };
   // One failure, one report: onPlaybackStatusUpdate(error) and
@@ -225,14 +271,17 @@ export default function PlayerVideoView({
   };
   return (
     <View
-      style={[styles.videoContainer,
+      style={[styles.videoContainer, layerStyles.container,
         !controlsVisible && { cursor: 'none' }]}
       onTouchStart={touchVisibleControls}
       onTouchEnd={() => { if (!controlsVisibleRef.current) showControls(); }}
-      onPointerMove={onMouseMove}
-      onMouseMove={onMouseMove}>
+      onPointerDown={onPointerDownWake}>
+      {/* No key per generation: remounting tore the island down
+          and recreated it for every clip (next track included),
+          a proven grey/flash shape. The surface is reused; the
+          source change reloads media inside it and the overlay
+          covers until the new first frame + surface ack. */}
       <Video
-        key={videoSource.loadGeneration}
         ref={videoRef}
         source={videoSource}
         style={layerStyles.surface}
@@ -265,12 +314,21 @@ export default function PlayerVideoView({
           }
           errorNotifiedKeyRef.current = '';
           if (status?.firstFrameReady) setFirstFrameReady(true);
-          if (status?.surfaceVisible) setSurfaceVisible(true);
+          // Honour false too: a layout change invalidates the
+          // native ack, and the overlay must return until the
+          // surface re-acks at the new size (F11/resize).
+          if (typeof status?.surfaceVisible === 'boolean') {
+            setSurfaceVisible(status.surfaceVisible);
+          }
+          noteHeartbeat(status);
           noteOverlayStatus(status);
           noteMouseActivity(status);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === generation) {
             pending.noteLoaded?.(status, generation);
+            if (typeof status?.surfaceVisible === 'boolean') {
+              pending.noteSurfaceVisible?.(status, generation);
+            }
           }
         }}
         onError={error => {
@@ -290,10 +348,13 @@ export default function PlayerVideoView({
           // audible over a frameless grey surface, which is
           // exactly what must stay covered.
           if (status?.firstFrameReady) setFirstFrameReady(true);
-          if (status?.surfaceVisible) setSurfaceVisible(true);
+          if (typeof status?.surfaceVisible === 'boolean') {
+            setSurfaceVisible(status.surfaceVisible);
+          }
+          noteHeartbeat(status);
           noteOverlayStatus(status);
-          // Before the pending-load early return: mouse
-          // movement wakes the HUD even while the clip loads.
+          // Before the pending-load early return: a click wakes
+          // the HUD even while the clip loads.
           noteMouseActivity(status);
           const pending = pendingVideoLoadRef.current;
           if (pending?.generation === generation) {
@@ -306,16 +367,19 @@ export default function PlayerVideoView({
             if (status.firstFrameReady) {
               pending.noteFirstFrame?.(status, generation);
             }
+            if (typeof status.surfaceVisible === 'boolean') {
+              pending.noteSurfaceVisible?.(status, generation);
+            }
             return;
           }
           if (!pending) statusHandlerRef.current(status);
         }}
       />
-      {(!firstFrameReady || !surfaceVisible || buffering) && (
+      {(!firstFrameReady || !surfaceVisible || buffering || frameFrozen) && (
         <PlayerVideoLoadingOverlay
           currentTrack={currentTrack}
           autoLyrics={autoLyrics}
-          buffering={buffering}
+          buffering={buffering || frameFrozen}
           progressPercent={bufferProgress}
         />
       )}
@@ -372,6 +436,11 @@ export default function PlayerVideoView({
 }
 
 const layerStyles = StyleSheet.create({
+  // Transparent container on Windows: the shared #000
+  // videoContainer is an opaque ancestor of the island; the
+  // window root already paints the dark backdrop and the
+  // loading overlay covers until first frame + ack.
+  container: {backgroundColor: 'transparent'},
   // Explicit stacking for RNW Composition: video surface behind, HUD in
   // front, modals on top, regardless of absolute positioning.
   // No elevation: on RNW Composition it creates a separate opaque

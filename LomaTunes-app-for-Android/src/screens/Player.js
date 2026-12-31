@@ -208,7 +208,11 @@ export default function PlayerScreen({ route, navigation }) {
   // Maximum height of the control panel over the video: anchored at the
   // bottom, the panel never exceeds the visible area (the queue scrolls/
   // shrinks before the controls leave the screen).
-  const videoHudMaxHeight = Math.max(240, screenHeight - 56);
+  // No 240px floor: on a short/narrow Windows window the floor
+  // made the HUD taller than the screen and its controls
+  // unreachable. The HUD never exceeds the visible height
+  // (bottom offset 26 + a top margin), however short it is.
+  const videoHudMaxHeight = Math.max(0, screenHeight - 52);
 
   const artworkWidth = artworkSize;
   // Cover frame follows the artwork's real ratio in every layout

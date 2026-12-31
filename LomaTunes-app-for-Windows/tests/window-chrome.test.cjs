@@ -125,7 +125,7 @@ test('fullscreen geometry: DPI first, settle observer + bounce, logged rects', (
   // bounce and its restore on a separate turn) plus the
   // windowed WM_DPICHANGED suggested rect (deferred, coalesced,
   // latest rect wins over a stale queued one).
-  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 4);
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 5); // + pre-F11 rect restore
   const lateResize = src.slice(src.indexOf('void FullscreenLateResize'),
     src.indexOf('// Settle observer:'));
   assert.equal(lateResize.match(/g_appWindow\.MoveAndResize/g).length, 3);

@@ -10,7 +10,7 @@
 // allocation) must never crash the player it is diagnosing.
 #include <windows.h>
 #include "AppIdentity.h"
-#include "WebVideoPolicy.h"
+#include "NativeClipPolicy.h"
 
 #include <chrono>
 #include <cstdint>
@@ -59,7 +59,7 @@ inline void RotateIfNeeded(std::wstring const& path) {
   }
   uint64_t size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) |
                   data.nFileSizeLow;
-  if (!web_video::ShouldRotateLog(size)) return;
+  if (!native_clip::ShouldRotateLog(size)) return;
   // One previous generation is kept; replace it atomically-ish.
   // If the move fails (another instance holds the file), keep
   // appending rather than losing the log or crashing.
@@ -102,7 +102,7 @@ inline void Write(std::string const& line) noexcept {
     // video-surface stages, not only startup.log. Callers pass only
     // stage/status/size/code fields -- never URLs, headers, cookies
     // or tokens. Sanitized: one bounded line, no forged lines.
-    std::string stamped = web_video::SanitizeLogLine(
+    std::string stamped = native_clip::SanitizeLogLine(
         std::to_string(NowMs()) + " " + line);
     {
       std::lock_guard lock(Mutex());

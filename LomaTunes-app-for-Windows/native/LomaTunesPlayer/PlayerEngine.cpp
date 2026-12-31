@@ -1,7 +1,7 @@
 #include "pch.h"
 #include "PlayerEngine.h"
 #include "HttpRangeStream.h"
-#include "WebVideoEngine.h"
+#include "NativeClipEngine.h"
 #include "AudioEngineFacade.h"
 #include "AppIdentity.h"
 #include "PlayerLog.h"
@@ -237,9 +237,15 @@ void PlayerEngine::SetCallbacks(std::function<void(std::string)> onStatus,
     m_onMediaButton = std::move(onMediaButton);
     m_onTransition = std::move(onTransition);
   }
-  WebVideoEngine::Instance().SetStatusCallback(
-      [this](bool ended) { OnWebVideoStatus(ended); });
+  NativeClipEngine::Instance().SetStatusCallback(
+      [this](bool ended) { OnClipStatus(ended); });
   AudioEngineFacade::Instance().SetStatusCallback([this](bool ended) {
+    // During a clip the facade is the clip's audio leg:
+    // NativeClipEngine owns sync/status then.
+    if (ClipActive()) {
+      NativeClipEngine::Instance().OnAudioStatus(ended);
+      return;
+    }
     if (!AudioEngineActive()) return;
     if (ended) {
       std::lock_guard lock(m_mutex);
@@ -289,9 +295,9 @@ void PlayerEngine::SetCallbacks(std::function<void(std::string)> onStatus,
       });
 }
 
-bool PlayerEngine::WebActive() {
+bool PlayerEngine::ClipActive() {
   std::lock_guard lock(m_mutex);
-  return m_webVideoActive;
+  return m_clipActive;
 }
 
 bool PlayerEngine::AudioEngineActive() {
@@ -375,8 +381,8 @@ std::string PlayerEngine::EngineStatusJson(bool didJustFinish) {
   return out.str();
 }
 
-void PlayerEngine::OnWebVideoStatus(bool ended) {
-  if (!WebActive()) return;
+void PlayerEngine::OnClipStatus(bool ended) {
+  if (!ClipActive()) return;
   if (ended) {
     std::lock_guard lock(m_mutex);
     if (m_endedGeneration == m_generation) return;
@@ -387,8 +393,8 @@ void PlayerEngine::OnWebVideoStatus(bool ended) {
   EmitStatus(ended);
 }
 
-std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
-  auto web = WebVideoEngine::Instance().State();
+std::string PlayerEngine::ClipStatusJson(bool didJustFinish) {
+  auto web = NativeClipEngine::Instance().State();
   uint64_t generation = 0;
   {
     std::lock_guard lock(m_mutex);
@@ -418,6 +424,14 @@ std::string PlayerEngine::WebStatusJson(bool didJustFinish) {
       << ",\"pageReady\":" << (web.pageReady ? "true" : "false")
       << ",\"surfaceVisible\":" << (web.surfaceVisible ? "true" : "false")
       << ",\"mouseActivityMs\":" << web.lastMouseActivityMs
+      << ",\"pointerDownMs\":" << web.pointerDownMs
+      << ",\"presentedFrames\":" << web.presentedFrames
+      << ",\"presentedMediaTimeMs\":"
+      << static_cast<int64_t>(web.presentedMediaTimeMs)
+      << ",\"clipRoute\":\"" << web.clipRoute << "\""
+      << ",\"driftMs\":" << static_cast<int64_t>(web.driftMs)
+      << ",\"seekGeneration\":" << web.seekGeneration
+      << ",\"seekPending\":" << (web.seekPending ? "true" : "false")
       << ",\"cursorHidden\":" << (web.cursorHidden ? "true" : "false")
       << ",\"nativeLog\":\"" << JsonEscape(player_log::RecentLines()) << "\"";
   if (!web.error.empty()) {
@@ -464,7 +478,7 @@ void PlayerEngine::EnsurePlayer() {
   m_opened = m_player.MediaOpened(winrt::auto_revoke, [this](MediaPlayer const& sender, auto&&) {
     if (lomatunes_identity::IsTesting()) {
       // MediaPlayer is the SMTC controls object only in Testing;
-      // audio is LomaAudioEngine-only and video is WebView2. A
+      // audio is LomaAudioEngine-only and video is the native clip. A
       // source opening here must never start sounding.
       try { m_player.Pause(); } catch (...) {}
       try { m_player.Source(nullptr); } catch (...) {}
@@ -729,10 +743,10 @@ void PlayerEngine::ApplyMetadata(std::wstring const& title,
 
 void PlayerEngine::UpdateTransportControls() {
   if (!m_player) return;
-  if (WebActive()) {
-    // Clip mode: SMTC mirrors the WebView2 clock; buttons still
+  if (ClipActive()) {
+    // Clip mode: SMTC mirrors the native clip clock; buttons still
     // route through Play/Pause/Stop below, which delegate.
-    auto web = WebVideoEngine::Instance().State();
+    auto web = NativeClipEngine::Instance().State();
     auto controls = m_player.SystemMediaTransportControls();
     if (web.durationMs > 0) {
       SystemMediaTransportControlsTimelineProperties timeline;
@@ -860,7 +874,7 @@ void PlayerEngine::EmitStatus(bool didJustFinish) {
 
 std::string PlayerEngine::StatusJson(bool didJustFinish) {
   EnsurePlayer();
-  if (WebActive()) return WebStatusJson(didJustFinish);
+  if (ClipActive()) return ClipStatusJson(didJustFinish);
   if (AudioEngineActive()) return EngineStatusJson(didJustFinish);
   if (lomatunes_identity::IsTesting()) {
     // No engine track: report the engine state (a retained load
@@ -991,9 +1005,9 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
   }
   // Cancel incumbent before waiting, else it runs to timeout:
   // generation bump wakes MediaPlayer waits, CancelPendingLoad
-  // wakes a parked WebView2 clip load (it has its own wait).
+  // wakes a parked native clip load (it has its own wait).
   m_loadCv.notify_all();
-  WebVideoEngine::Instance().CancelPendingLoad();
+  NativeClipEngine::Instance().CancelPendingLoad();
   bool acquired = false;
   for (int i = 0; i < 300; ++i) {
     expectedBusy = false;
@@ -1053,7 +1067,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
   if (mediaType != "video" &&
       (lomatunes_identity::IsTesting() ||
        GetBool(request, L"audioEngine", false))) {
-    // Anything that is not the WebView2 clip is audio: in Testing
+    // Anything that is not the native clip is audio: in Testing
     // it goes to LomaAudioEngine even if mediaType is missing or
     // unexpected, so no load shape reaches MediaPlayer audio.
     // LomaAudioEngine is the ONLY audio mechanism in Testing
@@ -1078,8 +1092,8 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
       player_log::Write("load_cancelled reason=superseded-engine-branch");
       co_return winrt::to_hstring(StatusJson());
     }
-    if (WebActive()) {
-      WebVideoEngine::Instance().Unload();
+    if (ClipActive()) {
+      NativeClipEngine::Instance().Unload();
     }
     try { m_player.Pause(); } catch (...) {}
     try { m_player.Source(nullptr); } catch (...) {}
@@ -1123,7 +1137,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
           m_loadedSource = nullptr;
           m_pendingSource = nullptr;
           m_endedGeneration = 0;
-          m_webVideoActive = false;
+          m_clipActive = false;
           m_audioEngineActive = true;
           m_error.clear();
           m_errorCode.clear();
@@ -1188,15 +1202,16 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
     co_return winrt::to_hstring(EngineStatusJson());
   }
   if (mediaType == "video") {
-    // Clip on WebView2 (see WebVideoEngine): one attempt, bounded
-    // wait, error status on failure so JS restores audio. The
-    // audio MediaPlayer is paused and detached first so the two
-    // clocks never sound together during the flip.
+    // Clip, Davi's design: image on the native
+    // MediaPlayerElement (muted), audio on LomaAudioEngine,
+    // synchronised by NativeClipEngine. One attempt, bounded
+    // wait, error status on failure so JS restores studio
+    // audio. The SMTC MediaPlayer is paused/detached first.
     if (supersededEntry()) {
       player_log::Write("load_cancelled reason=superseded-video-branch");
       co_return winrt::to_hstring(StatusJson());
     }
-    std::vector<std::pair<std::wstring, std::wstring>> webHeaders;
+    std::vector<std::pair<std::wstring, std::wstring>> clipHeaders;
     if (request.HasKey(L"headers") &&
         request.GetNamedValue(L"headers").ValueType() ==
             JsonValueType::Object) {
@@ -1208,18 +1223,17 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
                          [](wchar_t c) { return std::towlower(c); });
           if (lower == L"user-agent" || lower == L"referer" ||
               lower == L"origin") {
-            webHeaders.emplace_back(name, pair.Value().GetString().c_str());
+            clipHeaders.emplace_back(name, pair.Value().GetString().c_str());
           }
         }
       }
     }
-    // In-flow DASH clip (Davi 2026-12-29): local MPD + separate
-    // AVC/AAC signed sides. Headers per side, allowlisted exactly
-    // like the progressive clip headers; never logged.
-    WebVideoDashSource dashSource;
-    dashSource.manifest = GetString(request, L"dashManifest");
-    dashSource.videoUri = GetString(request, L"dashVideoUrl");
-    dashSource.audioUri = GetString(request, L"dashAudioUrl");
+    // Separate AVC/AAC signed sides (137 image / 140 audio).
+    // The extraction still builds a local MPD for identity;
+    // the native route consumes the sides directly, no join.
+    // Headers per side, allowlisted; never logged.
+    std::string dashVideoUri = GetString(request, L"dashVideoUrl");
+    std::string dashAudioUri = GetString(request, L"dashAudioUrl");
     auto parseSideHeaders = [&request](const wchar_t* key) {
       std::vector<std::pair<std::wstring, std::wstring>> sideHeaders;
       if (request.HasKey(key) &&
@@ -1241,48 +1255,44 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
       }
       return sideHeaders;
     };
-    dashSource.videoHeaders = parseSideHeaders(L"dashVideoHeaders");
-    dashSource.audioHeaders = parseSideHeaders(L"dashAudioHeaders");
-    bool const dashClip = dashSource.present();
-    auto webMime = GetString(request, L"mimeType");
-    auto webProtocol = GetString(request, L"protocol");
-    auto webExt = GetString(request, L"ext");
-    std::transform(webExt.begin(), webExt.end(), webExt.begin(),
+    auto dashVideoHeaders = parseSideHeaders(L"dashVideoHeaders");
+    auto dashAudioHeaders = parseSideHeaders(L"dashAudioHeaders");
+    bool const dashClip = !dashVideoUri.empty() && !dashAudioUri.empty();
+    auto clipMime = GetString(request, L"mimeType");
+    auto clipProtocol = GetString(request, L"protocol");
+    auto clipExt = GetString(request, L"ext");
+    std::transform(clipExt.begin(), clipExt.end(), clipExt.begin(),
                    [](unsigned char c) { return std::tolower(c); });
-    if (!webExt.empty() && webExt.front() == '.') webExt.erase(0, 1);
-    // MP4 only for the Windows clip: an adaptive manifest, a
-    // WebM/other container, a known non-MP4 extension, or known
-    // non-AVC/non-AAC codecs are rejected here, before the
-    // WebView2 engine, with a specific code. There is no Media
-    // Foundation adaptive fallback for video (the adaptive path
-    // below is audio-only and unreachable from this branch).
-    // Unknown container/codec metadata is allowed through: signed
-    // googlevideo MP4 URLs carry no extension, and the page's
-    // decode error stays specific if the bytes are not playable.
-    std::string webPath = uriText.substr(0, uriText.find_first_of("?#"));
-    std::transform(webPath.begin(), webPath.end(), webPath.begin(),
+    if (!clipExt.empty() && clipExt.front() == '.') clipExt.erase(0, 1);
+    // H.264 MP4 only for the Windows clip image leg: a WebM/
+    // other container, a known non-MP4 extension, or known
+    // non-AVC codecs are rejected here with a specific code
+    // instead of a Media Foundation decode failure later.
+    // Unknown metadata is allowed through: signed googlevideo
+    // MP4 URLs carry no extension.
+    std::string clipPath = uriText.substr(0, uriText.find_first_of("?#"));
+    std::transform(clipPath.begin(), clipPath.end(), clipPath.begin(),
                    [](unsigned char c) { return std::tolower(c); });
-    auto const pathEnds = [&webPath](const char* suffix) {
+    auto const pathEnds = [&clipPath](const char* suffix) {
       std::string tail(suffix);
-      return webPath.size() >= tail.size() &&
-             webPath.compare(webPath.size() - tail.size(), tail.size(),
+      return clipPath.size() >= tail.size() &&
+             clipPath.compare(clipPath.size() - tail.size(), tail.size(),
                              tail) == 0;
     };
-    // HLS stays rejected; DASH is approved only as our local
-    // in-flow manifest with both sides present (dashClip), never
-    // as a remote .mpd the page would fetch on its own.
+    // HLS/remote manifests stay rejected; separate sides are
+    // approved only as the extraction's own 137/140 pair.
     bool const incompatibleVideo =
-        Contains(webProtocol, "m3u8") || Contains(webProtocol, "hls") ||
-        (!dashClip && (Contains(webProtocol, "dash") ||
-                       Contains(webMime, "dash+xml") ||
+        Contains(clipProtocol, "m3u8") || Contains(clipProtocol, "hls") ||
+        (!dashClip && (Contains(clipProtocol, "dash") ||
+                       Contains(clipMime, "dash+xml") ||
                        pathEnds(".mpd") ||
-                       (!webExt.empty() && webExt != "mp4"))) ||
-        Contains(webMime, "mpegurl") || Contains(webMime, "webm") ||
+                       (!clipExt.empty() && clipExt != "mp4"))) ||
+        Contains(clipMime, "mpegurl") || Contains(clipMime, "webm") ||
         pathEnds(".m3u8") || pathEnds(".webm") ||
         pathEnds(".mkv") || pathEnds(".mov") || pathEnds(".avi") ||
-        (Contains(webMime, "codecs") && !Contains(webMime, "avc1") &&
-         !Contains(webMime, "avc3")) ||
-        Contains(webMime, "opus") || Contains(webMime, "vorbis");
+        (Contains(clipMime, "codecs") && !Contains(clipMime, "avc1") &&
+         !Contains(clipMime, "avc3")) ||
+        Contains(clipMime, "opus") || Contains(clipMime, "vorbis");
     // Flip to clip: the audio engine must not sound under
     // video. Unload it BEFORE the state block below clears
     // m_audioEngineActive: checking AudioEngineActive() after
@@ -1314,7 +1324,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
           m_loadedSource = nullptr;
           m_pendingSource = nullptr;
           m_endedGeneration = 0;
-          m_webVideoActive = true;
+          m_clipActive = true;
           m_audioEngineActive = false;
           m_error.clear();
           m_errorCode.clear();
@@ -1332,49 +1342,54 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
                   Widen(GetString(request, L"artist")),
                   Widen(GetString(request, L"album")),
                   Widen(GetString(request, L"artworkUrl")));
-    double webVolume = std::clamp(
+    double clipVolume = std::clamp(
         GetNumber(request, L"volume", m_player.Volume()), 0.0, 1.0);
-    bool webMuted = GetBool(request, L"muted", m_player.IsMuted());
-    double webRate =
+    bool clipMuted = GetBool(request, L"muted", m_player.IsMuted());
+    double clipRate =
         std::clamp(GetNumber(request, L"rate", 1.0), 0.25, 4.0);
-    m_player.Volume(webVolume);
-    m_player.IsMuted(webMuted);
+    m_player.Volume(clipVolume);
+    m_player.IsMuted(clipMuted);
     if (supersededEntry()) {
       // No ReportError/native Load from a superseded branch:
       // either would clobber the newer operation's clip state.
-      player_log::Write("load_cancelled reason=superseded-before-web-load");
+      player_log::Write("load_cancelled reason=superseded-before-clip-load");
       co_return winrt::to_hstring(StatusJson());
     }
     if (uriText.empty()) {
-      WebVideoEngine::Instance().ReportError(
+      NativeClipEngine::Instance().ReportError(
           "STREAM_INVALID_MEDIA_URL",
           "A extracao nao retornou URL de midia.");
-      co_return winrt::to_hstring(WebStatusJson());
+      co_return winrt::to_hstring(ClipStatusJson());
     }
     if (incompatibleVideo) {
-      player_log::Write("webvideo load rejected code="
+      player_log::Write("nativeclip load rejected code="
                         "STREAM_INCOMPATIBLE_FORMAT");
-      WebVideoEngine::Instance().ReportError(
+      NativeClipEngine::Instance().ReportError(
           "STREAM_INCOMPATIBLE_FORMAT",
           "O videoclipe precisa ser MP4 progressivo no Windows.");
-      co_return winrt::to_hstring(WebStatusJson());
+      co_return winrt::to_hstring(ClipStatusJson());
     }
-    auto web = WebVideoEngine::Instance().Load(
-        uriText, std::move(webHeaders),
-        positionMs >= 0 ? positionMs : 0, shouldPlay, webVolume,
-        webMuted, webRate,
-        // The clip page's Chromium media session gets the same
-        // normalized lines as the app SMTC (exact
-        // "\u00b7 on LomaTunes" artist marking), never the raw
-        // request strings.
-        Narrow(winrt::hstring(SmtcTitle(
-            Widen(GetString(request, L"title"))))),
-        Narrow(winrt::hstring(SmtcArtistLine(
-            Widen(GetString(request, L"artist"))))),
-        Narrow(winrt::hstring(SmtcAlbumLine(
-            Widen(GetString(request, L"album"))))),
-        GetString(request, L"artworkUrl"),
-        std::move(dashSource));
+    NativeClipLoadRequest clipRequest;
+    // DASH pair: 137 image / 140 audio. Progressive/local:
+    // the same file feeds both legs (image muted native,
+    // audio decoded by LomaAudioEngine).
+    clipRequest.videoUri = dashClip ? dashVideoUri : uriText;
+    clipRequest.audioUri = dashClip ? dashAudioUri : uriText;
+    clipRequest.videoHeaders =
+        dashClip ? dashVideoHeaders : clipHeaders;
+    clipRequest.audioHeaders =
+        dashClip ? dashAudioHeaders : clipHeaders;
+    clipRequest.trackId = GetString(request, L"trackId");
+    clipRequest.positionMs = positionMs >= 0 ? positionMs : 0;
+    clipRequest.durationMs =
+        std::max(0.0, GetNumber(request, L"durationMs", 0));
+    clipRequest.volume = clipVolume;
+    clipRequest.muted = clipMuted;
+    clipRequest.shouldPlay = shouldPlay;
+    clipRequest.rate = clipRate;
+    clipRequest.generation = clientGeneration;
+    auto web = NativeClipEngine::Instance().Load(
+        std::move(clipRequest));
     {
       bool supersededWeb = false;
       {
@@ -1388,7 +1403,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
         // Unload the clip too -- it may have completed after the
         // superseding unload already ran, and a queued newer
         // load loads its own source after this returns.
-        WebVideoEngine::Instance().Unload();
+        NativeClipEngine::Instance().Unload();
         co_return winrt::to_hstring(StatusJson());
       }
       std::lock_guard lock(m_mutex);
@@ -1400,18 +1415,18 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
     }
     UpdateTransportControls();
     EmitStatus();
-    co_return winrt::to_hstring(WebStatusJson());
+    co_return winrt::to_hstring(ClipStatusJson());
   }
-  // Audio load: any clip still on the WebView2 surface stops, so
+  // Audio load: any clip still on the native surface stops, so
   // flip-back never leaves two clocks running.
   if (supersededEntry()) {
     player_log::Write("load_cancelled reason=superseded-audio-branch");
     co_return winrt::to_hstring(StatusJson());
   }
-  if (WebActive()) {
-    WebVideoEngine::Instance().Unload();
+  if (ClipActive()) {
+    NativeClipEngine::Instance().Unload();
     std::lock_guard lock(m_mutex);
-    if (entryGeneration == m_generation) m_webVideoActive = false;
+    if (entryGeneration == m_generation) m_clipActive = false;
   }
   if (AudioEngineActive()) {
     AudioEngineFacade::Instance().Unload();
@@ -2056,7 +2071,7 @@ IAsyncOperation<winrt::hstring> PlayerEngine::LoadAsync(
 std::string PlayerEngine::Play() {
   EnsurePlayer();
   if (lomatunes_identity::IsTesting() && !AudioEngineActive() &&
-      !WebActive())
+      !ClipActive())
     return EngineNotLoadedJson();
   if (AudioEngineActive()) {
     bool ended = false;
@@ -2074,7 +2089,7 @@ std::string PlayerEngine::Play() {
     EmitStatus();
     return EngineStatusJson();
   }
-  if (WebActive()) {
+  if (ClipActive()) {
     bool ended = false;
     {
       std::lock_guard lock(m_mutex);
@@ -2083,12 +2098,12 @@ std::string PlayerEngine::Play() {
     }
     if (ended) {
       EmitStatus(true);
-      return WebStatusJson(true);
+      return ClipStatusJson(true);
     }
-    WebVideoEngine::Instance().Play();
+    NativeClipEngine::Instance().Play();
     UpdateTransportControls();
     EmitStatus();
-    return WebStatusJson();
+    return ClipStatusJson();
   }
   bool loaded = false;
   bool ended = false;
@@ -2114,7 +2129,7 @@ std::string PlayerEngine::Play() {
 std::string PlayerEngine::Pause() {
   EnsurePlayer();
   if (lomatunes_identity::IsTesting() && !AudioEngineActive() &&
-      !WebActive())
+      !ClipActive())
     return EngineNotLoadedJson();
   if (AudioEngineActive()) {
     {
@@ -2126,15 +2141,15 @@ std::string PlayerEngine::Pause() {
     EmitStatus();
     return EngineStatusJson();
   }
-  if (WebActive()) {
+  if (ClipActive()) {
     {
       std::lock_guard lock(m_mutex);
       m_shouldPlay = false;
     }
-    WebVideoEngine::Instance().Pause();
+    NativeClipEngine::Instance().Pause();
     UpdateTransportControls();
     EmitStatus();
-    return WebStatusJson();
+    return ClipStatusJson();
   }
   bool loaded = false;
   {
@@ -2149,7 +2164,7 @@ std::string PlayerEngine::Pause() {
 std::string PlayerEngine::Stop() {
   EnsurePlayer();
   if (lomatunes_identity::IsTesting() && !AudioEngineActive() &&
-      !WebActive())
+      !ClipActive())
     return EngineNotLoadedJson();
   if (AudioEngineActive()) {
     {
@@ -2162,15 +2177,15 @@ std::string PlayerEngine::Stop() {
     EmitStatus();
     return EngineStatusJson();
   }
-  if (WebActive()) {
+  if (ClipActive()) {
     {
       std::lock_guard lock(m_mutex);
       m_shouldPlay = false;
       if (m_endedGeneration == m_generation) m_endedGeneration = 0;
     }
-    WebVideoEngine::Instance().Stop();
+    NativeClipEngine::Instance().Stop();
     EmitStatus();
-    return WebStatusJson();
+    return ClipStatusJson();
   }
   bool loaded = false;
   {
@@ -2193,7 +2208,7 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
   // teardown: a load queued behind this unload (or a worker
   // thread that started late) must see itself superseded.
   // The engine flags are NOT cleared at claim: clearing them
-  // here made a second unload capture wasAudioEngine/wasWeb
+  // here made a second unload capture wasAudioEngine/wasClip
   // as false, so when this unload then saw itself superseded
   // and returned, nobody ever unloaded the facade/web engine
   // and it kept playing as an unrecoverable ghost (flags
@@ -2242,24 +2257,24 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
         m_loadBusy.compare_exchange_strong(expectedBusy, true);
   }
   if (!busyGuard.armed && !supersededUnload()) {
-    WebVideoEngine::Instance().CancelPendingLoad();
+    NativeClipEngine::Instance().CancelPendingLoad();
     m_loadCv.notify_all();
   }
   bool wasAudioEngine = false;
-  bool wasWeb = false;
+  bool wasClip = false;
   bool superseded = false;
   {
     std::lock_guard lock(m_mutex);
     superseded = claimedGeneration != m_generation;
     if (!superseded) {
       wasAudioEngine = m_audioEngineActive;
-      wasWeb = m_webVideoActive;
+      wasClip = m_clipActive;
       m_audioEngineActive = false;
-      m_webVideoActive = false;
+      m_clipActive = false;
     }
   }
   if (superseded) {
-    // Outside m_mutex: StatusJson() re-takes it (WebActive /
+    // Outside m_mutex: StatusJson() re-takes it (ClipActive /
     // AudioEngineActive) and m_mutex is non-recursive, so
     // returning it from inside the lock above deadlocked.
     player_log::Write("unload_superseded reason=newer-operation");
@@ -2269,9 +2284,9 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
   // unconditionally. Re-checking superseded between them
   // would strand the second engine, because the superseding
   // unload already captured its flag as false.
-  WebVideoEngine::Instance().CancelPendingLoad();
+  NativeClipEngine::Instance().CancelPendingLoad();
   if (wasAudioEngine) AudioEngineFacade::Instance().Unload();
-  if (wasWeb) WebVideoEngine::Instance().Unload();
+  if (wasClip) NativeClipEngine::Instance().Unload();
   AdaptiveMediaSource unloadingAdaptive{nullptr};
   std::string unloadLog;
   bool stillClaimed = false;
@@ -2372,7 +2387,7 @@ std::string PlayerEngine::Unload(uint64_t opSequence) {
 std::string PlayerEngine::SeekTo(double positionMs) {
   EnsurePlayer();
   if (lomatunes_identity::IsTesting() && !AudioEngineActive() &&
-      !WebActive())
+      !ClipActive())
     return EngineNotLoadedJson();
   if (AudioEngineActive()) {
     {
@@ -2383,17 +2398,17 @@ std::string PlayerEngine::SeekTo(double positionMs) {
     EmitStatus();
     return EngineStatusJson();
   }
-  if (WebActive()) {
-    auto web = WebVideoEngine::Instance().State();
+  if (ClipActive()) {
+    auto web = NativeClipEngine::Instance().State();
     {
       std::lock_guard lock(m_mutex);
       if (web.durationMs <= 0 || positionMs < web.durationMs - 350) {
         if (m_endedGeneration == m_generation) m_endedGeneration = 0;
       }
     }
-    WebVideoEngine::Instance().SeekTo(positionMs);
+    NativeClipEngine::Instance().SeekTo(positionMs);
     EmitStatus();
-    return WebStatusJson();
+    return ClipStatusJson();
   }
   bool loaded = false;
   {
@@ -2430,7 +2445,7 @@ std::string PlayerEngine::SeekTo(double positionMs) {
 }
 std::string PlayerEngine::SetVolume(double volume) {
   EnsurePlayer();
-  if (lomatunes_identity::IsTesting() && !WebActive()) {
+  if (lomatunes_identity::IsTesting() && !ClipActive()) {
     if (AudioEngineActive()) AudioEngineFacade::Instance().SetVolume(volume);
     m_player.Volume(std::clamp(volume, 0.0, 1.0)); // SMTC flyout mirror only
     // No engine track: emitting the idle status only risks JS
@@ -2441,13 +2456,13 @@ std::string PlayerEngine::SetVolume(double volume) {
   }
   m_player.Volume(std::clamp(volume, 0.0, 1.0));
   if (AudioEngineActive()) AudioEngineFacade::Instance().SetVolume(volume);
-  if (WebActive()) WebVideoEngine::Instance().SetVolume(volume);
+  if (ClipActive()) NativeClipEngine::Instance().SetVolume(volume);
   EmitStatus();
   return StatusJson();
 }
 std::string PlayerEngine::SetMuted(bool muted) {
   EnsurePlayer();
-  if (lomatunes_identity::IsTesting() && !WebActive()) {
+  if (lomatunes_identity::IsTesting() && !ClipActive()) {
     if (AudioEngineActive()) AudioEngineFacade::Instance().SetMuted(muted);
     m_player.IsMuted(muted); // SMTC flyout mirror only
     if (AudioEngineActive()) EmitStatus();
@@ -2456,7 +2471,7 @@ std::string PlayerEngine::SetMuted(bool muted) {
   }
   m_player.IsMuted(muted);
   if (AudioEngineActive()) AudioEngineFacade::Instance().SetMuted(muted);
-  if (WebActive()) WebVideoEngine::Instance().SetMuted(muted);
+  if (ClipActive()) NativeClipEngine::Instance().SetMuted(muted);
   EmitStatus();
   return StatusJson();
 }
@@ -2465,14 +2480,14 @@ std::string PlayerEngine::SetRate(double rate) {
   // LomaAudioEngine has no rate control in this stage: status
   // keeps reporting rate 1 honestly instead of pretending.
   if (lomatunes_identity::IsTesting() && !AudioEngineActive() &&
-      !WebActive())
+      !ClipActive())
     return EngineNotLoadedJson();
   if (AudioEngineActive()) {
     EmitStatus();
     return EngineStatusJson();
   }
   m_player.PlaybackSession().PlaybackRate(std::clamp(rate, 0.25, 4.0));
-  if (WebActive()) WebVideoEngine::Instance().SetRate(rate);
+  if (ClipActive()) NativeClipEngine::Instance().SetRate(rate);
   EmitStatus();
   return StatusJson();
 }
@@ -2504,7 +2519,7 @@ std::string PlayerEngine::SetTransitionMode(std::string mode,
 std::string PlayerEngine::PrepareNext(std::string trackJson) {
   if (!lomatunes_identity::IsTesting())
     return TransitionUnavailableJson();
-  if (WebActive()) return EngineStatusJson();
+  if (ClipActive()) return EngineStatusJson();
   AudioEngineLoadRequest request;
   try {
     auto track = JsonObject::Parse(winrt::to_hstring(trackJson));
@@ -2563,7 +2578,7 @@ std::string PlayerEngine::CancelPrepareNext() {
 std::string PlayerEngine::SkipToNext() {
   if (!lomatunes_identity::IsTesting())
     return TransitionUnavailableJson();
-  if (WebActive()) return EngineStatusJson();
+  if (ClipActive()) return EngineStatusJson();
   AudioEngineFacade::Instance().SkipToNext();
   return EngineStatusJson();
 }

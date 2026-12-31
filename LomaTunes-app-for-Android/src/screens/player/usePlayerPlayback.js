@@ -1299,6 +1299,12 @@ export default function usePlayerPlayback({
         const gate = createVideoLoadGate({
           generation,
           requireFirstFrame: desiredPlayback !== false,
+          // Windows: audio only stops after the native surface
+          // acked visible for THIS generation -- firstFrame
+          // alone stopped it over a grey surface (0.4.111).
+          // Android has no surface ack; its first frame is the
+          // proof, unchanged.
+          requireSurfaceVisible: Platform.OS === 'windows',
         });
         pendingVideoLoadRef.current = gate;
         // Aligned position goes INTO the load, not only in a seek after
@@ -1367,9 +1373,20 @@ export default function usePlayerPlayback({
             'primary',
             { replayMs: 2000, targetDurationMs: pendingSeek.counterpartDurationMs })
           : null;
-        const clipPosition = segmentClip !== null
+        // Translated final position, clamped inside the clip's
+        // own timeline: segmentMap/offset translation plus the
+        // time the gate took can overshoot the clip end, and
+        // seeking there finishes the clip and skips the queue.
+        const clipDurationMs = Number(
+          pendingSeek?.counterpartDurationMs
+          || clipCounterpart?.durationMs || 0);
+        const rawClipPosition = segmentClip !== null
           ? segmentClip + advancedMs
           : pendingSeek ? alignedPlaybackPosition(pendingSeek.audioPositionMs, 'audio', 'video', offset) + advancedMs : 0;
+        const clipPosition = Math.max(0, clipDurationMs > 0
+          ? Math.min(rawClipPosition,
+            Math.max(0, clipDurationMs - 500))
+          : rawClipPosition);
         const audioWasPlaying = getPlaybackStatus().isPlaying;
         await pauseAudio();
         let applied = null;
@@ -1439,6 +1456,43 @@ export default function usePlayerPlayback({
           });
         }
         if (generation !== loadGenerationRef.current) return supersededResult(chainId);
+        // Final-position frame (Windows): the application seek
+        // above moved the clip from the gate-proved initial
+        // position to the translated final position. Audio
+        // stops and the HUD may hide only after a presented
+        // frame AT that final position with the surface still
+        // acked -- otherwise the flip can land on grey/frozen
+        // at exactly the moment the studio audio disappears.
+        // Bounded: a clip that cannot present the final frame
+        // fails here and the caller restores studio audio.
+        if (Platform.OS === 'windows' && desiredPlayback !== false) {
+          const finalDeadline = monotonicNowMs() + 8000;
+          let finalStatus = applied;
+          const atFinal = (s) => s
+            && s.firstFrameReady === true
+            && s.surfaceVisible === true
+            && !s.seekPending
+            && Math.abs((Number(s.positionMillis) || 0)
+              - clipPosition) <= 1500;
+          while (!atFinal(finalStatus)
+              && monotonicNowMs() < finalDeadline) {
+            if (generation !== loadGenerationRef.current) {
+              return supersededResult(chainId);
+            }
+            if (finalStatus?.error || finalStatus?.errorCode) break;
+            await new Promise(resolve => setTimeout(resolve, 120));
+            finalStatus = await videoHandle.getStatusAsync()
+              .catch(() => null);
+          }
+          if (!atFinal(finalStatus)) {
+            if (audioWasPlaying) await resumeAudio();
+            throw Object.assign(new Error(
+              'O videoclipe não apresentou frame na posição final do flip.'),
+              {code: 'PLAYER_FINAL_FRAME_TIMEOUT',
+                nativeLog: finalStatus?.nativeLog || ''});
+          }
+          applied = finalStatus;
+        }
         mediaTypeRef.current = 'video';
         videoLoadedAtRef.current = monotonicNowMs();
         await stopAudio();
@@ -2171,8 +2225,13 @@ export default function usePlayerPlayback({
     // sticky video intent is NOT demoted; a manual click, a
     // loaded clip, login change or restart rearms the route.
     const breakerOpen = mode === 'video' && clipBreakerOpen();
+    // A known official counterpart extracts on advance even
+    // without a cached stream: requiring the cache settled
+    // the next track in audio (flash + lost clip intent)
+    // although the pair was already delivered.
     const canVideo = mode === 'video' && !breakerOpen
-      && (isDirectClipTrack(track) || getCachedVideoSource(track));
+      && (isDirectClipTrack(track) || getCachedVideoSource(track)
+        || officialClipCounterpart(track));
     if (mode === 'video' && !canVideo) {
       logEvent('PLAYER', breakerOpen
         ? 'Disjuntor do videoclipe aberto; faixa assenta direto no áudio'

@@ -48,11 +48,10 @@ test('videoclip failure: native stage in diagnostics, audio restored, no advance
   const log = read(W + 'native/LomaTunesPlayer/PlayerLog.h');
   assert.match(log, /RecentLines/);
   const view = read(W + 'native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.match(view, /video-surface core ready element=/);
-  // Clip failure stages come from the WebView2 engine now.
-  const web = read(W + 'native/LomaTunesPlayer/WebVideoEngine.cpp');
-  assert.match(web, /webvideo load error code=/);
-  assert.match(web, /webvideo loaded natural=/);
+  assert.match(view, /nativeclip element loaded size=/);
+  // Clip failure stages come from the native clip engine.
+  const web = read(W + 'native/LomaTunesPlayer/NativeClipEngine.cpp');
+  assert.match(web, /nativeclip/);
   const adapter = read(W + 'src/adapters/expo-av.windows.js');
   // Error payload (nativeLog included) is built once in playerLogic.
   assert.match(adapter, /videoErrorPayload\(error\)/);

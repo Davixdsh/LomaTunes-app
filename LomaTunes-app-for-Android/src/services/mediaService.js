@@ -221,6 +221,7 @@ export async function getStreamUrl(mediaUrl, type = 'audio', options = {}) {
 // (or lends anything to) another profile's mint.
 const PO_TOKEN_MINT_FAILURE_COOLDOWN_MS = 3 * 60 * 1000;
 const poTokenMintFailures = new Map(); // profileId -> {until, code, stage}
+const poTokenMintInFlight = new Map(); // profileId:videoId -> Promise
 export function __resetPoTokenMintFailureCacheForTests() {
   poTokenMintFailures.clear();
 }
@@ -258,10 +259,25 @@ async function ensureClipPoToken(mediaUrl, purpose) {
     }
     const videoId = (String(mediaUrl).match(/[?&]v=([A-Za-z0-9_-]{11})/) || [])[1] || '';
     const mintStartedAt = monotonicNowMs();
-    const minted = await YtDlpBridge.mintPoTokenNative?.(
-      route.profileId, videoId, false);
+    // Coalesce concurrent mints for the same profile+video
+    // (flip + retry racing): one native mint, shared result.
+    const mintKey = `${profileId}:${videoId}`;
+    let mintPromise = poTokenMintInFlight.get(mintKey);
+    if (!mintPromise) {
+      mintPromise = Promise.resolve(
+        YtDlpBridge.mintPoTokenNative?.(route.profileId, videoId, false),
+      ).finally(() => {
+        if (poTokenMintInFlight.get(mintKey) === mintPromise) {
+          poTokenMintInFlight.delete(mintKey);
+        }
+      });
+      poTokenMintInFlight.set(mintKey, mintPromise);
+    }
+    const minted = await mintPromise;
     const mintMs = elapsedSince(mintStartedAt);
-    if (minted?.success && minted.token) {
+    // Visitor identity required with the token: half a proof
+    // pair is a failure, cached like any other mint failure.
+    if (minted?.success && minted.token && minted.visitor) {
       poTokenMintFailures.delete(profileId);
       await YtDlpBridge.poTokenStore?.(
         route.profileId, videoId, minted.token, minted.visitor || '');

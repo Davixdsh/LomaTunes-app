@@ -14,7 +14,7 @@
  *   native player can distinguish progressive and local sources instead
  *   of guessing from the URL alone. The Windows videoclip is H.264/AAC:
  *   progressive MP4 (muxed or locally remuxed) or the in-flow DASH pair
- *   (local MPD + separate AVC/AAC sides joined by Shaka, Davi
+ *   (local MPD + separate AVC/AAC sides synchronised natively, Davi
  *   2026-12-29). HLS, a remote manifest, WebM/other containers and known
  *   non-AVC/non-AAC codecs are rejected here with
  *   STREAM_INCOMPATIBLE_FORMAT, before any native load. This guard was
@@ -227,7 +227,7 @@ export function createPlaybackSource(stream, mediaType = 'audio', trackMeta = nu
       || format.formatId || format.format_id || ''),
   };
   if (headers) source.headers = headers;
-  // In-flow DASH sides ride to the native proxy/Shaka page exactly
+  // In-flow DASH sides ride to the native clip legs exactly
   // as the shared module forwards them; dropping them here made
   // playerLogic see a bare .mpd and reject the clip a second time.
   if (dash) {

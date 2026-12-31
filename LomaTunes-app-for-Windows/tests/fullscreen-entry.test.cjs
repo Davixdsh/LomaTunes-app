@@ -59,10 +59,9 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
   assert.match(handle, /DropLastFullscreenKey\(\);\s+return false;/);
   assert.match(src, /while \(DequeueFullscreenKey\(escape\)\)/);
   assert.match(src, /Exit-only, revalidated now/);
-  // WebView2 page path kept: focus inside the clip surface is in
-  // another process, unreachable by subclass and thread hook.
-  assert.match(src, /SetFullscreenKeyCallback\(/);
-  assert.match(src, /if \(escape && !isFullscreen\) return false;\s+return HandleFullscreenKey\(escape, 3\);/);
+  // No clip-page key path: the native element takes no focus,
+  // so F11/Esc always reach the subclass/thread hook.
+  assert.doesNotMatch(src, /SetFullscreenKeyCallback\(/);
   // No global/low-level keyboard hook, ever: the only hook
   // installed is WH_GETMESSAGE on this UI thread (below).
   assert.doesNotMatch(src, /SetWindowsHookExW\(WH_KEYBOARD/);
@@ -71,6 +70,7 @@ test('F11 enters, F11/Esc leave, auto-repeat ignored, no global hook', () => {
     src.indexOf('// Own-window paths only'));
   assert.match(toggle, /SetPresenter\(AppWindowPresenterKind::FullScreen\)/);
   assert.match(toggle, /SetPresenter\(AppWindowPresenterKind::Overlapped\)/);
+  assert.match(toggle, /g_preFullscreenRect/);
   assert.match(toggle, /overlapped\.Maximize\(\)/);
   // Safe diagnostics: key, presenter before/after, failure HRESULT.
   assert.match(toggle, /fullscreen key received presenterBefore=/);
@@ -91,7 +91,7 @@ test('no white/grey borders: dark erase + bounded correction + surface bounce', 
   // RN surface did not follow, Davi 0.6.5) plus the windowed
   // WM_DPICHANGED suggested-rect apply, deferred and coalesced
   // with the LATEST rect winning. No SetWindowPos, no loop.
-  assert.equal(src.match(/MoveAndResize\(/g).length, 4);
+  assert.equal(src.match(/MoveAndResize\(/g).length, 5); // + pre-F11 rect restore
   const dpi = proc.slice(proc.indexOf('WM_DPICHANGED'),
     proc.indexOf('WM_KEYDOWN'));
   assert.match(dpi, /PostToUi\(g_dpiQueued/);
@@ -176,7 +176,7 @@ test('QueueFullscreenKey dedupes one press reported twice (~150ms)', () => {
   // Behavioral transcription of the queue/dedupe/drop rules,
   // tied to the C++ window constant read from the source.
   const windowMs = Number(fs.readFileSync(path.join(root,
-    'native/LomaTunesPlayer/WebVideoPolicy.h'), 'utf8')
+    'native/LomaTunesPlayer/NativeClipPolicy.h'), 'utf8')
     .match(/kWindowMs = (\d+);/)[1]);
   assert.equal(windowMs, 150);
   let now = 0;

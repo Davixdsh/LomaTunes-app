@@ -87,6 +87,7 @@ function assertPlayableMediaUrl(uri) {
   const loopbackHttp = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:[/?#]|$)/i
     .test(value);
   const playable = /^https:\/\//i.test(value) || loopbackHttp
+    || /^loma-ci:[A-Za-z0-9._-]+$/.test(value)
     || /^file:\/\//i.test(value) || /^[A-Za-z]:[\\/]/.test(value)
     || /^\\\\[^\\]+\\/.test(value);
   if (!playable || YOUTUBE_PAGE_URL.test(value)) {
@@ -170,9 +171,9 @@ function formatAlbumLine(album) {
  * signed googlevideo MP4 URLs have no extension.
  */
 function isDashClipSource(source) {
-  // In-flow DASH clip (Davi 2026-12-29): local MPD + separate
-  // AVC/AAC sides joined by Shaka in the WebView2 page. HLS stays
-  // rejected everywhere; DASH is the approved adaptive form.
+  // Separate AVC/AAC sides (137 image / 140 audio, Davi
+  // 2026-12-30): native image leg + LomaAudioEngine leg,
+  // synchronised, never joined. HLS stays rejected.
   return Boolean(source && source.dashManifest
     && source.dashVideoUrl && source.dashAudioUrl);
 }
@@ -291,7 +292,7 @@ function buildLoadRequest(source, initialStatus = {}, mediaType = 'audio') {
     artist: formatArtistLine(source?.artist || initialStatus.artist || ''),
     album: formatAlbumLine(source?.album || initialStatus.album || ''),
     artworkUrl: upgradeArtworkUrl(source?.artworkUrl || source?.thumbnail || initialStatus.artworkUrl || ''),
-    // In-flow DASH sides for the native proxy/Shaka page. Signed
+    // Separate sides for the native clip legs. Signed
     // URLs + headers go to the native player only, never logged.
     ...(isDashClipSource(source) ? {
       dashManifest: String(source.dashManifest),
@@ -373,6 +374,27 @@ function normalizeStatus(raw) {
     pageReady: status.pageReady === true,
     surfaceVisible: status.surfaceVisible === true,
     mouseActivityMs: Math.max(0, Number(status.mouseActivityMs) || 0),
+    // Click channel (HUD wakes on click, never on movement)
+    // and the presented-frame heartbeat (frozen-surface
+    // watchdog): -1 = native build without the field, which
+    // consumers must treat as no evidence, never as frozen.
+    pointerDownMs: Math.max(0, Number(status.pointerDownMs) || 0),
+    presentedFrames: Number.isFinite(Number(status.presentedFrames))
+      && status.presentedFrames != null
+      ? Math.max(0, Number(status.presentedFrames)) : -1,
+    presentedMediaTimeMs: Number.isFinite(
+      Number(status.presentedMediaTimeMs))
+      && status.presentedMediaTimeMs != null
+      ? Math.max(0, Number(status.presentedMediaTimeMs)) : -1,
+    // Which clip route actually presented (native-media =
+    // MediaPlayerElement image + LomaAudioEngine audio;
+    // webview2 = fallback) and the measured A/V drift.
+    clipRoute: typeof status.clipRoute === 'string'
+      ? status.clipRoute : '',
+    driftMs: Number.isFinite(Number(status.driftMs))
+      ? Number(status.driftMs) : 0,
+    seekGeneration: Math.max(0, Number(status.seekGeneration) || 0),
+    seekPending: status.seekPending === true,
     cursorHidden: status.cursorHidden === true,
     error,
     errorCode: idleEngineNotLoaded ? null : status.errorCode || null,
@@ -410,7 +432,7 @@ function normalizeStatus(raw) {
  * property of the generation: once a status proves the media
  * open, a later buffering dip stays isLoaded:true with
  * isBuffering:true. First frame latches the same way. The
- * native side latches too (WebVideoStatusLatch.h); this is the
+ * native side latches too; this is the
  * adapter half, so an event that proved loaded also covers a
  * loadAsync return snapshot taken during the dip -- that
  * snapshot used to failCurrentLoad and unload the clip just
@@ -558,6 +580,15 @@ function statusSignature(status, generation) {
   return [
     generation, status?.mediaType || '', status?.isLoaded, status?.isLoading,
     status?.firstFrameReady, status?.surfaceVisible === true,
+    // A click / heartbeat / drift change must dispatch even
+    // when position and playing repeat: omitting
+    // mouseActivityMs swallowed HUD wakes, and omitting the
+    // heartbeat starved the frozen-frame watchdog.
+    status?.mouseActivityMs || 0, status?.pointerDownMs || 0,
+    status?.presentedFrames ?? -1,
+    status?.presentedMediaTimeMs ?? -1,
+    status?.clipRoute || '', status?.driftMs || 0,
+    status?.seekGeneration || 0, status?.seekPending === true,
     status?.isPlaying, status?.isBuffering,
     status?.positionMillis, status?.durationMillis,
     status?.playableDurationMillis, status?.didJustFinish,

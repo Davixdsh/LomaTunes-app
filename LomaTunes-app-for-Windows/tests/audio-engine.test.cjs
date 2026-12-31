@@ -91,7 +91,7 @@ test('native gates: Testing identity, transition opt-in, video untouched', () =>
   assert.match(player, /AUDIO_ENGINE_UNAVAILABLE/);
   assert.match(player, /ONLY audio mechanism in Testing/);
   // Video branch still WebVideoEngine; engine unloaded on flip.
-  assert.match(player, /WebVideoEngine::Instance\(\)\.Load/);
+  assert.match(player, /NativeClipEngine::Instance\(\)\.Load/);
   assert.match(player, /Flip to clip: the audio engine must not sound/);
 
   const facade = read(W + 'native/LomaTunesPlayer/AudioEngineFacade.cpp');

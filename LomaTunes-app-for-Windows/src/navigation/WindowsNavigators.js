@@ -152,6 +152,14 @@ function StackNavigatorView({initialRouteName, children, screenOptions}) {
 function ModalScene({focused, modal, height, children}) {
   const translateY = useRef(new Animated.Value(modal ? height : 0)).current;
   const entered = useRef(false);
+  // The entry transform is REMOVED once the slide finishes
+  // (Davi 2026-12-30, grey clip): a permanent ancestor transform
+  // (even translateY 0) puts the whole modal subtree in its own
+  // composition layer, and the dynamically connected video
+  // island (ChildSiteLink) inside it can present grey while
+  // every ack says visible. After entry there is no transform
+  // at all between the window root and the island.
+  const [entryDone, setEntryDone] = useState(!modal);
 
   useEffect(() => {
     if (!modal || entered.current) return;
@@ -162,7 +170,9 @@ function ModalScene({focused, modal, height, children}) {
       toValue: 0,
       duration: 260,
       useNativeDriver: false,
-    }).start();
+    }).start(({finished}) => {
+      if (finished) setEntryDone(true);
+    });
   }, [modal, translateY]);
 
   return (
@@ -171,7 +181,7 @@ function ModalScene({focused, modal, height, children}) {
         styles.scene,
         modal && styles.modalScene,
         !focused && styles.hiddenScene,
-        modal && {transform: [{translateY}]},
+        modal && !entryDone && {transform: [{translateY}]},
       ]}
       pointerEvents={focused ? 'auto' : 'none'}
       accessibilityElementsHidden={!focused}
@@ -199,6 +209,12 @@ const styles = StyleSheet.create({
   // frame after the modal unmounted (UIA/route/clicks already back
   // on Main/Library while every capture stayed the Player frame).
   hiddenScene: {flex: 0, opacity: 0, overflow: 'hidden'},
+  // No backgroundColor here (Davi 2026-12-30): an opaque modal
+  // scene background is an ancestor layer the dynamically
+  // connected video island can paint under on RNW Composition
+  // (grey clip, acks green). The window root (styles.root)
+  // already paints #121212 behind everything; scenes that need
+  // a backdrop paint their own inside.
   modalScene: {
     position: 'absolute',
     top: 0,
@@ -206,6 +222,5 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     zIndex: 2,
-    backgroundColor: '#121212',
   },
 });

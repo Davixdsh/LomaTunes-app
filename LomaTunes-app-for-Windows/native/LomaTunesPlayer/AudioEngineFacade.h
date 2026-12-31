@@ -3,8 +3,8 @@
 // (shared/native/loma-audio-engine). In the Testing identity this
 // is the ONLY audio mechanism: MediaPlayer audio is disabled and
 // inaccessible, there is no fallback, and failures are surfaced
-// with structured diagnostics. Video always stays on
-// WebVideoEngine. Transitions (off/crossfade) are opt-in
+// with structured diagnostics. Video image stays on
+// NativeClipEngine. Transitions (off/crossfade) are opt-in
 // from JS via SetTransitionMode + PrepareNext; the
 // default stays off, so existing playback is unchanged.
 #include <cstdint>
@@ -130,7 +130,7 @@ class AudioEngineFacade {
   // before the engine exists and applied on creation/load.
   // PrepareNext reuses the load request shape (trackId/uri/
   // headers/durationMs/generation); latest wins. Neither touches
-  // MediaPlayer, WebVideoEngine or WASAPI focus handling.
+  // MediaPlayer, NativeClipEngine or WASAPI focus handling.
   AudioEngineStatus SetTransitionMode(
       std::string const& mode, double crossfadeMs,
       std::string const& transitionId = {});

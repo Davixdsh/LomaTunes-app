@@ -26,7 +26,7 @@ test('windows app mirrors Android structure with shared screens', () => {
   }
   // Original TopTabBar, not a Windows menu. No remote-control focus.
   assert.match(app, /components\/TopTabBar/);
-  assert.match(app, /tabBar=\{props => <TopTabBar \{\.\.\.props\} bottomNavOverride=/);
+  assert.match(app, /tabBar=\{props => \(\s*<View pointerEvents=/);
   assert.match(app, /MAIN_NAV_HEIGHT \+ 8/);
   assert.doesNotMatch(app, /RemoteControlProvider/);
   // Player/Auth modal presentation like Android.

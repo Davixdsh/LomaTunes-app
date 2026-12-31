@@ -23,35 +23,35 @@ const view = () => read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
 const engine = () => read('native/LomaTunesPlayer/PlayerEngine.cpp');
 const win = () => read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
 
-test('XAML hosting: WinUI WebView2 XamlIsland with RNW XamlSupport', () => {
+test('XAML hosting: MediaPlayerElement XamlIsland with RNW XamlSupport', () => {
   const src = view();
   assert.match(src, /builder\.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>\(\)\.XamlSupport\(true\)/);
-  assert.match(src, /Microsoft::UI::Xaml::Controls::WebView2/);
+  assert.match(src, /Microsoft::UI::Xaml::Controls::MediaPlayerElement/);
   assert.match(src, /Microsoft::UI::Xaml::XamlIsland/);
   assert.doesNotMatch(src, /CreateForSystemVisual|RootVisualTarget|CompositionController/);
-  assert.match(src, /video-surface core failed stage=/);
-  assert.match(src, /MarkCoreFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
+  assert.match(src, /nativeclip island failed/);
+  assert.match(src, /MarkSurfaceFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
 test('root/element stretch to the island, never pinned', () => {
   const src = view();
   const header = read('native/LomaTunesPlayer/LomaTunesVideoView.h');
   assert.match(header, /Controls::Grid m_root/);
-  assert.match(header, /Controls::WebView2 m_element/);
-  assert.match(header, /CoreWebView2 m_core/);
+  assert.match(header, /Controls::MediaPlayerElement m_element/);
+  assert.doesNotMatch(header, /CoreWebView2/);
   assert.match(header, /UpdateLayoutMetrics\(/);
   assert.match(src, /m_root\.Children\(\)\.Append\(m_element\)/);
-  assert.match(src, /newLayoutMetrics\.Frame\.Width/);
-  assert.match(src, /newLayoutMetrics\.Frame\.Height/);
+  assert.match(src, /LayoutMetrics\(\)\.Frame\.Width|metrics\.Frame\.Width/);
+  assert.match(src, /Frame\.Height/);
   // Pin via locals: a 0 frame clears the pin (NaN = stretch)
   // instead of keeping a stale size across F11/DPI changes.
   assert.match(src, /Never pin explicit Width\/Height/);
-  assert.match(src, /disable-direct-composition-video-overlays/);
+  assert.doesNotMatch(src, /disable-direct-composition-video-overlays/);
   assert.match(src, /quiet_NaN\(\)/);
-  assert.match(src, /m_root\.Width\(width\)/);
-  assert.match(src, /m_root\.Height\(height\)/);
-  assert.match(src, /m_element\.Width\(width\)/);
-  assert.match(src, /m_element\.Height\(height\)/);
-  assert.match(src, /video-surface frame dip=/);
+  assert.match(src, /m_root\.Width\(std::numeric_limits/);
+  assert.match(src, /m_root\.Height\(std::numeric_limits/);
+  assert.match(src, /m_element\.Width\(std::numeric_limits/);
+  assert.match(src, /m_element\.Height\(std::numeric_limits/);
+  assert.match(src, /nativeclip surface/);
   assert.match(src, /island=/);
   assert.match(header, /LayoutMetricsChanged_revoker m_layoutMetricsChanged/);
   assert.match(src, /view\.LayoutMetricsChanged\(\s*winrt::auto_revoke/);
@@ -150,7 +150,7 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   // rect is short of the monitor, else the height-1 surface
   // bounce and its restore on a separate turn) plus the
   // windowed WM_DPICHANGED suggested rect, deferred/coalesced.
-  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 4);
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 5); // + pre-F11 rect restore
   const lateResize = src.slice(src.indexOf('void FullscreenLateResize'),
     src.indexOf('// Settle observer:'));
   assert.equal(lateResize.match(/g_appWindow\.MoveAndResize/g).length, 3);
@@ -158,7 +158,7 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   assert.match(src, /fullscreen surface bounce restored/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);
   const toggleBody = toggle;
-  assert.doesNotMatch(toggleBody, /MoveAndResize/);
+  assert.match(toggleBody, /g_preFullscreenRect/);
   // Icon via PostMessage, never synchronous SendMessage.
   assert.match(src, /PostMessageW\(hwnd, WM_SETICON/);
   assert.doesNotMatch(src, /SendMessageW\(hwnd, WM_SETICON/);

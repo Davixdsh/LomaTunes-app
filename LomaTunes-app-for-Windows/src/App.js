@@ -20,6 +20,7 @@
  * NativeModules). Their absence never blocks the other screens.
  */
 import React, {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react';
+import {Animated} from 'react-native';
 import {
   Dimensions,
   PixelRatio,
@@ -91,11 +92,15 @@ import {shouldShowNowPlayingBar} from './navigation/nowPlayingBarLayout.cjs';
 import NativeLomaTunesHomeScroll from './specs/NativeLomaTunesHomeScroll';
 import {getPythonStatus, youtubeAuthSetProfile} from './adapters/YtDlpBridge.windows';
 import {
+  isUpdatePromptOpen, onUpdatePromptOpenChange,
+} from '../../LomaTunes-app-for-Android/src/services/updatePromptPolicy';
+import {
   getPlayerSession,
   onMediaButton,
   setPlayerVolume,
   togglePlayerMute,
 } from './adapters/expo-av.windows';
+import PlayerVideoView from './adapters/PlayerVideoView.windows';
 
 const RootLayoutContext = createContext(null);
 const Tab = createWindowsTabNavigator();
@@ -154,13 +159,22 @@ function MainTabs({navigation}) {
   const bottomNav = layout.navPosition === 'bottom';
   const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
   useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
+  // Update pop-up is modal over Home; the tab bar is a scene
+  // sibling, so it disables itself while the pop-up is open.
+  const [promptOpen, setPromptOpen] = useState(isUpdatePromptOpen());
+  useEffect(() => onUpdatePromptOpenChange(setPromptOpen), []);
   useFocusEffect(useCallback(() => {
     setHasTrack(!!getNowPlayingTrack());
   }, []));
   return (
     <View style={styles.root} onLayout={measured.onLayout}>
     <Tab.Navigator
-      tabBar={props => <TopTabBar {...props} bottomNavOverride={bottomNav} />}
+      tabBar={props => (
+        <View pointerEvents={promptOpen ? 'none' : 'box-none'}
+          style={styles.tabBarGate}>
+          <TopTabBar {...props} bottomNavOverride={bottomNav} />
+        </View>
+      )}
       // Phone-like: true in-flow column inside the tab navigator
       // (scene, now-playing accessory, tab strip wrapper). The
       // 0.4.29 negative-margin overlay slot painted grey with no
@@ -169,7 +183,8 @@ function MainTabs({navigation}) {
       // inside their ancestors. Wide: no accessory, no wrapper,
       // the global slot below navigation keeps the bar.
       bottomAccessory={bottomNav && hasTrack ? (
-        <View style={styles.nowPlayingBarAccessory}>
+        <View style={styles.nowPlayingBarAccessory}
+          pointerEvents={promptOpen ? 'none' : 'auto'}>
           <NowPlayingBar navigation={navigation} routeName="Main" />
         </View>
       ) : null}
@@ -203,6 +218,103 @@ function BarredScene({component: Component, ...props}) {
   return (
     <View style={styles.root}>
       <Component {...props} />
+    </View>
+  );
+}
+
+// CI synthetic-clip harness (Testing only, F8): a local
+// generated clip (moving colour video leg + tone audio leg
+// under the app data dir ci-synthetic\) through the REAL
+// modal scene + PlayerVideoView + native clip route, so CI
+// can prove pixels, motion, click-wakes-HUD and measured
+// A/V drift without YouTube antibot. No visible button.
+function CiVideoHarness({navigation}) {
+  const videoRef = useRef(null);
+  const pendingRef = useRef(null);
+  const generationRef = useRef(1);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsVisibleRef = useRef(true);
+  const hudOpacity = useRef(new Animated.Value(1)).current;
+  const hideTimer = useRef(null);
+  const statusHandlerRef = useRef(() => {});
+  statusHandlerRef.current = status => {
+    console.log(
+      `ci-clip status route=${status?.clipRoute || ''} ` +
+      `firstFrame=${status?.firstFrameReady === true} ` +
+      `surface=${status?.surfaceVisible === true} ` +
+      `frames=${status?.presentedFrames} ` +
+      `driftMs=${status?.driftMs} pos=${status?.positionMillis} ` +
+      `playing=${status?.isPlaying === true}`);
+  };
+  const armHide = useCallback(() => {
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      controlsVisibleRef.current = false;
+      setControlsVisible(false);
+      console.log('ci-clip hud hidden');
+    }, 3500);
+  }, []);
+  const showControls = useCallback(() => {
+    controlsVisibleRef.current = true;
+    setControlsVisible(true);
+    console.log('ci-clip hud shown');
+    armHide();
+  }, [armHide]);
+  useEffect(() => { armHide(); }, [armHide]);
+  const {height} = useWindowDimensions();
+  const source = {
+    uri: 'loma-ci:clip-video.mp4',
+    dashManifest: 'ci-synthetic',
+    dashVideoUrl: 'loma-ci:clip-video.mp4',
+    dashAudioUrl: 'loma-ci:clip-audio.m4a',
+    dashVideoHeaders: {},
+    dashAudioHeaders: {},
+    mediaType: 'video',
+    ext: 'mp4',
+    loadGeneration: 1,
+    initialPositionMillis: 0,
+    trackId: 'ci-synthetic',
+    title: 'CI synthetic clip',
+  };
+  return (
+    <View style={styles.root}>
+      <PlayerVideoView
+        videoSource={source}
+        videoRef={videoRef}
+        pendingVideoLoadRef={pendingRef}
+        loadGenerationRef={generationRef}
+        statusHandlerRef={statusHandlerRef}
+        controlsVisible={controlsVisible}
+        controlsVisibleRef={controlsVisibleRef}
+        showControls={showControls}
+        hudOpacity={hudOpacity}
+        videoHudMaxHeight={Math.max(0, height - 52)}
+        screenHeight={height}
+        currentTrack={{title: 'CI HUD synthetic clip',
+          artist: 'LomaTunes CI', artworkUrl: null}}
+        playbackErrorPanel={null}
+        upcomingQueue={[]}
+        videoQueueList={null}
+        readiness={null}
+        progressBar={<View />}
+        isPlaying
+        togglePlayPause={() => {}}
+        next={() => {}}
+        previous={() => {}}
+        handleMediaTypeChange={() => {}}
+        showMediaToggle={false}
+        mediaType="video"
+        isLoading={false}
+        touchVisibleControls={showControls}
+        addToPlaylistControl={null}
+        musicPreferencesControl={null}
+        preferencesModal={null}
+        playerSettingsMenu={null}
+        showAddToPlaylist={false}
+        closeAddToPlaylist={() => {}}
+        autoLyrics={null}
+        navigation={navigation}
+      />
     </View>
   );
 }
@@ -321,6 +433,12 @@ function AppNavigator() {
       restartForHotUpdate().catch(() => {});
       return;
     }
+    // CI synthetic clip harness (Testing only): F8 opens the
+    // modal harness screen; pixel/sync proof in check-ui.
+    if (key === 'F8' && appIdentity?.testing === true) {
+      navigationRef.navigate('CiVideoHarness');
+      return;
+    }
     const direction = {
       ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
     }[key];
@@ -416,7 +534,7 @@ function AppNavigator() {
         {code: 'MediaTrackPrevious'}, {code: 'BrowserBack'},
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
         {code: 'PageUp'}, {code: 'PageDown'}, {code: 'Home'}, {code: 'End'},
-        {code: 'Equal'}, {code: 'Minus'}, {code: 'F9'}, {code: 'F10'},
+        {code: 'Equal'}, {code: 'Minus'}, {code: 'F8'}, {code: 'F9'}, {code: 'F10'},
       ]}
       onPointerDown={handlePointerDown}>
       <RootLayoutContext.Provider value={rootSize.width ? rootLayout : null}>
@@ -452,6 +570,14 @@ function AppNavigator() {
             <Stack.Screen
               name="Player"
               component={PlayerRoute}
+              options={{
+                presentation: 'modal',
+                animation: 'slide_from_bottom',
+              }}
+            />
+            <Stack.Screen
+              name="CiVideoHarness"
+              component={CiVideoHarness}
               options={{
                 presentation: 'modal',
                 animation: 'slide_from_bottom',
@@ -646,7 +772,9 @@ const darkTheme = {
 
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: '#121212'},
-  navigationArea: {flex: 1, backgroundColor: '#121212'},
+  // No background: ancestor of the Player modal/island; the
+  // root View paints #121212 (grey-clip composition audit).
+  navigationArea: {flex: 1},
   nowPlayingBarSlot: {
     height: NOW_PLAYING_BAR_HEIGHT,
     backgroundColor: '#1f1f1f',
@@ -659,6 +787,7 @@ const styles = StyleSheet.create({
     height: NOW_PLAYING_BAR_HEIGHT,
     backgroundColor: '#1f1f1f',
   },
+  tabBarGate: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0},
   tabBarSlot: {
     position: 'absolute',
     height: 0,

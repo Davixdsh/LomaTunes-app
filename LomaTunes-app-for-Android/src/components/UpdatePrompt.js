@@ -32,6 +32,7 @@ import {
 } from '../services/hotUpdateService';
 import {
   shouldCheckForUpdate, shouldShowUpdatePrompt, updateVersionOf,
+  setUpdatePromptOpen,
 } from '../services/updatePromptPolicy';
 import { logEvent } from '../services/diagnosticsService';
 
@@ -42,9 +43,18 @@ import { logEvent } from '../services/diagnosticsService';
 let checkedThisOpening = false;
 let lastCheckAt = 0;
 let dismissedThisOpeningVersion = '';
+// The shown decision survives Home remounts (loading branch
+// -> shelves branch mounts a fresh UpdatePrompt): without
+// this, a pop-up that arrived during loading vanished when
+// loading finished and the one-check rule hid it all opening.
+let pendingDecision = null;
 
 export default function UpdatePrompt() {
-  const [decision, setDecision] = useState(null);
+  const [decision, setDecisionState] = useState(pendingDecision);
+  const setDecision = (next) => {
+    pendingDecision = next;
+    setDecisionState(next);
+  };
   const [status, setStatus] = useState('');
   const [busy, setBusy] = useState(false);
   const [applied, setApplied] = useState(false);
@@ -79,8 +89,22 @@ export default function UpdatePrompt() {
     return () => { mountedRef.current = false; };
   }, []);
 
-  if (!decision) return null;
   const version = updateVersionOf(decision);
+  // boxLaidOut is per-decision: a previous pop-up's layout
+  // must never make a new decision touchable before its own
+  // box has laid out (invisible-modal clicks, Davi
+  // 2026-12-30). Reset synchronously when the decision
+  // identity changes, and publish modal-open for the shell.
+  const [seenDecision, setSeenDecision] = useState(null);
+  if (seenDecision !== decision) {
+    setSeenDecision(decision);
+    if (boxLaidOut) setBoxLaidOut(false);
+  }
+  useEffect(() => {
+    setUpdatePromptOpen(Boolean(decision) && boxLaidOut);
+    return () => setUpdatePromptOpen(false);
+  }, [decision, boxLaidOut]);
+  if (!decision) return null;
 
   const onBoxLayout = (event) => {
     const {width, height} = event?.nativeEvent?.layout || {};

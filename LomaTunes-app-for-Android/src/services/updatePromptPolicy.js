@@ -39,6 +39,27 @@ export function shouldCheckForUpdate(
   return now - lastCheckAt >= UPDATE_RECHECK_INTERVAL_MS;
 }
 
+// Modal-open registry: the pop-up paints inside the Home
+// scene (the only place it reliably paints on RNW), so the
+// shell (tab bar / now-playing bar, siblings of the scene)
+// must disable itself while it is open -- otherwise tabs
+// stay clickable behind a modal that only covers Home.
+let updatePromptOpen = false;
+const updatePromptListeners = new Set();
+export function setUpdatePromptOpen(open) {
+  const next = open === true;
+  if (next === updatePromptOpen) return;
+  updatePromptOpen = next;
+  updatePromptListeners.forEach(listener => {
+    try { listener(next); } catch (_) {}
+  });
+}
+export function isUpdatePromptOpen() { return updatePromptOpen; }
+export function onUpdatePromptOpenChange(listener) {
+  updatePromptListeners.add(listener);
+  return () => updatePromptListeners.delete(listener);
+}
+
 export function shouldShowUpdatePrompt(
   decision, dismissedThisOpeningVersion) {
   if (!isUpdateDecision(decision)) return false;

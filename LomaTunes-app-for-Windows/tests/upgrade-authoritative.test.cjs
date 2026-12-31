@@ -268,23 +268,18 @@ test('lyrics hide by opacity behind menu, HUD never forced', () => {
   }
 });
 
-test('clip letterbox is black and SMTC session cleans up exactly', () => {
+test('clip letterbox transparent over app backdrop, SMTC exact', () => {
   const view = read(
     'LomaTunes-app-for-Windows/native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.match(view, /SolidColorBrush\{\s*winrt::Windows::UI::Colors::Black\(\)\}/);
+  assert.doesNotMatch(view, /SolidColorBrush/); // transparent island root (composition fix)
   assert.doesNotMatch(view, /Color\{0, 0, 0, 0\}/);
   const engine = read(
-    'LomaTunes-app-for-Windows/native/LomaTunesPlayer/WebVideoEngine.cpp');
-  assert.match(engine, /html,body\{[^}]*background:#000/);
-  assert.match(engine, /video\{[^}]*background:#000/);
-  assert.doesNotMatch(engine, /background:transparent/);
-  // Cleanup on fail/ended/stop/unload, not only unload.
-  assert.ok((engine.match(/clearMediaSession\(\)/g) || []).length >= 5);
-  assert.match(engine, /navigator\.mediaSession\.playbackState='none'/);
+    'LomaTunes-app-for-Windows/native/LomaTunesPlayer/NativeClipEngine.cpp');
+  assert.match(engine, /IsMuted\(true\)/);
   // Exact marking comes from the native SMTC normalization.
   const player = read(
     'LomaTunes-app-for-Windows/native/LomaTunesPlayer/PlayerEngine.cpp');
-  assert.match(player, /SmtcArtistLine\(\s+Widen\(GetString\(request, L"artist"\)\)\)/);
+  assert.match(player, /SmtcArtistLine\(artist\)/);
   assert.doesNotMatch(engine, /indexOf\('on LomaTunes'\)/);
 });
 

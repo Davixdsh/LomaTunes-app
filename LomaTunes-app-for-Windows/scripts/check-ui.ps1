@@ -548,6 +548,145 @@ if (-not (Wait-LogCount 'fullscreen presenterAfter=overlapped' $overBefore)) {
 Start-Sleep -Seconds 1
 Write-Host 'F11 gate: returned to overlapped presenter'
 
+# --- Native clip pixel + sync gate (Testing harness, F8) ---
+# A local synthetic clip (moving colour video leg + tone
+# audio leg) through the real modal + native route: proves
+# the surface PAINTS (non-uniform colourful centre pixels,
+# two screenshots differ = motion), a stationary centre
+# click wakes the HUD after it hides, and the measured A/V
+# drift in the status log stays bounded. Ack alone never
+# passes this gate. Main builds have no harness (F8 inert).
+if ($AppName -like '*Testing*') {
+  $ffmpeg = $null
+  foreach ($candidate in @(
+      "$env:LOCALAPPDATA\Programs\LomaTunes Testing\ffmpeg\ffmpeg.exe",
+      "$env:LOCALAPPDATA\Programs\LomaTunes\ffmpeg\ffmpeg.exe")) {
+    if (Test-Path $candidate) { $ffmpeg = $candidate; break }
+  }
+  if (-not $ffmpeg) {
+    Write-Host 'native clip gate FAILED: installed ffmpeg not found'
+    Dump-Tree; exit 1
+  }
+  $ciDir = "$env:LOCALAPPDATA\$AppName\ci-synthetic"
+  New-Item -ItemType Directory -Force $ciDir | Out-Null
+  & $ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=25" `
+    -c:v libx264 -pix_fmt yuv420p -g 30 "$ciDir\clip-video.mp4" 2>$null
+  if ($LASTEXITCODE -ne 0) {
+    # Minimal FFmpeg may lack libx264: native mpeg4 in MP4
+    # still decodes in Media Foundation and moves.
+    & $ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=25" `
+      -c:v mpeg4 -pix_fmt yuv420p "$ciDir\clip-video.mp4" 2>$null
+  }
+  & $ffmpeg -y -f lavfi -i "sine=frequency=440:duration=25" `
+    -c:a aac "$ciDir\clip-audio.m4a" 2>$null
+  if (-not (Test-Path "$ciDir\clip-video.mp4") -or
+      -not (Test-Path "$ciDir\clip-audio.m4a")) {
+    Write-Host 'native clip gate FAILED: synthetic clip generation failed'
+    Dump-Tree; exit 1
+  }
+  Write-Host 'native clip gate: synthetic clip generated'
+  Focus-AppWindow
+  [System.Windows.Forms.SendKeys]::SendWait('{F8}')
+  $clipDeadline = (Get-Date).AddSeconds(45)
+  $clipReady = $false
+  while ((Get-Date) -lt $clipDeadline) {
+    if (Test-Path $startupLog) {
+      $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+      if ($logNow -match 'ci-clip status route=native-media firstFrame=True surface=True frames=([1-9]\d*)') {
+        $clipReady = $true; break
+      }
+    }
+    Start-Sleep -Seconds 1
+  }
+  if (-not $clipReady) {
+    Write-Host 'native clip gate FAILED: no firstFrame+surface status from harness'
+    Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip'; exit 1
+  }
+  Start-Sleep -Seconds 2
+  Save-AppScreenshot 'ui-screenshot-clip-a' 'CopyFromScreen'
+  $hashA = $script:shotHash
+  $colorfulA = $script:colorfulRatio
+  $detailA = $script:coverDetail
+  $pixelsA = $script:fullPixels
+  Start-Sleep -Seconds 2
+  Save-AppScreenshot 'ui-screenshot-clip-b' 'CopyFromScreen'
+  Write-Host ("native clip pixels: colorful={0:P3} detail={1} hashChanged={2}" -f $colorfulA, $detailA, ($hashA -ne $script:shotHash))
+  if (($null -eq $colorfulA -or $colorfulA -lt 0.02) -and
+      ($null -eq $detailA -or $detailA -lt 25)) {
+    Write-Host 'native clip gate FAILED: centre pixels uniform/grey (surface not painting)'
+    Dump-Tree; exit 1
+  }
+  # Motion: sampled pixels must actually change between shots.
+  $changed = 0; $compared = 0
+  if ($pixelsA -and $script:fullPixels -and
+      $pixelsA.Count -eq $script:fullPixels.Count) {
+    for ($i = 0; $i -lt $pixelsA.Count; $i += 3) {
+      $compared++
+      if ([Math]::Abs($pixelsA[$i] - $script:fullPixels[$i]) -gt 24 -or
+          [Math]::Abs($pixelsA[$i+1] - $script:fullPixels[$i+1]) -gt 24) {
+        $changed++
+      }
+    }
+  }
+  $changedRatio = if ($compared) { $changed / $compared } else { 0 }
+  Write-Host ("native clip motion: changedRatio={0:P3}" -f $changedRatio)
+  if ($changedRatio -lt 0.01) {
+    Write-Host 'native clip gate FAILED: screenshots do not move (frozen surface)'
+    Dump-Tree; exit 1
+  }
+  # Drift evidence from status log samples.
+  $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+  $drifts = @([regex]::Matches($logNow, 'ci-clip status .*?driftMs=(-?\d+)') |
+    ForEach-Object { [Math]::Abs([int]$_.Groups[1].Value) })
+  $maxDrift = if ($drifts.Count) { ($drifts | Measure-Object -Maximum).Maximum } else { -1 }
+  Write-Host "native clip sync: samples=$($drifts.Count) maxAbsDriftMs=$maxDrift"
+  if ($drifts.Count -lt 2 -or $maxDrift -gt 400) {
+    Write-Host 'native clip gate FAILED: A/V drift unbounded or unmeasured'
+    Dump-Tree; exit 1
+  }
+  # HUD: hides after ~3.5s, stationary centre click wakes it.
+  $hudDeadline = (Get-Date).AddSeconds(8)
+  $hudHidden = $false
+  while ((Get-Date) -lt $hudDeadline) {
+    $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+    if ($logNow -match 'ci-clip hud hidden') { $hudHidden = $true; break }
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $hudHidden) {
+    Write-Host 'native clip gate FAILED: HUD never hid'
+    Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'; exit 1
+  }
+  $shownBefore = ([regex]::Matches($logNow, 'ci-clip hud shown')).Count
+  $proc = Bring-AppForward
+  $rect = New-Object LomaTunesCI.U32+RECT
+  [void][LomaTunesCI.U32]::GetWindowRect($proc.MainWindowHandle, [ref]$rect)
+  $cx = [int](($rect.Left + $rect.Right) / 2)
+  $cy = [int](($rect.Top + $rect.Bottom) / 3)
+  [void][LomaTunesCI.U32]::SetCursorPos($cx, $cy)
+  Start-Sleep -Milliseconds 300
+  [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 120
+  [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
+  $wakeDeadline = (Get-Date).AddSeconds(6)
+  $hudWoke = $false
+  while ((Get-Date) -lt $wakeDeadline) {
+    $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+    if (([regex]::Matches($logNow, 'ci-clip hud shown')).Count -gt $shownBefore) {
+      $hudWoke = $true; break
+    }
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $hudWoke) {
+    Write-Host 'native clip gate FAILED: centre click did not wake HUD'
+    Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'; exit 1
+  }
+  Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'
+  Write-Host 'native clip gate: pixels paint, motion, drift bounded, click wakes HUD'
+  Focus-AppWindow
+  [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+  Start-Sleep -Seconds 2
+}
+
 # LomaMix fade proof gate removed (Davi 2026-12-24: he tests the
 # fade manually; the pixel harness kept failing on the runner).
 # Interface, search and cover-colour gates above remain hard gates.

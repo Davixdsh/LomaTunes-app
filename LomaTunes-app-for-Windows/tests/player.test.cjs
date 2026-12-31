@@ -209,11 +209,11 @@ test('fabric video component registered and codegen present', () => {
   // same status contract.
   assert.ok(view.includes('SetContentIslandComponentViewInitializer'));
   assert.ok(view.includes('IReactViewComponentBuilder>().XamlSupport(true)'));
-  assert.ok(!view.includes('MediaPlayerElement'));
-  assert.ok(view.includes('Microsoft::UI::Xaml::Controls::WebView2'));
+  assert.ok(view.includes('MediaPlayerElement'));
+  assert.ok(!view.includes('Microsoft::UI::Xaml::Controls::WebView2'));
   assert.ok(!view.includes('CreateForSystemVisual'));
-  assert.ok(view.includes('EnsureCoreWebView2Async(environment)'));
-  assert.match(view, /WebVideoEngine::Instance\(\)\.Attach\(\s*m_core, m_dispatcher, m_surfaceGeneration,/);
+  assert.ok(!view.includes('EnsureCoreWebView2Async'));
+  assert.match(view, /NativeClipEngine::Instance\(\)\.Attach\(\s*m_element, m_dispatcher, m_surfaceGeneration,/);
   assert.ok(view.includes('Destroying'), 'island teardown tied to view lifetime');
   assert.ok(!view.includes('CreateSurfaceBrush'), 'no empty brush surface');
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
@@ -394,13 +394,13 @@ test('flip/history/token audit guards', () => {
   assert.match(engine, /mediaEnded ignored spurious/);
   assert.match(engine, /beyondReported/);
   const surface = read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.match(surface, /DefaultBackgroundColor/);
+  assert.doesNotMatch(surface, /DefaultBackgroundColor/);
   // Surface fills the Fabric frame: target visual relative size
   // plus controller bounds from layout metrics (was XAML stretch
   // alignment in the unsupported XamlIsland hosting).
   assert.match(surface, /HorizontalAlignment::Stretch/);
   assert.match(surface, /Never pin explicit Width\/Height/);
-  assert.match(surface, /m_element\.Width\(width\)/);
+  assert.match(surface, /m_element\.Width\(std::numeric_limits/);
   // Token: web clients only, fresh-token retry, account recs wired.
   const innertube = read('../shared/python/ytdlp/innertube.py');
   assert.match(innertube, /auth_mode == "web"/);

@@ -524,10 +524,14 @@ export default function HomeScreen({ navigation }) {
     || recMeta.source === 'oauth-tv';
 
   if (loading) {
+    // The update pop-up mounts even while Home loads: gating
+    // it on shelves hid a published update behind a slow
+    // Home (and its check never ran that opening).
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#1DB954" />
         <Text style={styles.loadingText}>Carregando...</Text>
+        <UpdatePrompt />
       </View>
     );
   }

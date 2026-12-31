@@ -1,10 +1,11 @@
 #pragma once
 // Single native playback contract shared by the TurboModule and
-// the Fabric video component. Audio runs on one MediaPlayer;
-// the videoclip runs on WebVideoEngine (WebView2/Chromium,
-// isolated processes, progressive MP4 only) because Media
-// Foundation rejected the clip stream even as H.264 720p
-// (0.5.7) after the 0.5.6 shell collapse. Queue/position survive the flip through the aligned
+// the Fabric video component. Music audio runs on
+// LomaAudioEngine (Testing) / MediaPlayer (main); the
+// videoclip runs on NativeClipEngine (Davi 2026-12-30:
+// MediaPlayerElement image only, muted, + LomaAudioEngine
+// audio, synchronised with drift correction). Queue/position
+// survive the flip through the aligned
 // position computed by shared JS (utils/playbackAlignment) and
 // this one status/SMTC surface, whichever engine is active.
 #include <winrt/Microsoft.UI.Composition.h>
@@ -60,7 +61,7 @@ class PlayerEngine {
   std::string SetRate(double rate);
   std::string SetMetadata(std::string metadataJson);
   // Transition bridge (LomaAudioEngine audio only; never
-  // MediaPlayer/WebVideoEngine). All resolve with status JSON
+  // MediaPlayer/NativeClipEngine). All resolve with status JSON
   // carrying the "transition" object; events also stream via
   // onTransition. prepareNext trackJson: {id|trackId, uri,
   // headers{}, durationMs, generation, title, artist, album,
@@ -85,10 +86,10 @@ class PlayerEngine {
                      std::wstring const& album, std::wstring const& artworkUrl);
   void UpdateTransportControls();
   void EmitStatus(bool didJustFinish = false);
-  // WebVideoEngine (clip) state changed: SMTC + status emit.
-  void OnWebVideoStatus(bool ended);
-  std::string WebStatusJson(bool didJustFinish = false);
-  bool WebActive();
+  // NativeClipEngine (clip) state changed: SMTC + status emit.
+  void OnClipStatus(bool ended);
+  std::string ClipStatusJson(bool didJustFinish = false);
+  bool ClipActive();
   // LomaAudioEngine (Testing opt-in audio) status/SMTC surface.
   std::string EngineStatusJson(bool didJustFinish = false);
   bool AudioEngineActive();
@@ -135,7 +136,7 @@ class PlayerEngine {
   // failure stages stay attached to the error status JS receives.
   std::string m_lastFailureLog;
   bool m_loaded = false;
-  bool m_webVideoActive = false;
+  bool m_clipActive = false;
   bool m_audioEngineActive = false;
   bool m_shouldPlay = false;
   double m_pendingPositionMs = -1;

@@ -38,8 +38,8 @@
 #include "../../native/LomaTunesPython/LomaTunesPythonModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"
-#include "../../native/LomaTunesPlayer/WebVideoEngine.h"
-#include "../../native/LomaTunesPlayer/WebVideoPolicy.h"
+#include "../../native/LomaTunesPlayer/NativeClipEngine.h"
+#include "../../native/LomaTunesPlayer/NativeClipPolicy.h"
 #include "../../native/LomaTunesMiniPlayer/LomaTunesMiniPlayerModule.h"
 #include "../../native/LomaTunesHomeScroll/LomaTunesHomeScrollModule.h"
 
@@ -89,7 +89,7 @@ void StartupLog(std::wstring const &message) noexcept {
         uint64_t size =
             (static_cast<uint64_t>(data.nFileSizeHigh) << 32) |
             data.nFileSizeLow;
-        if (lomatunes::web_video::ShouldRotateLog(size)) {
+        if (lomatunes::native_clip::ShouldRotateLog(size)) {
           MoveFileExW(path.c_str(), (path + L".1").c_str(),
                       MOVEFILE_REPLACE_EXISTING);
         }
@@ -187,17 +187,23 @@ std::mutex g_pendingTogglesMutex;
 std::deque<bool> g_pendingToggles;  // true = Esc, false = F11
 // The same physical press can be reported by more than one
 // own-window path (WH_GETMESSAGE thread hook, window subclass,
-// WebView2 page callback racing a focus change). QueueFullscreenKey
+// island child racing a focus change). QueueFullscreenKey
 // dedupes the same key inside this window so one press toggles
 // once; a different key, or the same key after the window, still
 // queues typed in press order. Guarded by g_pendingTogglesMutex.
-lomatunes::web_video::FullscreenKeyDedupe g_fullscreenKeyDedupe;
+lomatunes::native_clip::FullscreenKeyDedupe g_fullscreenKeyDedupe;
 bool QueueFullscreenKey(bool escape, int source);
 // Desired presenter state, updated synchronously at toggle
 // time: reading the async presenter Kind while draining queued
 // keys could toggle twice for one intent (or miss the second
 // of two real presses).
 bool g_fullscreenDesired = false;
+// Pre-F11 window rect + maximised state: leaving fullscreen
+// restores exactly this (a narrow window returns narrow),
+// instead of always maximising.
+RECT g_preFullscreenRect{};
+bool g_preFullscreenMaximized = false;
+bool g_preFullscreenKnown = false;
 bool g_fullscreenDesiredKnown = false;
 DWORD g_uiThreadId = 0;
 HWND g_lastFocusedHwnd = nullptr;
@@ -206,15 +212,15 @@ ULONGLONG g_lastMouseMoveTick = 0;
 bool g_cursorHiddenByIdle = false;
 // Restore the native cursor + page cursor after idle-hide.
 // Activity arrives from the window subclass AND from the clip
-// page (WebVideoEngine mouse callback): movement over the
-// WebView2 never reaches the subclass, so page activity must
+// clip surface: movement over the
+// island child: activity must
 // update the idle tick and restore the cursor too.
 void RestoreCursorIfHidden() {
   if (!g_cursorHiddenByIdle) return;
   g_cursorHiddenByIdle = false;
   SetCursor(LoadCursorW(nullptr, IDC_ARROW));
   try {
-    lomatunes::WebVideoEngine::Instance().SetCursorHidden(false);
+    lomatunes::NativeClipEngine::Instance().SetCursorHidden(false);
   } catch (...) {
   }
 }
@@ -532,6 +538,11 @@ void FullscreenLateResize(int seq) {
                       static_cast<int32_t>(r.right - r.left),
                       static_cast<int32_t>(r.bottom - r.top)});
               StartupLog(L"fullscreen surface bounce restored");
+              try {
+                lomatunes::NativeClipEngine::Instance()
+                    .SetWindowOccluded(false);
+              } catch (...) {
+              }
               LogWindowGeometry(g_appWindow,
                                 L"fullscreen geometry settled");
             }
@@ -639,9 +650,32 @@ void ToggleFullscreen() {
           if (g_appWindow &&
               g_appWindow.Presenter().Kind() !=
                   AppWindowPresenterKind::FullScreen) {
-            if (auto overlapped =
-                    g_appWindow.Presenter().try_as<OverlappedPresenter>()) {
+            if (g_preFullscreenKnown && g_preFullscreenMaximized) {
+              if (auto overlapped =
+                      g_appWindow.Presenter()
+                          .try_as<OverlappedPresenter>()) {
+                overlapped.Maximize();
+              }
+            } else if (g_preFullscreenKnown) {
+              g_appWindow.MoveAndResize(
+                  winrt::Windows::Graphics::RectInt32{
+                      static_cast<int32_t>(g_preFullscreenRect.left),
+                      static_cast<int32_t>(g_preFullscreenRect.top),
+                      static_cast<int32_t>(g_preFullscreenRect.right -
+                                           g_preFullscreenRect.left),
+                      static_cast<int32_t>(g_preFullscreenRect.bottom -
+                                           g_preFullscreenRect.top)});
+            } else if (auto overlapped =
+                           g_appWindow.Presenter()
+                               .try_as<OverlappedPresenter>()) {
               overlapped.Maximize();
+            }
+            // Island revalidates at the restored size (ack
+            // was invalidated by the layout change).
+            try {
+              lomatunes::NativeClipEngine::Instance()
+                  .SetWindowOccluded(false);
+            } catch (...) {
             }
             ApplyWindowChrome(g_appWindow);
             LogWindowGeometry(g_appWindow, L"window geometry");
@@ -664,6 +698,12 @@ void ToggleFullscreen() {
         }
       });
     } else {
+      // Capture the exact pre-F11 rect/state first.
+      if (g_mainHwnd && GetWindowRect(g_mainHwnd,
+                                      &g_preFullscreenRect)) {
+        g_preFullscreenMaximized = IsZoomed(g_mainHwnd) != FALSE;
+        g_preFullscreenKnown = true;
+      }
       g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
       if (g_mainHwnd) {
         SetForegroundWindow(g_mainHwnd);
@@ -779,7 +819,7 @@ void DrainPendingToggles() {
 }
 
 // One entry for every own-window path (thread hook, subclass,
-// WebView2 page): queue typed, post the deferred drain, consume
+// island child): queue typed, post the deferred drain, consume
 // the key. A duplicate report is consumed too (its press is
 // already queued); only a failed post leaves the key unconsumed.
 bool HandleFullscreenKey(bool escape, int source = 0) {
@@ -791,7 +831,7 @@ bool HandleFullscreenKey(bool escape, int source = 0) {
 }
 
 // Own-window paths only: subclass tree + WH_GETMESSAGE hook on
-// this UI thread (below) + WebView2 page callback. A
+// this UI thread (below). A
 // WH_KEYBOARD_LL global hook runs on this UI thread for every
 // key system-wide; if video/layout work saturates it, keyboard
 // input and the shell appear frozen. The thread hook only sees
@@ -807,7 +847,7 @@ bool HandleFullscreenKey(bool escape, int source = 0) {
 // nem entra"). Descendants are (re)subclassed when a child is
 // created (WM_PARENTNOTIFY), when the window activates, and on
 // visibility/presenter changes, coalesced on the dispatcher.
-// Windows owned by other processes (WebView2) simply refuse the
+// Foreign windows simply refuse the
 // subclass and are skipped. The same tree coverage is what lets
 // the Home wheel routing see ticks over the island.
 std::atomic<bool> g_subclassQueued{false};
@@ -867,13 +907,21 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
     ULONGLONG const now = GetTickCount64();
     if (now - g_lastMouseMoveTick >= 200) {
       NoteMouseActivity();
-      // HUD wake: native side reports activity; the clip page
-      // reports its own moves through WebVideoEngine too (its
-      // callback updates the same idle tick / cursor).
+      // Movement feeds only the cursor idle tick; the HUD
+      // wakes on click (WM_LBUTTONDOWN below), never move.
       try {
-        lomatunes::WebVideoEngine::Instance().ReportMouseActivity();
+        lomatunes::NativeClipEngine::Instance().ReportMouseActivity();
       } catch (...) {
       }
+    }
+  }
+  if (message == WM_LBUTTONDOWN && root == g_mainHwnd) {
+    // Stationary click over the clip/HUD: wake the HUD.
+    // Movement above deliberately does not.
+    NoteMouseActivity();
+    try {
+      lomatunes::NativeClipEngine::Instance().ReportPointerDown();
+    } catch (...) {
     }
   }
   if (message == WM_SETCURSOR && root == g_mainHwnd &&
@@ -884,12 +932,12 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
   if (message == WM_SIZE && hwnd == g_mainHwnd) {
     if (wParam == SIZE_MINIMIZED) {
       try {
-        lomatunes::WebVideoEngine::Instance().SetWindowOccluded(true);
+        lomatunes::NativeClipEngine::Instance().SetWindowOccluded(true);
       } catch (...) {
       }
     } else if (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED) {
       try {
-        lomatunes::WebVideoEngine::Instance().SetWindowOccluded(false);
+        lomatunes::NativeClipEngine::Instance().SetWindowOccluded(false);
       } catch (...) {
       }
       QueueSubclassWindowTree();
@@ -1047,7 +1095,7 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
 // presenter switch, or refusing the subclass). It complements,
 // never replaces, the other paths: the subclass still catches
 // SendMessage-delivered keys (the hook only sees queued ones)
-// and owns wheel/erase/DPI, and the WebView2 page callback
+// and owns wheel/erase/DPI.
 // covers focus in the clip's other process. A handled press is
 // consumed (WM_NULL) so Esc cannot also reach JS and close a
 // modal while leaving full screen; windowed Esc is untouched
@@ -1259,25 +1307,8 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   appWindow.Title(lomatunes_identity::DisplayTitle());
   g_appWindow = appWindow;
   CaptureUiQueue();
-  // F11/Esc from inside the WebView2 clip surface (focus in
-  // another process, unreachable by the window subclass).
-  lomatunes::WebVideoEngine::Instance().SetFullscreenKeyCallback(
-      [](bool escape) {
-        if (!g_appWindow) return false;
-        using namespace winrt::Microsoft::UI::Windowing;
-        bool const isFullscreen =
-            g_appWindow.Presenter().Kind() ==
-            AppWindowPresenterKind::FullScreen;
-        if (escape && !isFullscreen) return false;
-        return HandleFullscreenKey(escape, 3);
-      });
-  lomatunes::WebVideoEngine::Instance()
-      .SetFullscreenKeyReleaseCallback(
-          [](bool escape) { ReleaseFullscreenKey(escape); });
-  // Mouse over the clip page: update the cursor idle tick and
-  // restore the native cursor (the subclass never sees it).
-  lomatunes::WebVideoEngine::Instance().SetMouseActivityCallback(
-      [] { NoteMouseActivity(); });
+  // No clip page: F11/Esc and mouse arrive through the
+  // window subclass/hook only (native clip surface).
   // Re-apply the chrome after Start() actually shows the window and on
   // every presenter change (F11 full screen <-> maximized), so neither
   // the initial show nor a presenter switch can bring back the white
@@ -1361,9 +1392,8 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   auto viewOptions{reactNativeWin32App.ReactViewOptions()};
   viewOptions.ComponentName(L"LomaTunesWindows");
 
-  // Cursor idle hide while a clip plays in fullscreen: mouse
-  // move (subclass + clip page) wakes HUD/cursor; 3s idle hides
-  // the cursor natively and in the page.
+  // Cursor idle hide while a clip plays in fullscreen:
+  // movement restores the cursor; 3s idle hides it.
   winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer cursorTimer{
       nullptr};
   try {
@@ -1382,7 +1412,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
                   g_appWindow.Presenter().Kind() ==
                       AppWindowPresenterKind::FullScreen;
               bool const clipActive =
-                  lomatunes::WebVideoEngine::Instance().State().active;
+                  lomatunes::NativeClipEngine::Instance().State().active;
               ULONGLONG const now = GetTickCount64();
               if (!fullscreen || !clipActive) {
                 // Leaving fullscreen / clip end must not leave
@@ -1392,7 +1422,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
                          g_lastMouseMoveTick != 0 &&
                          now - g_lastMouseMoveTick > 3000) {
                 g_cursorHiddenByIdle = true;
-                lomatunes::WebVideoEngine::Instance().SetCursorHidden(
+                lomatunes::NativeClipEngine::Instance().SetCursorHidden(
                     true);
               }
             } catch (...) {

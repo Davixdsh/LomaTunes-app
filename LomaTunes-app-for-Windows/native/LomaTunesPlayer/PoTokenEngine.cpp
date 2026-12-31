@@ -169,9 +169,19 @@ const char* kMintScript = R"JS(
     globalThis.__lomaMintStage = s;
     post({type:'mint-stage', stage:s});
   }
+  // Whole-mint deadline (native budget): every sub-step is
+  // capped by the REMAINING budget, so the page timeouts can
+  // never sum past the native/JS budgets (they used to: 23s
+  // of page caps inside a 9s native budget).
+  var mintDeadlineAt = 0;
+  function remainingMs(cap){
+    if (!mintDeadlineAt) return cap;
+    return Math.max(250, Math.min(cap, mintDeadlineAt - Date.now()));
+  }
   function withTimeout(promise, ms, label){
     return Promise.race([promise, new Promise(function(_, reject){
-      setTimeout(function(){ reject(new Error(label + '-timeout')); }, ms);
+      setTimeout(function(){ reject(new Error(label + '-timeout')); },
+        remainingMs(ms));
     })]);
   }
   async function fetchWithTimeout(url, opts, ms, label){
@@ -213,7 +223,7 @@ const char* kMintScript = R"JS(
     var challenge = await bg.getChallenge({
       requestKey: REQUEST_KEY,
       fetchFunction: function(url, opts){
-        return fetchWithTimeout(url, opts, 3500, 'challenge-fetch');
+        return fetchWithTimeout(url, opts, remainingMs(3500), 'challenge-fetch');
       }});
     stage('interpreter');
     var script = challenge.interpreterJavascript &&
@@ -233,7 +243,7 @@ const char* kMintScript = R"JS(
     var resp = await fetchWithTimeout(bg.buildURL('GenerateIT', true), {
       method: 'POST', headers: bg.getHeaders(),
       body: JSON.stringify([REQUEST_KEY, botguardResponse])},
-      3500, 'generateit-fetch');
+      remainingMs(3500), 'generateit-fetch');
     if (!resp.ok) throw new Error('generateit-' + resp.status);
     var data = await resp.json();
     stage('minter-create');
@@ -251,6 +261,8 @@ const char* kMintScript = R"JS(
       try{ msg = JSON.parse(msg); }catch(e){ return; }
     }
     if (!msg || msg.type !== 'mint') return;
+    mintDeadlineAt = Date.now() +
+      Math.max(1000, Number(msg.budgetMs) || 8000);
     try{
       var m = await ensureMinter();
       stage('mint');
@@ -265,9 +277,11 @@ const char* kMintScript = R"JS(
         await new Promise(function(r){ setTimeout(r, 200); });
         vis = visitor();
       }
+      // Visitor identity is required: a token without its
+      // anonymous visitor is not a usable proof pair.
       post({type:'mint-result', requestId: msg.requestId,
-        success: !!token, token: token || '', visitor: vis,
-        stage: token ? 'mint' : 'mint-empty'});
+        success: !!token && !!vis, token: token || '', visitor: vis,
+        stage: !token ? 'mint-empty' : (!vis ? 'visitor-missing' : 'mint')});
     }catch(e){
       minter = null;
       post({type:'mint-result', requestId: msg.requestId,
@@ -277,6 +291,7 @@ const char* kMintScript = R"JS(
     }
   });
   post({type:'mint-ready',
+    host: String((globalThis.location && location.hostname) || ''),
     visibility: String(document.visibilityState || '')});
 })();
 )JS";
@@ -285,7 +300,9 @@ struct Operation {
   enum class Kind { kMint, kForget } kind;
   std::string profileId;
   std::string videoId;
-  std::function<void(std::string)> done;
+  // Coalesced duplicate mints (same profile+video while one
+  // is queued/current) share one mint; every caller resolves.
+  std::vector<std::function<void(std::string)>> dones;
 };
 
 struct Engine {
@@ -299,6 +316,13 @@ struct Engine {
   webview2::CoreWebView2Controller controller{nullptr};
   std::string activeProfile;
   bool pageReady = false;
+  // Final origin reached (www.youtube.com), not the consent
+  // interstitial: minting on consent produced a token with
+  // no visitor identity. After consent redirects to the
+  // final origin, mint-ready fires again and the mint is
+  // (re)sent there with a fresh request generation.
+  bool finalOriginReady = false;
+  bool mintSentOnFinalOrigin = false;
   bool creating = false;
   std::unique_ptr<Operation> current;
   uint64_t nextRequestId = 1;
@@ -360,6 +384,25 @@ struct Engine {
   void Enqueue(Operation op) {
     {
       std::lock_guard lock(mutex);
+      if (op.kind == Operation::Kind::kMint) {
+        // Coalesce with the current or an identical queued
+        // mint instead of minting twice for one clip.
+        auto coalesce = [&op](Operation* target) {
+          if (target && target->kind == Operation::Kind::kMint &&
+              target->profileId == op.profileId &&
+              target->videoId == op.videoId) {
+            for (auto& done : op.dones) {
+              target->dones.push_back(std::move(done));
+            }
+            return true;
+          }
+          return false;
+        };
+        if (coalesce(current.get())) return;
+        for (auto& queued : queue) {
+          if (coalesce(&queued)) return;
+        }
+      }
       queue.push_back(std::move(op));
       if (!threadStarted) {
         threadStarted = true;
@@ -378,10 +421,9 @@ struct Engine {
     currentRequestId = 0;
     mintStage.clear();
     mintStarted = {};
-    if (op && op->done) {
-      try {
-        op->done(std::move(json));
-      } catch (...) {
+    if (op) {
+      for (auto& done : op->dones) {
+        try { done(json); } catch (...) {}
       }
     }
     Pump();
@@ -389,6 +431,8 @@ struct Engine {
 
   void TeardownController() {
     pageReady = false;
+    finalOriginReady = false;
+    mintSentOnFinalOrigin = false;
     creating = false;
     if (controller) {
       try {
@@ -441,8 +485,10 @@ struct Engine {
     }
     mintStarted = std::chrono::steady_clock::now();
     SetTimer(hwnd, kTimeoutTimer, kMintBudgetMs, nullptr);
-    if (controller && pageReady) {
+    mintSentOnFinalOrigin = false;
+    if (controller && pageReady && finalOriginReady) {
       SetMintStage("mint-send");
+      mintSentOnFinalOrigin = true;
       SendMint();
     } else if (!creating) {
       SetMintStage("surface-create");
@@ -456,9 +502,13 @@ struct Engine {
     if (!controller || !current) return;
     try {
       currentRequestId = nextRequestId++;
+      const long long remaining = static_cast<long long>(
+          kMintBudgetMs) - MintElapsedMs();
       std::string json =
           "{\"type\":\"mint\",\"requestId\":" +
-          std::to_string(currentRequestId) + ",\"videoId\":\"" +
+          std::to_string(currentRequestId) + ",\"budgetMs\":" +
+          std::to_string(std::max<long long>(1000, remaining - 500)) +
+          ",\"videoId\":\"" +
           JsonEscape(current->videoId) + "\"}";
       controller.CoreWebView2().PostWebMessageAsJson(
           winrt::to_hstring(json));
@@ -706,20 +756,30 @@ struct Engine {
       return;
     }
     if (type == "mint-ready") {
-      // Document-created scripts run per document (consent
-      // redirects included): a second mint-ready must not resend
-      // a mint already in flight.
-      bool const alreadyReady = pageReady;
+      // Document-created scripts run per document. Only the
+      // FINAL origin (www.youtube.com/youtube.com) may mint:
+      // the consent document's mint-ready is recorded and the
+      // mint waits; when consent redirects and the final
+      // document reports ready, the mint is sent there (new
+      // request generation, so a consent-era reply is stale).
+      const std::string host = JsonStringField(json, "host");
+      const bool finalOrigin =
+          host == "www.youtube.com" || host == "youtube.com";
       pageReady = true;
+      if (finalOrigin) finalOriginReady = true;
       const std::string visibility =
           SafeStage(JsonStringField(json, "visibility"));
-      player_log::Write("potoken mint-ready visibility=" +
-                        (visibility.empty() ? "unknown" : visibility) +
-                        " elapsedMs=" +
-                        std::to_string(MintElapsedMs()));
+      player_log::Write(
+          "potoken mint-ready host=" +
+          (host.empty() ? std::string("unknown") : host) +
+          " finalOrigin=" + (finalOrigin ? "1" : "0") +
+          " visibility=" +
+          (visibility.empty() ? "unknown" : visibility) +
+          " elapsedMs=" + std::to_string(MintElapsedMs()));
       if (current &&
           current->kind == Operation::Kind::kMint &&
-          !(alreadyReady && currentRequestId != 0)) {
+          finalOrigin && !mintSentOnFinalOrigin) {
+        mintSentOnFinalOrigin = true;
         SetMintStage("mint-send");
         SendMint();
       }
@@ -736,7 +796,8 @@ struct Engine {
     }
     if (requestId != currentRequestId) return;  // stale page reply
     const bool success = JsonBoolField(json, "success") &&
-                         !JsonStringField(json, "token").empty();
+                         !JsonStringField(json, "token").empty() &&
+                         !JsonStringField(json, "visitor").empty();
     const std::string stage =
         SafeStage(JsonStringField(json, "stage"));
     if (success) {
@@ -816,10 +877,12 @@ struct Engine {
       while (!queue.empty()) {
         auto op = std::move(queue.front());
         queue.pop_front();
-        if (op.done) {
-          op.done(
-              "{\"success\":false,\"code\":\"PO_TOKEN_MINT_FAILED\","
-              "\"error\":\"Sem superfície para o token anônimo.\"}");
+        for (auto& done : op.dones) {
+          if (done) {
+            done(
+                "{\"success\":false,\"code\":\"PO_TOKEN_MINT_FAILED\","
+                "\"error\":\"Sem superfície para o token anônimo.\"}");
+          }
         }
       }
       return;
@@ -860,17 +923,21 @@ void MintPoToken(std::string profileId, std::string videoId,
     }
     return;
   }
-  Instance().Enqueue(Operation{Operation::Kind::kMint,
-                               std::move(profileId),
-                               std::move(videoId),
-                               std::move(done)});
+  Operation op;
+  op.kind = Operation::Kind::kMint;
+  op.profileId = std::move(profileId);
+  op.videoId = std::move(videoId);
+  if (done) op.dones.push_back(std::move(done));
+  Instance().Enqueue(std::move(op));
 }
 
 void ForgetPoTokenProfile(std::string profileId,
                           std::function<void(std::string)> done) {
-  Instance().Enqueue(Operation{Operation::Kind::kForget,
-                               std::move(profileId), "",
-                               std::move(done)});
+  Operation op;
+  op.kind = Operation::Kind::kForget;
+  op.profileId = std::move(profileId);
+  if (done) op.dones.push_back(std::move(done));
+  Instance().Enqueue(std::move(op));
 }
 
 }  // namespace lomatunes
