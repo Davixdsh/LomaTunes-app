@@ -212,8 +212,8 @@ void LomaTunesVideoViewComponentView::Initialize(
       if (auto link = islandView.ChildSiteLink()) {
         if (auto site =
                 link.try_as<winrt::Microsoft::UI::Content::
-                                ContentSite>()) {
-          site.SetIsInputPassThrough(true);
+                                IContentSiteInput>()) {
+          site.ProcessesPointerInput(false);
           lomatunes::player_log::Write(
               "nativeclip input passthrough=1");
         } else {
