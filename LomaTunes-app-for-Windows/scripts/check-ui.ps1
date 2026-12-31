@@ -573,9 +573,16 @@ if ($AppName -like '*Testing*') {
   Write-Host 'native clip gate: synthetic clip staged'
   Focus-AppWindow
   [System.Windows.Forms.SendKeys]::SendWait('{F8}')
-  $clipDeadline = (Get-Date).AddSeconds(45)
+  $clipDeadline = (Get-Date).AddSeconds(60)
   $clipReady = $false
+  $clipRetryAt = (Get-Date).AddSeconds(12)
   while ((Get-Date) -lt $clipDeadline) {
+    if ((Get-Date) -gt $clipRetryAt -and -not $clipReady) {
+      # F8 can land before the Player route/focus settles.
+      Focus-AppWindow
+      [System.Windows.Forms.SendKeys]::SendWait('{F8}')
+      $clipRetryAt = (Get-Date).AddSeconds(12)
+    }
     if (Test-Path $startupLog) {
       $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
       if ($logNow -match 'ci-clip status route=native-media firstFrame=True surface=True frames=([1-9]\d*)') {
