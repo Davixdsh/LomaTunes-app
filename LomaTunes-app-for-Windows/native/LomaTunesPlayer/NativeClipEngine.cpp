@@ -153,7 +153,7 @@ struct NativeClipEngine::Impl {
   }
 
   bool PostToUi(std::function<void()> work) {
-    winrt::Microsoft::UI::Dispatching::DispatcherQueue queue;
+    winrt::Microsoft::UI::Dispatching::DispatcherQueue queue{nullptr};
     {
       std::lock_guard lock(mutex);
       queue = dispatcher;
