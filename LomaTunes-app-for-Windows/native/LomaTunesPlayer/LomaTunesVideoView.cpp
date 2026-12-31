@@ -107,54 +107,21 @@ void LomaTunesVideoViewComponentView::Initialize(
         winrt::Microsoft::UI::Xaml::Media::Stretch::Uniform);
 
     m_root = winrt::Microsoft::UI::Xaml::Controls::Grid{};
-    // No opaque root background competing with the video
-    // plane; letterbox shows the app root backdrop. The
-    // background is transparent but present: without a brush
-    // the grid is not hit-testable and PointerPressed below
-    // never fires.
-    m_root.Background(
-        winrt::Microsoft::UI::Xaml::Media::SolidColorBrush{
-            winrt::Windows::UI::Colors::Transparent()});
+    // No root background and no hit testing on the island:
+    // a hit-testable root woke the HUD by PointerPressed
+    // (0.4.146) but swallowed the HUD buttons' own clicks
+    // and stole keyboard focus from the RN root (CI gate:
+    // button found in UIA, mouse click never landed; Esc
+    // dead until focus was handed back). Clicks fall
+    // through the island to the RN tree, and the window
+    // hook/subclass report WM_POINTERDOWN -- the message
+    // Composition islands actually deliver, unlike legacy
+    // WM_LBUTTONDOWN -- to wake the HUD.
     m_root.HorizontalAlignment(
         winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
     m_root.VerticalAlignment(
         winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
-    // The root (not the element) takes the click: the
-    // element stays hit-test invisible and unfocusable, the
-    // press bubbles to the root, and ReportPointerDown wakes
-    // the RN HUD above the island. This is the island's own
-    // input stage -- the window subclass/hook only ever saw
-    // legacy WM_LBUTTONDOWN, which Composition islands do
-    // not deliver (HUD never woke on click, Davi 0.4.145).
-    // Movement is deliberately not handled: only a press
-    // wakes the HUD, never pointer motion.
-    try { m_root.IsTabStop(false); } catch (...) {}
-    m_pointerPressed = m_root.PointerPressed(
-        winrt::auto_revoke,
-        [](winrt::Windows::Foundation::IInspectable const&,
-           winrt::Microsoft::UI::Xaml::Input::
-               PointerRoutedEventArgs const& args) {
-          try {
-            lomatunes::NativeClipEngine::Instance()
-                .ReportPointerDown("xaml");
-          } catch (...) {
-          }
-          try { args.Handled(true); } catch (...) {}
-          // The click focuses the island child HWND, and
-          // keyboard (Esc/V/N) then never reaches the RN
-          // root: CI 0.4.146 woke the HUD by click, then Esc
-          // could not close the Player. Hand Win32 focus
-          // back to the main window; the RN root keeps its
-          // key handling and the HUD stays clickable above.
-          try {
-            if (HWND focus = GetFocus()) {
-              if (HWND root = GetAncestor(focus, GA_ROOT)) {
-                if (root != focus) SetFocus(root);
-              }
-            }
-          } catch (...) {
-          }
-        });
+    m_root.IsHitTestVisible(false);
     m_root.Children().Append(m_element);
 
     m_loaded = m_element.Loaded(

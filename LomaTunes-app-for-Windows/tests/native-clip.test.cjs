@@ -294,9 +294,13 @@ test('clip click wakes HUD: pointer message + island PointerPressed', () => {
   assert.match(src, /WM_POINTERDOWN/);
   assert.match(src, /ReportPointerDown\(\s*message == WM_POINTERDOWN/);
   const viewSrc = view();
-  assert.match(viewSrc, /PointerPressed/);
-  assert.match(viewSrc, /ReportPointerDown\("xaml"\)/);
-  assert.match(viewSrc, /Colors::Transparent/);
+  // Island root must NOT hit-test: a PointerPressed root
+  // woke the HUD but swallowed HUD button clicks and stole
+  // keyboard focus (CI 0.4.146-148). WM_POINTERDOWN via
+  // hook/subclass is the wake channel; clicks fall through
+  // to the RN HUD.
+  assert.match(viewSrc, /m_root\.IsHitTestVisible\(false\)/);
+  assert.doesNotMatch(viewSrc, /ReportPointerDown\("xaml"\)/);
   // Element itself stays unfocusable/hit-test invisible.
   assert.match(viewSrc, /m_element\.IsHitTestVisible\(false\)/);
   // One physical click, one JS wake: dedupe + source log.
