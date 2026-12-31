@@ -298,10 +298,20 @@ struct NativeClipEngine::Impl {
       if (videoBuffering && audio.playing) {
         if (!videoBufferingSinceMs) videoBufferingSinceMs = now;
         if (now - videoBufferingSinceMs > 800 &&
+            now - videoBufferingSinceMs <= 4000 &&
             !holdAudioForVideo) {
           holdAudioForVideo = true;
           AudioEngineFacade::Instance().Pause();
           player_log::Write("nativeclip hold audio video-buffering");
+          Notify(false);
+        } else if (holdAudioForVideo &&
+                   now - videoBufferingSinceMs > 4000) {
+          // Max hold: a leg buffering forever (dead stream)
+          // must not freeze the other leg forever.
+          holdAudioForVideo = false;
+          videoBufferingSinceMs = now;
+          AudioEngineFacade::Instance().Play();
+          player_log::Write("nativeclip hold audio released max-hold");
           Notify(false);
         }
       } else {
@@ -318,10 +328,18 @@ struct NativeClipEngine::Impl {
       if (audio.buffering && !videoBuffering) {
         if (!audioBufferingSinceMs) audioBufferingSinceMs = now;
         if (now - audioBufferingSinceMs > 800 &&
+            now - audioBufferingSinceMs <= 4000 &&
             !holdVideoForAudio) {
           holdVideoForAudio = true;
           try { if (player) player.Pause(); } catch (...) {}
           player_log::Write("nativeclip hold video audio-buffering");
+          Notify(false);
+        } else if (holdVideoForAudio &&
+                   now - audioBufferingSinceMs > 4000) {
+          holdVideoForAudio = false;
+          audioBufferingSinceMs = now;
+          try { if (player) player.Play(); } catch (...) {}
+          player_log::Write("nativeclip hold video released max-hold");
           Notify(false);
         }
       } else {
@@ -877,6 +895,7 @@ void NativeClipEngine::Play() {
   }
   try { if (impl.player) impl.player.Play(); } catch (...) {}
   AudioEngineFacade::Instance().Play();
+  player_log::Write("nativeclip play joint");
   impl.Notify(false);
 }
 
