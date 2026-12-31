@@ -306,9 +306,11 @@ void LomaTunesVideoViewComponentView::ApplyInputPassthrough()
   // receive their clicks, and keyboard focus stays with
   // the RN root. The hit grid remains as fallback if
   // pass-through is unavailable on this SDK build.
-  if (m_inputPassthrough || !m_componentView) return;
+  if (m_inputPassthrough) return;
+  auto componentView = m_componentView.get();
+  if (!componentView) return;
   try {
-    auto link = m_componentView.ChildSiteLink();
+    auto link = componentView.ChildSiteLink();
     if (!link) return;  // not mounted yet; layout retries
     if (auto site = link.try_as<winrt::Microsoft::UI::
                                     Content::IContentSiteInput>()) {
