@@ -73,12 +73,17 @@ export function buildArtworkCandidates(uri, videoId, extraUris, highResolution) 
   };
   const id = String(videoId || '');
   const youtubeId = /^[A-Za-z0-9_-]{11}$/.test(id);
+  // A square rendition (studio cover, or CDN square crop) is
+  // a deliberate presentation choice: guessed rectangular
+  // ytimg thumbnails must not compete with it, or returning
+  // to audio keeps the clip cover (Davi, 2026-12-31).
+  const squareIntent = isSquareArtworkUri(uri);
   if (highResolution) {
     push(upgradeArtworkUrl(uri, target));
     // A small YouTube thumbnail must not shadow maxres/sd; it still
     // appears below as the last-resort fallback.
     if (typeof uri === 'string' && !/\/(?:default|mqdefault|hqdefault)\.jpg(?:\?|$)/i.test(uri)) push(uri);
-    if (youtubeId) {
+    if (youtubeId && !squareIntent) {
       push(`https://i.ytimg.com/vi/${id}/maxresdefault.jpg`);
       push(`https://i.ytimg.com/vi/${id}/sddefault.jpg`);
       push(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`);
@@ -252,12 +257,24 @@ export function rememberArtworkFailed(uri) {
  * to fail. When every candidate is known-failed, restart at 0 --
  * a transient network failure must not grey the cover forever.
  */
+function isSquareArtworkUri(uri) {
+  return typeof uri === 'string'
+    && (/[=-]w(\d+)-h\1(?=[-&#?]|$)/.test(uri)
+      || /[=-]s\d+(?:-c)?(?=[-&#?]|$)/.test(uri));
+}
 export function initialArtworkCandidateIndex(candidates) {
   const list = Array.isArray(candidates) ? candidates : [];
+  // A square first candidate is a deliberate presentation
+  // choice (returning to studio): a proven rectangular clip
+  // thumbnail later in the list must not jump ahead of it,
+  // or only the backdrop changes (Davi, 2026-12-31).
+  // Otherwise proven-first keeps transition layers from
+  // retrying dead guesses, as before.
+  const first = list.findIndex(uri => provenArtwork.get(uri)?.ok !== false);
+  if (first >= 0 && isSquareArtworkUri(list[first])) return first;
   const proven = list.findIndex(uri => provenArtwork.get(uri)?.ok);
   if (proven >= 0) return proven;
-  const unknown = list.findIndex(uri => provenArtwork.get(uri)?.ok !== false);
-  return unknown >= 0 ? unknown : 0;
+  return first >= 0 ? first : 0;
 }
 /** Aspect ratio proven by any candidate (preload), or null. */
 export function cachedArtworkAspect(candidates) {

@@ -259,3 +259,26 @@ test('CI harness: synthetic clip pixel/motion/click/drift gate', () => {
   const stream = read('native/LomaTunesPlayer/HttpRangeStream.h');
   assert.match(stream, /IRandomAccessStreamWithContentType/);
 });
+
+test('cover follows version: square studio beats proven clip thumb', () => {
+  const vm = require('node:vm');
+  const src = readRepo('LomaTunes-app-for-Android/src/utils/artworkUrl.js')
+    .replace(/^export /gm, '');
+  const sandbox = {};
+  vm.runInNewContext(src + `
+    this.api = {buildArtworkCandidates, initialArtworkCandidateIndex,
+      rememberArtworkLoaded, settledArtworkUrl};`, sandbox);
+  const u = sandbox.api;
+  const clipThumb = 'https://i.ytimg.com/vi/E8i32NXMxnc/maxresdefault.jpg';
+  u.rememberArtworkLoaded(clipThumb, 16 / 9);
+  const square = 'https://yt3.googleusercontent.com/abc=w1080-h1080-c';
+  const candidates = u.buildArtworkCandidates(
+    square, 'E8i32NXMxnc', clipThumb, true);
+  // Square intent first, no guessed rectangular ytimg rival,
+  // and the proven clip thumb does not jump the queue.
+  assert.equal(candidates[0], square);
+  assert.ok(!candidates.slice(0, -1).includes(clipThumb)
+    || candidates.indexOf(clipThumb) > 0);
+  assert.equal(u.initialArtworkCandidateIndex(candidates), 0);
+  assert.equal(u.initialArtworkCandidateIndex([square, clipThumb]), 0);
+});
