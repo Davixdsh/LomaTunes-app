@@ -1069,6 +1069,7 @@ void NativeClipEngine::ReportPointerDown() {
     m_impl->state.pointerDownMs = NowMs();
     m_impl->state.lastMouseActivityMs = m_impl->state.pointerDownMs;
   }
+  player_log::Write("nativeclip pointer down");
   m_impl->Notify(false);
 }
 
