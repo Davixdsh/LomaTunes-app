@@ -1118,8 +1118,7 @@ LRESULT CALLBACK GetMessageHookProc(int code, WPARAM wParam,
         // this UI thread passes here. Wake the HUD on click
         // only; never consume the click.
         HWND const root = GetAncestor(msg->hwnd, GA_ROOT);
-        if (root && root == g_mainHwnd &&
-            GetForegroundWindow() == root) {
+        if (root && root == g_mainHwnd) {
           try {
             lomatunes::NativeClipEngine::Instance()
                 .ReportPointerDown();
