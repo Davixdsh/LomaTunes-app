@@ -42,3 +42,11 @@ non-uniform/colourful, two screenshots must differ (motion), a
 stationary centre click must wake the HUD, and the measured
 drift in the status log must stay bounded. Ack alone never
 passes. Final proof is the image on Davi's screen.
+
+## Selection
+
+1080p for the flip, 720p for Windows prefetch reserve; muxed MP4 preferred
+when extraction offers it, otherwise the separate 137/140 sides.
+The ranged HTTP stream (Range proxy) serves the signed video URL
+with its client headers. The bundled `ffmpeg\ffmpeg.exe` remains
+for local media work and the CI synthetic clip.
