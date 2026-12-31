@@ -6,6 +6,7 @@
 
 #include <cmath>
 
+#include <winrt/Microsoft.UI.Content.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
 #include <winrt/Microsoft.UI.Xaml.Input.h>
@@ -209,9 +210,16 @@ void LomaTunesVideoViewComponentView::Initialize(
     // pass-through is unavailable on this SDK build.
     try {
       if (auto link = islandView.ChildSiteLink()) {
-        link.SetIsInputPassThrough(true);
-        lomatunes::player_log::Write(
-            "nativeclip input passthrough=1");
+        if (auto site =
+                link.try_as<winrt::Microsoft::UI::Content::
+                                ContentSite>()) {
+          site.SetIsInputPassThrough(true);
+          lomatunes::player_log::Write(
+              "nativeclip input passthrough=1");
+        } else {
+          lomatunes::player_log::Write(
+              "nativeclip input passthrough=0 nosite");
+        }
       }
     } catch (...) {
       lomatunes::player_log::Write(
