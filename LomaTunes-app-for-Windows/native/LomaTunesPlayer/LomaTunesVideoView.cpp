@@ -193,9 +193,30 @@ void LomaTunesVideoViewComponentView::Initialize(
 
     m_island = winrt::Microsoft::UI::Xaml::XamlIsland{};
     m_island.Content(m_root);
-    view.as<winrt::Microsoft::ReactNative::Composition::
-                ContentIslandComponentView>()
-        .Connect(m_island.ContentIsland());
+    auto islandView =
+        view.as<winrt::Microsoft::ReactNative::Composition::
+                    ContentIslandComponentView>();
+    islandView.Connect(m_island.ContentIsland());
+    // Input pass-through for the whole island: the island
+    // HWND otherwise captures every click over the clip --
+    // even in the HUD-shaped hole of the hit grid, where no
+    // XAML element is hit, the press never reached the RN
+    // HUD buttons (CI 0.4.150/151 button gate). With
+    // pass-through, clicks land in the RN tree: the
+    // container onPointerDown wakes the HUD, HUD buttons
+    // receive their clicks, and keyboard focus stays with
+    // the RN root. The hit grid remains as fallback if
+    // pass-through is unavailable on this SDK build.
+    try {
+      if (auto link = islandView.ChildSiteLink()) {
+        link.SetIsInputPassThrough(true);
+        lomatunes::player_log::Write(
+            "nativeclip input passthrough=1");
+      }
+    } catch (...) {
+      lomatunes::player_log::Write(
+          "nativeclip input passthrough=0");
+    }
 
     m_destroying = view.Destroying(
         winrt::auto_revoke,
