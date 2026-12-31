@@ -137,11 +137,26 @@ void LomaTunesVideoViewComponentView::Initialize(
             double y = -1;
             if (auto element =
                     sender.try_as<winrt::Microsoft::UI::Xaml::
-                                      UIElement>()) {
+                                      FrameworkElement>()) {
               auto const point =
                   args.GetCurrentPoint(element).Position();
-              x = point.X;
-              y = point.Y;
+              // Permille of the root size, not raw DIPs:
+              // the island root can lay out taller than
+              // the Fabric frame (CI 0.4.161: press Y was
+              // ~1.6x the window DIP), so JS scales the
+              // fraction by the container size instead.
+              const double w = element.ActualWidth();
+              const double h = element.ActualHeight();
+              if (w > 0 && h > 0) {
+                x = point.X * 1000.0 / w;
+                y = point.Y * 1000.0 / h;
+              }
+              char buffer[128];
+              std::snprintf(
+                  buffer, sizeof(buffer),
+                  "nativeclip press root=%.0fx%.0f at=%.0f,%.0f",
+                  w, h, point.X, point.Y);
+              lomatunes::player_log::Write(buffer);
             }
             lomatunes::NativeClipEngine::Instance()
                 .ReportPointerDown("xaml", x, y);

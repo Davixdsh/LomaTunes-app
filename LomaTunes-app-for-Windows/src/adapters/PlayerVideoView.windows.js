@@ -110,12 +110,12 @@ export default function PlayerVideoView({
   // a press on the seek bar seeks; anywhere else wakes /
   // renews the HUD. Rects refresh on every HUD mount.
   const containerRef = useRef(null);
-  const containerWindowRef = useRef({x: 0, y: 0});
+  const containerWindowRef = useRef({x: 0, y: 0, width: 0, height: 0});
   const controlRectsRef = useRef({});
   const seekRectRef = useRef(null);
   const onContainerLayout = () => {
-    containerRef.current?.measureInWindow?.((x, y) => {
-      containerWindowRef.current = {x, y};
+    containerRef.current?.measureInWindow?.((x, y, width, height) => {
+      containerWindowRef.current = {x, y, width, height};
     });
   };
   const onControlLayout = (id, rect) => {
@@ -136,8 +136,11 @@ export default function PlayerVideoView({
       onPointerDownWake();
       return;
     }
-    const wx = containerWindowRef.current.x + px;
-    const wy = containerWindowRef.current.y + py;
+    // Native reports permille of the island root.
+    const wx = containerWindowRef.current.x
+      + (px / 1000) * containerWindowRef.current.width;
+    const wy = containerWindowRef.current.y
+      + (py / 1000) * containerWindowRef.current.height;
     console.log('clip press dispatch x=' + Math.round(wx)
       + ' y=' + Math.round(wy) + ' controls='
       + Object.entries(controlRectsRef.current)
