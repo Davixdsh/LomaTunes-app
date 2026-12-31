@@ -766,10 +766,20 @@ if ($AppName -like '*Testing*') {
     Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'; exit 1
   }
   Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'
-  Sample-AppCpu 'clip-hud'
   # HUD must be CLICKABLE over the island, not just painted:
   # real mouse click on the play/pause button (UIA rect for
   # coordinates only, mouse_event for the click itself).
+  $shownAgain = ([regex]::Matches((Read-SharedLog $startupLog), 'ci-clip hud shown')).Count
+  [void][LomaTunesCI.U32]::SetCursorPos($cx, $cy)
+  Start-Sleep -Milliseconds 200
+  [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 120
+  [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
+  $rewakeDeadline = (Get-Date).AddSeconds(5)
+  while ((Get-Date) -lt $rewakeDeadline -and
+      ([regex]::Matches((Read-SharedLog $startupLog), 'ci-clip hud shown')).Count -le $shownAgain) {
+    Start-Sleep -Milliseconds 400
+  }
   $buttonBefore = ([regex]::Matches((Read-SharedLog $startupLog), 'ci-clip hud button')).Count
   $playButton = $null
   foreach ($name in @('Próxima música', 'Música anterior')) {
@@ -803,6 +813,7 @@ if ($AppName -like '*Testing*') {
   } else {
     Write-Host 'native clip gate: HUD button not in UIA tree, click proof skipped (diagnostic)'
   }
+  Sample-AppCpu 'clip-hud'
   # Remote-route evidence: probe + ranged reads with the
   # sentinel header actually reached the server (the gate's
   # own readiness probe accounts for one line).
@@ -839,7 +850,7 @@ if ($AppName -like '*Testing*') {
 # that closes the modal; Library/Profile/Auth gates below still
 # require their own changed, bright frames.
 $returned = $false
-foreach ($key in @('{ESC}', 'back-button', '{BACKSPACE}')) {
+foreach ($key in @('{ESC}', '{ESC}', 'back-button', '{BACKSPACE}')) {
   if (Test-PlayerClosed) { $returned = $true; break }
   Focus-AppWindow
   if ($key -eq 'back-button') {
