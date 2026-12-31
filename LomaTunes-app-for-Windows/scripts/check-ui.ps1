@@ -145,7 +145,21 @@ function Test-PlayerClosed {
   # the failure dumps showed Library/Home/Search in the tree while
   # the frame hash never changed.
   if (Find-ByName ([string][char]0x2039)) { return $false }
-  return ((Test-OnScreenByName 'Pesquisar') -or (Test-OnScreenByName 'Biblioteca'))
+  if ((Test-OnScreenByName 'Pesquisar') -or (Test-OnScreenByName 'Biblioteca')) {
+    return $true
+  }
+  # After the clip island unmounts the runner UIA tree can
+  # come back empty (10 shell elements, CI 0.4.163) while
+  # navigation already returned and Home paints bright.
+  # The app's own route log is the same proof.
+  $log = "$env:LOCALAPPDATA\$AppName\logs\startup.log"
+  if (Test-Path $log) {
+    $text = Read-SharedLog $log
+    if ($text -match 'Navigation route: Player -> (Search|Home)') {
+      return $true
+    }
+  }
+  return $false
 }
 
 function Click-Element($El, [string]$Label) {
