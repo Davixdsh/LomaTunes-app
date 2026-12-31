@@ -888,7 +888,7 @@ jobs:
               finally { $s.Dispose() }
             }
           } catch { Write-Host "diagnostic: startup.log unreadable: $($_.Exception.Message)" }
-          if (-not $uiOk) { throw "Interface/search check failed (see check-ui output above; expected element '$expected')" }
+          if (-not $uiOk) { throw "Interface/search/clip check failed (see check-ui output above; shell element '$expected' is only the mount gate -- the failing gate is named in the check-ui output)" }
           if ($env:UI_VARIANT -ne 'minimal') {
             $logText = ''
             try {
