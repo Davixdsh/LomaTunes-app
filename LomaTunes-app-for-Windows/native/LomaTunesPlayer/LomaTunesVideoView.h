@@ -56,6 +56,9 @@ struct LomaTunesVideoViewComponentView
   // HUD cell has no border, so its clicks fall through the
   // island to the RN buttons above the clip.
   void ApplyHudRect();
+  // ChildSiteLink is null until mounted, so pass-through
+  // is (re)tried from layout until it sticks.
+  void ApplyInputPassthrough() noexcept;
   // Ack: element + island sized within tolerance of the
   // Fabric frame and in the XAML tree. Layout alone at a
   // wrong size never acks.
@@ -76,6 +79,7 @@ struct LomaTunesVideoViewComponentView
   bool m_active = true;
   bool m_tornDown = false;
   bool m_mounted = false;
+  bool m_inputPassthrough = false;
   double m_frameWidth = 0;
   double m_frameHeight = 0;
   double m_frameScale = 0;

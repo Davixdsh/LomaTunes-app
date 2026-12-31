@@ -198,33 +198,7 @@ void LomaTunesVideoViewComponentView::Initialize(
         view.as<winrt::Microsoft::ReactNative::Composition::
                     ContentIslandComponentView>();
     islandView.Connect(m_island.ContentIsland());
-    // Input pass-through for the whole island: the island
-    // HWND otherwise captures every click over the clip --
-    // even in the HUD-shaped hole of the hit grid, where no
-    // XAML element is hit, the press never reached the RN
-    // HUD buttons (CI 0.4.150/151 button gate). With
-    // pass-through, clicks land in the RN tree: the
-    // container onPointerDown wakes the HUD, HUD buttons
-    // receive their clicks, and keyboard focus stays with
-    // the RN root. The hit grid remains as fallback if
-    // pass-through is unavailable on this SDK build.
-    try {
-      if (auto link = islandView.ChildSiteLink()) {
-        if (auto site =
-                link.try_as<winrt::Microsoft::UI::Content::
-                                IContentSiteInput>()) {
-          site.ProcessesPointerInput(false);
-          lomatunes::player_log::Write(
-              "nativeclip input passthrough=1");
-        } else {
-          lomatunes::player_log::Write(
-              "nativeclip input passthrough=0 nosite");
-        }
-      }
-    } catch (...) {
-      lomatunes::player_log::Write(
-          "nativeclip input passthrough=0");
-    }
+    ApplyInputPassthrough();
 
     m_destroying = view.Destroying(
         winrt::auto_revoke,
@@ -320,6 +294,40 @@ bool LomaTunesVideoViewComponentView::ApplyVisibility(bool visible) {
   }
 }
 
+void LomaTunesVideoViewComponentView::ApplyInputPassthrough()
+    noexcept {
+  // Input pass-through for the whole island: the island
+  // HWND otherwise captures every click over the clip --
+  // even in the HUD-shaped hole of the hit grid, where no
+  // XAML element is hit, the press never reached the RN
+  // HUD buttons (CI 0.4.150/151 button gate). With
+  // pass-through, clicks land in the RN tree: the
+  // container onPointerDown wakes the HUD, HUD buttons
+  // receive their clicks, and keyboard focus stays with
+  // the RN root. The hit grid remains as fallback if
+  // pass-through is unavailable on this SDK build.
+  if (m_inputPassthrough || !m_componentView) return;
+  try {
+    auto link = m_componentView.ChildSiteLink();
+    if (!link) return;  // not mounted yet; layout retries
+    if (auto site = link.try_as<winrt::Microsoft::UI::
+                                    Content::IContentSiteInput>()) {
+      site.ProcessesPointerInput(false);
+      m_inputPassthrough = true;
+      lomatunes::player_log::Write(
+          "nativeclip input passthrough=1");
+    } else {
+      m_inputPassthrough = true;  // do not retry forever
+      lomatunes::player_log::Write(
+          "nativeclip input passthrough=0 nosite");
+    }
+  } catch (...) {
+    m_inputPassthrough = true;
+    lomatunes::player_log::Write(
+        "nativeclip input passthrough=0");
+  }
+}
+
 void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
     winrt::Microsoft::ReactNative::LayoutMetrics const& metrics,
     const char* source) noexcept {
@@ -346,6 +354,7 @@ void LomaTunesVideoViewComponentView::ApplyLayoutMetrics(
     }
     m_frameWidth = width;
     m_frameHeight = height;
+    ApplyInputPassthrough();
     m_frameScale = scale;
     // Never pin explicit Width/Height: stretch fills the island;
     // can disagree with the island ActualSize.
