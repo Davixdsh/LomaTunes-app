@@ -772,7 +772,7 @@ if ($AppName -like '*Testing*') {
   # coordinates only, mouse_event for the click itself).
   $buttonBefore = ([regex]::Matches((Read-SharedLog $startupLog), 'ci-clip hud button')).Count
   $playButton = $null
-  foreach ($name in @('Pausar', 'Tocar', 'Pause', 'Play')) {
+  foreach ($name in @('Próxima música', 'Música anterior')) {
     $playButton = Find-ByName $name
     if ($playButton) { break }
   }

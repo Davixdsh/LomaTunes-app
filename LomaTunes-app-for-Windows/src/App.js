@@ -319,7 +319,7 @@ function CiVideoHarness({navigation}) {
         progressBar={<View />}
         isPlaying
         togglePlayPause={() => console.log('ci-clip hud button')}
-        next={() => {}}
+        next={() => console.log('ci-clip hud button')}
         previous={() => {}}
         handleMediaTypeChange={() => {}}
         showMediaToggle={false}

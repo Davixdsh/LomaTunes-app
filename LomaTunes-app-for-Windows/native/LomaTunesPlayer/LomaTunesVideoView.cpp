@@ -128,14 +128,30 @@ void LomaTunesVideoViewComponentView::Initialize(
     // not deliver (HUD never woke on click, Davi 0.4.145).
     // Movement is deliberately not handled: only a press
     // wakes the HUD, never pointer motion.
+    try { m_root.IsTabStop(false); } catch (...) {}
     m_pointerPressed = m_root.PointerPressed(
         winrt::auto_revoke,
         [](winrt::Windows::Foundation::IInspectable const&,
            winrt::Microsoft::UI::Xaml::Input::
-               PointerRoutedEventArgs const&) {
+               PointerRoutedEventArgs const& args) {
           try {
             lomatunes::NativeClipEngine::Instance()
                 .ReportPointerDown("xaml");
+          } catch (...) {
+          }
+          try { args.Handled(true); } catch (...) {}
+          // The click focuses the island child HWND, and
+          // keyboard (Esc/V/N) then never reaches the RN
+          // root: CI 0.4.146 woke the HUD by click, then Esc
+          // could not close the Player. Hand Win32 focus
+          // back to the main window; the RN root keeps its
+          // key handling and the HUD stays clickable above.
+          try {
+            if (HWND focus = GetFocus()) {
+              if (HWND root = GetAncestor(focus, GA_ROOT)) {
+                if (root != focus) SetFocus(root);
+              }
+            }
           } catch (...) {
           }
         });
