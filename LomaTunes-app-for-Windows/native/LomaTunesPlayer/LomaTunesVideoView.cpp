@@ -307,6 +307,22 @@ void LomaTunesVideoViewComponentView::ApplyInputPassthrough()
   // the RN root. The hit grid remains as fallback if
   // pass-through is unavailable on this SDK build.
   if (m_inputPassthrough) return;
+  // Layout callbacks may run off the UI thread; the site
+  // link only accepts input changes on its own thread
+  // (0x80131509 InvalidOperation from layout in 0.4.157).
+  try {
+    if (m_dispatcher && !m_dispatcher.HasThreadAccess()) {
+      winrt::weak_ref<LomaTunesVideoViewComponentView> weak{
+          get_weak()};
+      m_dispatcher.TryEnqueue([weak] {
+        if (auto self = weak.get()) {
+          self->ApplyInputPassthrough();
+        }
+      });
+      return;
+    }
+  } catch (...) {
+  }
   auto componentView = m_componentView.get();
   if (!componentView) return;
   try {
