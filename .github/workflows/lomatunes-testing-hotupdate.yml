@@ -1,5 +1,12 @@
 name: LomaTunes Testing hot update payload
 
+# Davi's rule: silly errors (log collection, diagnostics,
+# file-in-use) never break the build or block publishing --
+# continue-on-error applies ONLY to diagnostic/collection
+# steps. Real errors break: syntax, malformed package,
+# missing dependency, failing behaviour tests (Tests,
+# Bundle, Assemble and Publish stay hard gates).
+
 # Publishes the JS bundle + shared Python payload that the LomaTunes
 # Testing "Pegar arquivos do GitHub" button downloads (anonymous HTTPS
 # reads from the public repo; no credentials in the app). Testing ONLY:
@@ -147,7 +154,8 @@ jobs:
             if ($hash -ne $file.sha256) { throw "Payload hash mismatch: $($file.path)" }
           }
           Write-Host "Payload verified: $($manifest.files.Count) files, $($manifest.totalBytes) bytes, version $($manifest.versionDisplay)"
-          Get-Content (Join-Path $dist 'manifest.json')
+          try { Get-Content (Join-Path $dist 'manifest.json') }
+          catch { Write-Host "diagnostic: manifest print failed: $($_.Exception.Message)" }
 
       - name: Publish payload branch (single commit, force)
         working-directory: .

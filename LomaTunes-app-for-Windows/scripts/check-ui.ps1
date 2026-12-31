@@ -426,9 +426,27 @@ $antibotBlocked = $false; $lastLoggedPos = $null
 # "LomaTunes Testing", never the main app's log (reading the
 # main log in Testing masked exactly the failures CI exists for).
 $startupLog = "$env:LOCALAPPDATA\$AppName\logs\startup.log"
+# Davi's rule: silly errors (log collection, diagnostics,
+# file-in-use) never break the build or block publishing;
+# real errors (syntax, malformed package, missing
+# dependency, failing behaviour test) do. Read the log with
+# FileShare ReadWrite so a running app holding it open can
+# never fail a diagnostic read.
+function Read-SharedLog([string]$Path) {
+  try {
+    $stream = [System.IO.File]::Open($Path,
+      [System.IO.FileMode]::Open,
+      [System.IO.FileAccess]::Read,
+      [System.IO.FileShare]::ReadWrite)
+    try {
+      $reader = New-Object System.IO.StreamReader($stream)
+      return $reader.ReadToEnd()
+    } finally { $stream.Dispose() }
+  } catch { return '' }
+}
 while ((Get-Date) -lt $playDeadline) {
   if (Test-Path $startupLog) {
-    $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+    $logNow = Read-SharedLog $startupLog
     if ($logNow -match 'YTDLP_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
       $antibotBlocked = $true
       Write-Host 'playback diagnostic: YouTube anti-bot blocked extraction on the runner (YTDLP_AUTH_REQUIRED); stopping playback wait'
@@ -513,7 +531,7 @@ if ($controlsSeen -and $maxPos -ge 3 -and ($maxPos - $firstPos) -ge 2) {
 # reports that honestly instead of claiming clip coverage.
 function Count-LogMatches([string]$Pattern) {
   if (-not (Test-Path $startupLog)) { return 0 }
-  $text = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+  $text = Read-SharedLog $startupLog
   if (-not $text) { return 0 }
   return ([regex]::Matches($text, $Pattern)).Count
 }
@@ -584,7 +602,7 @@ if ($AppName -like '*Testing*') {
       $clipRetryAt = (Get-Date).AddSeconds(12)
     }
     if (Test-Path $startupLog) {
-      $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+      $logNow = Read-SharedLog $startupLog
       if ($logNow -match 'ci-clip status route=native-media firstFrame=True surface=True frames=([1-9]\d*)') {
         $clipReady = $true; break
       }
@@ -627,7 +645,7 @@ if ($AppName -like '*Testing*') {
     Dump-Tree; exit 1
   }
   # Drift evidence from status log samples.
-  $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+  $logNow = Read-SharedLog $startupLog
   $drifts = @([regex]::Matches($logNow, 'ci-clip status .*?driftMs=(-?\d+) pos=\d+ playing=true') |
     ForEach-Object { [Math]::Abs([int]$_.Groups[1].Value) })
   $maxDrift = if ($drifts.Count) { ($drifts | Measure-Object -Maximum).Maximum } else { -1 }
@@ -646,7 +664,7 @@ if ($AppName -like '*Testing*') {
   $hudDeadline = (Get-Date).AddSeconds(8)
   $hudHidden = $false
   while ((Get-Date) -lt $hudDeadline) {
-    $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+    $logNow = Read-SharedLog $startupLog
     if ($logNow -match 'ci-clip hud hidden') { $hudHidden = $true; break }
     Start-Sleep -Milliseconds 500
   }
@@ -668,7 +686,7 @@ if ($AppName -like '*Testing*') {
   $wakeDeadline = (Get-Date).AddSeconds(6)
   $hudWoke = $false
   while ((Get-Date) -lt $wakeDeadline) {
-    $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
+    $logNow = Read-SharedLog $startupLog
     if (([regex]::Matches($logNow, 'ci-clip hud shown')).Count -gt $shownBefore) {
       $hudWoke = $true; break
     }

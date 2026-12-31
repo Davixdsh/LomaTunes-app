@@ -822,7 +822,14 @@ jobs:
             if (-not $staleApp) { throw 'Stale-hotupdate phase: process did not start' }
             Start-Sleep -Seconds 8
             $staleLog = "$env:LOCALAPPDATA\$appName\logs\startup.log"
-            $staleLogText = if (Test-Path $staleLog) { Get-Content $staleLog -Raw } else { '' }
+            # Shared read: log collection must never fail the
+            # build (file-in-use is a silly error, Davi's rule).
+            $staleLogText = ''
+            try {
+              $s = [System.IO.File]::Open($staleLog, 'Open', 'Read', 'ReadWrite')
+              try { $staleLogText = (New-Object System.IO.StreamReader($s)).ReadToEnd() }
+              finally { $s.Dispose() }
+            } catch { Write-Host "diagnostic: startup.log unreadable: $($_.Exception.Message)" }
             Stop-Process -Id $staleApp.Id -Force -ErrorAction SilentlyContinue
             Start-Sleep -Seconds 2
             if ($staleLogText -notmatch 'hotupdate: discarded stale update') {
@@ -873,10 +880,22 @@ jobs:
           & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery -AppName $appName -ProcName $procName
           $uiOk = ($LASTEXITCODE -eq 0)
           $log = "$env:LOCALAPPDATA\$appName\logs\startup.log"
-          if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
+          try {
+            if (Test-Path $log) {
+              Write-Host '--- startup.log ---'
+              $s = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+              try { Write-Host (New-Object System.IO.StreamReader($s)).ReadToEnd() }
+              finally { $s.Dispose() }
+            }
+          } catch { Write-Host "diagnostic: startup.log unreadable: $($_.Exception.Message)" }
           if (-not $uiOk) { throw "Interface/search check failed (see check-ui output above; expected element '$expected')" }
           if ($env:UI_VARIANT -ne 'minimal') {
-            $logText = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+            $logText = ''
+            try {
+              $s = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+              try { $logText = (New-Object System.IO.StreamReader($s)).ReadToEnd() }
+              finally { $s.Dispose() }
+            } catch { Write-Host "diagnostic: startup.log unreadable: $($_.Exception.Message)" }
             if ($logText -notmatch 'Python status:.*"search_ready":true') {
               throw 'Embedded Python not search-ready in installed app (see startup.log above)'
             }
@@ -1120,8 +1139,17 @@ jobs:
           New-Item -ItemType Directory -Force $dest | Out-Null
           foreach ($name in @('LomaTunes', 'LomaTunes Testing')) {
             $log = Join-Path $env:LOCALAPPDATA "$name\logs\startup.log"
-            if (Test-Path $log) {
-              Copy-Item $log (Join-Path $dest "$name-startup.log") -Force
+            try {
+              if (Test-Path $log) {
+                # Shared copy: the app may still hold the log.
+                $src = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+                try {
+                  $dst = [System.IO.File]::Create((Join-Path $dest "$name-startup.log"))
+                  try { $src.CopyTo($dst) } finally { $dst.Dispose() }
+                } finally { $src.Dispose() }
+              }
+            } catch {
+              Write-Host "diagnostic: could not stage $name startup.log: $($_.Exception.Message)"
             }
           }
           Get-ChildItem $dest -ErrorAction SilentlyContinue |
