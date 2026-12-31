@@ -138,6 +138,12 @@ export default function PlayerVideoView({
     }
     const wx = containerWindowRef.current.x + px;
     const wy = containerWindowRef.current.y + py;
+    console.log('clip press dispatch x=' + Math.round(wx)
+      + ' y=' + Math.round(wy) + ' controls='
+      + Object.entries(controlRectsRef.current)
+        .map(([id, r]) => id + '@' + Math.round(r.x) + ','
+          + Math.round(r.y) + ' ' + Math.round(r.width)
+          + 'x' + Math.round(r.height)).join(' '));
     const inside = (rect) => rect
       && wx >= rect.x && wx <= rect.x + rect.width
       && wy >= rect.y && wy <= rect.y + rect.height;
