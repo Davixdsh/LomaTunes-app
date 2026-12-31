@@ -379,6 +379,10 @@ function normalizeStatus(raw) {
     // watchdog): -1 = native build without the field, which
     // consumers must treat as no evidence, never as frozen.
     pointerDownMs: Math.max(0, Number(status.pointerDownMs) || 0),
+    pointerDownX: Number.isFinite(Number(status.pointerDownX))
+      ? Number(status.pointerDownX) : -1,
+    pointerDownY: Number.isFinite(Number(status.pointerDownY))
+      ? Number(status.pointerDownY) : -1,
     presentedFrames: Number.isFinite(Number(status.presentedFrames))
       && status.presentedFrames != null
       ? Math.max(0, Number(status.presentedFrames)) : -1,
@@ -586,6 +590,7 @@ function statusSignature(status, generation) {
     // mouseActivityMs swallowed HUD wakes, and omitting the
     // heartbeat starved the frozen-frame watchdog.
     status?.mouseActivityMs || 0, status?.pointerDownMs || 0,
+    status?.pointerDownX ?? -1, status?.pointerDownY ?? -1,
     status?.presentedFrames ?? -1,
     status?.presentedMediaTimeMs ?? -1,
     status?.clipRoute || '', status?.driftMs || 0,

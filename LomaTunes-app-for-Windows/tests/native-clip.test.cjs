@@ -294,14 +294,20 @@ test('clip click wakes HUD: pointer message + island PointerPressed', () => {
   assert.match(src, /WM_POINTERDOWN/);
   assert.match(src, /ReportPointerDown\(\s*message == WM_POINTERDOWN/);
   const viewSrc = view();
-  // Island hit grid with a HUD-shaped hole: WM_POINTERDOWN
-  // never reaches the hook (0.4.149 CI), a fully hit-testable
-  // root swallowed HUD clicks (0.4.148 CI). Presses outside
-  // the JS-reported HUD rect wake it via PointerPressed;
-  // presses inside fall through to the RN buttons.
+  // Island press dispatch: WM_POINTERDOWN never reaches
+  // the hook (0.4.149 CI), a HUD-shaped hole just dropped
+  // button clicks (0.4.150/151 CI) and
+  // ProcessesPointerInput(false) throws InvalidOperation
+  // on the RNW-owned link (0.4.156-158 CI). So every press
+  // is reported WITH coordinates and JS hit-tests the HUD
+  // control rects, dispatching the real action.
   assert.match(viewSrc, /ApplyHudRect/);
-  assert.match(viewSrc, /ReportPointerDown\("xaml"\)/);
-  assert.match(viewSrc, /row == 1 && col == 1/);
+  assert.match(viewSrc, /ReportPointerDown\("xaml", x, y\)/);
+  assert.match(viewSrc, /GetCurrentPoint\(element\)/);
+  const adapter3 = read('src/adapters/PlayerVideoView.windows.js');
+  assert.match(adapter3, /dispatchIslandPress/);
+  assert.match(adapter3, /onControlLayout/);
+  assert.match(adapter3, /player-media-toggle/);
   const spec = read('src/specs/LomaTunesVideoViewNativeComponent.ts');
   assert.match(spec, /hudWidth/);
   const adapter2 = read('src/adapters/PlayerVideoView.windows.js');

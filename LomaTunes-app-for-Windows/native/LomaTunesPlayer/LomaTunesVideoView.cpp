@@ -128,12 +128,22 @@ void LomaTunesVideoViewComponentView::Initialize(
     try { m_root.IsTabStop(false); } catch (...) {}
     m_pointerPressed = m_root.PointerPressed(
         winrt::auto_revoke,
-        [](winrt::Windows::Foundation::IInspectable const&,
+        [](winrt::Windows::Foundation::IInspectable const& sender,
            winrt::Microsoft::UI::Xaml::Input::
                PointerRoutedEventArgs const& args) {
           try {
+            double x = -1;
+            double y = -1;
+            if (auto element =
+                    sender.try_as<winrt::Microsoft::UI::Xaml::
+                                      UIElement>()) {
+              auto const point =
+                  args.GetCurrentPoint(element).Position();
+              x = point.X;
+              y = point.Y;
+            }
             lomatunes::NativeClipEngine::Instance()
-                .ReportPointerDown("xaml");
+                .ReportPointerDown("xaml", x, y);
           } catch (...) {
           }
           try { args.Handled(true); } catch (...) {}
@@ -467,7 +477,10 @@ void LomaTunesVideoViewComponentView::ApplyHudRect() {
     }
     for (int row = 0; row < 3; ++row) {
       for (int col = 0; col < 3; ++col) {
-        if (hasHud && row == 1 && col == 1) continue;
+        // No hole: presses on the HUD cell are reported
+        // with coordinates and JS dispatches them to the
+        // HUD control under the point (the island captures
+        // the click either way; a hole just dropped it).
         Border hit;
         hit.Background(Media::SolidColorBrush{
             winrt::Windows::UI::Colors::Transparent()});

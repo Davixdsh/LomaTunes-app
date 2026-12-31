@@ -1809,6 +1809,7 @@ export default function PlayerScreen({ route, navigation }) {
         videoQueueList={videoQueueList}
         readiness={readiness}
         progressBar={progressBar}
+        onTouchSeek={handleBarTouchSeek}
         isPlaying={isPlaying}
         togglePlayPause={togglePlayPause}
         next={next}

@@ -66,6 +66,13 @@ struct NativeClipState {
   bool surfaceVisible = false;
   int64_t lastMouseActivityMs = 0;
   int64_t pointerDownMs = 0;
+  // Press position in island DIPs (-1 when unknown): JS
+  // hit-tests the HUD controls with it, because clicks
+  // over the island never reach the RN tree (airspace;
+  // ProcessesPointerInput(false) throws InvalidOperation
+  // on the RNW-owned ChildSiteLink, CI 0.4.156-158).
+  double pointerDownX = -1;
+  double pointerDownY = -1;
   bool cursorHidden = false;
   // Presented-frame heartbeat (VideoFrameAvailable count +
   // the media time of the last presented frame) and the
@@ -145,7 +152,8 @@ class NativeClipEngine {
   // source names the input stage that saw the click
   // (pointer/mouse/xaml) for the diagnostic log; duplicate
   // reports of one physical click are deduped inside.
-  void ReportPointerDown(const char* source = "unknown");
+  void ReportPointerDown(const char* source = "unknown",
+                         double x = -1, double y = -1);
   void SetCursorHidden(bool hidden);
   void SetWindowOccluded(bool occluded);
   // Audio-leg status tick from PlayerEngine's facade callback.

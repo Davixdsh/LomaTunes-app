@@ -62,6 +62,10 @@ export default function PlayerControls({
   // False only when the track is known to have no videoclip;
   // back-to-audio (mediaType video) always shows.
   showMediaToggle = true,
+  // Windows clip HUD: the native island captures clicks
+  // over the videoclip, so JS hit-tests press coordinates
+  // against these window rects and dispatches the action.
+  onControlLayout,
 }) {
   // The loading state does NOT remove the controls from the focus tree or
   // disable the actions: each callback handles internally the case where the
@@ -129,6 +133,13 @@ export default function PlayerControls({
           }}
         >
           <TouchableOpacity
+            ref={(node) => { control.node = node; }}
+            onLayout={() => {
+              if (!onControlLayout || !control.node?.measureInWindow) return;
+              control.node.measureInWindow((x, y, width, height) => {
+                onControlLayout(control.id, {x, y, width, height});
+              });
+            }}
             style={[control.style, compact && control.compactStyle, disabled && styles.buttonDisabled]}
             onPress={() => {
               onInteraction?.();

@@ -43,6 +43,7 @@ export default function PlayerVideoView({
   videoQueueList,
   readiness,
   progressBar,
+  onTouchSeek,
   isPlaying,
   togglePlayPause,
   next,
@@ -99,6 +100,70 @@ export default function PlayerVideoView({
         && Math.abs(previous.width - width) <= 1
         && Math.abs(previous.height - height) <= 1
         ? previous : {x, y, width, height}));
+  };
+  // Island press dispatch: clicks over the clip are
+  // captured by the native island and reported with
+  // coordinates in the status; they never reach the RN
+  // HUD buttons (airspace, proven CI 0.4.148-158). When
+  // the HUD is visible, a press inside a registered
+  // control rect (window coordinates) runs that control;
+  // a press on the seek bar seeks; anywhere else wakes /
+  // renews the HUD. Rects refresh on every HUD mount.
+  const containerRef = useRef(null);
+  const containerWindowRef = useRef({x: 0, y: 0});
+  const controlRectsRef = useRef({});
+  const seekRectRef = useRef(null);
+  const onContainerLayout = () => {
+    containerRef.current?.measureInWindow?.((x, y) => {
+      containerWindowRef.current = {x, y};
+    });
+  };
+  const onControlLayout = (id, rect) => {
+    controlRectsRef.current[id] = rect;
+  };
+  const onSeekLayout = (event) => {
+    const node = event?.currentTarget;
+    node?.measureInWindow?.((x, y, width, height) => {
+      seekRectRef.current = {x, y, width, height};
+    });
+  };
+  const dispatchIslandPress = (status) => {
+    const px = Number(status?.pointerDownX);
+    const py = Number(status?.pointerDownY);
+    if (!controlsVisibleRef.current
+        || !Number.isFinite(px) || px < 0
+        || !Number.isFinite(py) || py < 0) {
+      onPointerDownWake();
+      return;
+    }
+    const wx = containerWindowRef.current.x + px;
+    const wy = containerWindowRef.current.y + py;
+    const inside = (rect) => rect
+      && wx >= rect.x && wx <= rect.x + rect.width
+      && wy >= rect.y && wy <= rect.y + rect.height;
+    const actions = {
+      'player-back': () => navigation.goBack(),
+      'player-previous': previous,
+      'player-play-pause': togglePlayPause,
+      'player-next': next,
+      'player-media-toggle': () => handleMediaTypeChange(
+        mediaType === 'audio' ? 'video' : 'audio'),
+    };
+    for (const [id, rect] of Object.entries(controlRectsRef.current)) {
+      if (inside(rect) && actions[id]) {
+        touchVisibleControls();
+        actions[id]();
+        return;
+      }
+    }
+    if (inside(seekRectRef.current) && onTouchSeek) {
+      touchVisibleControls();
+      onTouchSeek({nativeEvent: {
+        locationX: wx - seekRectRef.current.x,
+      }});
+      return;
+    }
+    onPointerDownWake();
   };
   const overlayTimerRef = useRef(null);
   const lastOverlayStatusRef = useRef(null);
@@ -251,7 +316,7 @@ export default function PlayerVideoView({
     }
     if (value !== lastPointerDownRef.current) {
       lastPointerDownRef.current = value;
-      if (value > 0) onPointerDownWake();
+      if (value > 0) dispatchIslandPress(status);
     }
   };
   // One failure, one report: onPlaybackStatusUpdate(error) and
@@ -285,6 +350,8 @@ export default function PlayerVideoView({
   };
   return (
     <View
+      ref={containerRef}
+      onLayout={onContainerLayout}
       style={[styles.videoContainer, layerStyles.container,
         !controlsVisible && { cursor: 'none' }]}
       onTouchStart={touchVisibleControls}
@@ -414,7 +481,9 @@ export default function PlayerVideoView({
               </View>
             )}
             {readiness}
-              {progressBar}
+              <View onLayout={onSeekLayout} style={{alignSelf: 'stretch'}}>
+                {progressBar}
+              </View>
             <PlayerControls
               isPlaying={isPlaying}
               onBack={() => navigation.goBack()}
@@ -427,6 +496,7 @@ export default function PlayerVideoView({
               isLoading={isLoading}
               compact
               onInteraction={touchVisibleControls}
+              onControlLayout={onControlLayout}
             />
             <View style={[styles.bottomControls, styles.bottomControlsVideo]}>
               {addToPlaylistControl}

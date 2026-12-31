@@ -425,6 +425,10 @@ std::string PlayerEngine::ClipStatusJson(bool didJustFinish) {
       << ",\"surfaceVisible\":" << (web.surfaceVisible ? "true" : "false")
       << ",\"mouseActivityMs\":" << web.lastMouseActivityMs
       << ",\"pointerDownMs\":" << web.pointerDownMs
+      << ",\"pointerDownX\":"
+      << static_cast<int64_t>(web.pointerDownX)
+      << ",\"pointerDownY\":"
+      << static_cast<int64_t>(web.pointerDownY)
       << ",\"presentedFrames\":" << web.presentedFrames
       << ",\"presentedMediaTimeMs\":"
       << static_cast<int64_t>(web.presentedMediaTimeMs)
