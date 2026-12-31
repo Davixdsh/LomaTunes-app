@@ -557,34 +557,20 @@ Write-Host 'F11 gate: returned to overlapped presenter'
 # drift in the status log stays bounded. Ack alone never
 # passes this gate. Main builds have no harness (F8 inert).
 if ($AppName -like '*Testing*') {
-  $ffmpeg = $null
-  foreach ($candidate in @(
-      "$env:LOCALAPPDATA\Programs\LomaTunes Testing\ffmpeg\ffmpeg.exe",
-      "$env:LOCALAPPDATA\Programs\LomaTunes\ffmpeg\ffmpeg.exe")) {
-    if (Test-Path $candidate) { $ffmpeg = $candidate; break }
-  }
-  if (-not $ffmpeg) {
-    Write-Host 'native clip gate FAILED: installed ffmpeg not found'
-    Dump-Tree; exit 1
-  }
+  # The bundled FFmpeg is minimal (no lavfi/encoders), so the
+  # synthetic clip is versioned beside this script and copied
+  # into the app data dir the harness resolves.
   $ciDir = "$env:LOCALAPPDATA\$AppName\ci-synthetic"
   New-Item -ItemType Directory -Force $ciDir | Out-Null
-  & $ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=25" `
-    -c:v libx264 -pix_fmt yuv420p -g 30 "$ciDir\clip-video.mp4" 2>$null
-  if ($LASTEXITCODE -ne 0) {
-    # Minimal FFmpeg may lack libx264: native mpeg4 in MP4
-    # still decodes in Media Foundation and moves.
-    & $ffmpeg -y -f lavfi -i "testsrc2=size=1280x720:rate=30:duration=25" `
-      -c:v mpeg4 -pix_fmt yuv420p "$ciDir\clip-video.mp4" 2>$null
-  }
-  & $ffmpeg -y -f lavfi -i "sine=frequency=440:duration=25" `
-    -c:a aac "$ciDir\clip-audio.m4a" 2>$null
+  $ciSource = Join-Path $PSScriptRoot 'ci-synthetic'
+  Copy-Item "$ciSource\clip-video.mp4" "$ciDir\clip-video.mp4" -Force
+  Copy-Item "$ciSource\clip-audio.m4a" "$ciDir\clip-audio.m4a" -Force
   if (-not (Test-Path "$ciDir\clip-video.mp4") -or
       -not (Test-Path "$ciDir\clip-audio.m4a")) {
-    Write-Host 'native clip gate FAILED: synthetic clip generation failed'
+    Write-Host 'native clip gate FAILED: synthetic clip copy failed'
     Dump-Tree; exit 1
   }
-  Write-Host 'native clip gate: synthetic clip generated'
+  Write-Host 'native clip gate: synthetic clip staged'
   Focus-AppWindow
   [System.Windows.Forms.SendKeys]::SendWait('{F8}')
   $clipDeadline = (Get-Date).AddSeconds(45)
