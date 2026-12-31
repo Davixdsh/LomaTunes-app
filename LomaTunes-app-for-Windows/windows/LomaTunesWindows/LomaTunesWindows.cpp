@@ -1112,6 +1112,21 @@ LRESULT CALLBACK GetMessageHookProc(int code, WPARAM wParam,
           (msg->wParam == VK_F11 || msg->wParam == VK_ESCAPE)) {
         ReleaseFullscreenKey(msg->wParam == VK_ESCAPE);
       }
+      if (msg->message == WM_LBUTTONDOWN && msg->hwnd) {
+        // Click over the clip island: the island child HWND
+        // may not be subclassed yet, but every message for
+        // this UI thread passes here. Wake the HUD on click
+        // only; never consume the click.
+        HWND const root = GetAncestor(msg->hwnd, GA_ROOT);
+        if (root && root == g_mainHwnd &&
+            GetForegroundWindow() == root) {
+          try {
+            lomatunes::NativeClipEngine::Instance()
+                .ReportPointerDown();
+          } catch (...) {
+          }
+        }
+      }
       if ((msg->message == WM_KEYDOWN ||
            (msg->message == WM_SYSKEYDOWN && msg->wParam == VK_F11)) &&
           !(msg->lParam & (1LL << 30)) &&  // ignore auto-repeat
