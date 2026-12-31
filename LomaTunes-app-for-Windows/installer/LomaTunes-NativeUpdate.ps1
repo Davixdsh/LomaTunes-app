@@ -483,7 +483,11 @@ function Test-BootAcked($Pending) {
 }
 function Wait-BootAck($Proc, $Pending) {
   $deadline = (Get-Date).AddSeconds($BootTimeoutSeconds)
+  $waitStart = Get-Date
   while ((Get-Date) -lt $deadline) {
+    $elapsed = [int]((Get-Date) - $waitStart).TotalSeconds
+    Set-UpdateWindow 'Reabrindo o LomaTunes...' 95 `
+      "Confirmando a abertura da nova versao (${elapsed}s de ${BootTimeoutSeconds}s)."
     if (Test-BootAcked $Pending) { return $true }
     if ($Proc -and $Proc.HasExited) {
       # Grace for an ack racing the exit, then it is a failed boot
@@ -784,7 +788,7 @@ function Invoke-NativeUpdate {
   New-Item -ItemType Directory -Force $TempDir | Out-Null
   $manifestPath = Join-Path $TempDir 'native-manifest.json'
   Invoke-WebRequest -Uri "$BaseUrl/native-manifest.json" `
-    -OutFile $manifestPath -UseBasicParsing
+    -OutFile $manifestPath -UseBasicParsing -TimeoutSec 60
   $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
   if ($manifest.format -notin @(1, 2) -or $manifest.variant -ne 'testing') {
     throw 'Native manifest is not a Testing payload.'
@@ -946,7 +950,7 @@ function Invoke-NativeUpdate {
     $escaped = (($file.relPath -split '/') |
       ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
     Invoke-WebRequest -Uri "$BaseUrl/files/$escaped" `
-      -OutFile $dest -UseBasicParsing
+      -OutFile $dest -UseBasicParsing -TimeoutSec 120
     if ((Get-Item -LiteralPath $dest).Length -ne [long]$file.size -or
         (Get-Sha256 $dest) -ne ([string]$file.sha256).ToLowerInvariant()) {
       throw "Integrity check failed: $($file.relPath)"
@@ -958,7 +962,7 @@ function Invoke-NativeUpdate {
   if ($component) {
     $zipPath = Join-Path $TempDir 'python-component.zip'
     Invoke-WebRequest -Uri ([string]$component.url) `
-      -OutFile $zipPath -UseBasicParsing
+      -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
     if ((Get-Item -LiteralPath $zipPath).Length -ne [long]$component.size -or
         (Get-Sha256 $zipPath) -ne ([string]$component.sha256).ToLowerInvariant()) {
       throw 'Python component integrity check failed.'
