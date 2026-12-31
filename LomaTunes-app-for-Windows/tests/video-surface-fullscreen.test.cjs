@@ -32,7 +32,7 @@ test('XAML hosting: WinUI WebView2 XamlIsland with RNW XamlSupport', () => {
   assert.match(src, /video-surface core failed stage=/);
   assert.match(src, /MarkCoreFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
-test('root/element pinned to the Fabric frame', () => {
+test('root/element stretch to the island, never pinned', () => {
   const src = view();
   const header = read('native/LomaTunesPlayer/LomaTunesVideoView.h');
   assert.match(header, /Controls::Grid m_root/);
@@ -44,8 +44,8 @@ test('root/element pinned to the Fabric frame', () => {
   assert.match(src, /newLayoutMetrics\.Frame\.Height/);
   // Pin via locals: a 0 frame clears the pin (NaN = stretch)
   // instead of keeping a stale size across F11/DPI changes.
-  assert.match(src, /double const width = m_frameWidth > 0 \? m_frameWidth/);
-  assert.match(src, /double const height = m_frameHeight > 0 \? m_frameHeight/);
+  assert.match(src, /Never pin explicit Width\/Height/);
+  assert.match(src, /disable-direct-composition-video-overlays/);
   assert.match(src, /quiet_NaN\(\)/);
   assert.match(src, /m_root\.Width\(width\)/);
   assert.match(src, /m_root\.Height\(height\)/);
