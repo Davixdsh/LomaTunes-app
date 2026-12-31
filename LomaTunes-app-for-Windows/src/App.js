@@ -239,8 +239,8 @@ function CiVideoHarness({navigation}) {
   const statusHandlerRef = useRef(() => {});
   const ciStartedRef = useRef(false);
   statusHandlerRef.current = status => {
-    if (!ciStartedRef.current && status?.firstFrameReady &&
-        status?.surfaceVisible) {
+    if (!ciStartedRef.current && status?.isLoaded &&
+        status?.firstFrameReady && status?.surfaceVisible) {
       ciStartedRef.current = true;
       videoRef.current?.playAsync?.().catch(() => {});
     }
