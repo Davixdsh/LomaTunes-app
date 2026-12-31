@@ -222,7 +222,7 @@ IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
     IBuffer buffer, uint32_t count, InputStreamOptions options) const {
   // Hold a strong reference across co_await: MF may Close and
   // release its reference while a read is in flight.
-  auto self = get_strong();
+  auto self = const_cast<HttpRangeStream*>(this)->get_strong();
   auto state = m_state;
   if (m_closed.load()) throw winrt::hresult_illegal_state_change();
   // Without Partial the contract is fill count or EOF; the
