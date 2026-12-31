@@ -1350,6 +1350,8 @@ export default function usePlayerPlayback({
             // first frame without it is a clip playing under
             // grey, and the log must say so (Davi 2026-12-30).
             surfaceVisible: loadedStatus?.surfaceVisible === true,
+            nativeLog: String(loadedStatus?.nativeLog || '')
+              .split(' | ').filter(Boolean).slice(-12),
             isBuffering: loadedStatus?.isBuffering === true,
           },
         });

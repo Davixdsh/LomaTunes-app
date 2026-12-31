@@ -70,6 +70,7 @@ export default function PlayerVideoView({
   // a useEffect reset painted one commit of the new clip with
   // the previous clip's firstFrameReady=true (no overlay).
   const [firstFrameReady, setFirstFrameReady] = useState(false);
+  const [surfaceVisible, setSurfaceVisible] = useState(false);
   const [buffering, setBuffering] = useState(false);
   const [bufferProgress, setBufferProgress] = useState(null);
   const overlayTrackerRef = useRef(null);
@@ -88,6 +89,7 @@ export default function PlayerVideoView({
   if (seenGeneration !== videoSource.loadGeneration) {
     setSeenGeneration(videoSource.loadGeneration);
     setFirstFrameReady(false);
+    setSurfaceVisible(false);
     setBuffering(false);
     setBufferProgress(null);
     overlayTrackerRef.current.reset();
@@ -263,6 +265,7 @@ export default function PlayerVideoView({
           }
           errorNotifiedKeyRef.current = '';
           if (status?.firstFrameReady) setFirstFrameReady(true);
+          if (status?.surfaceVisible) setSurfaceVisible(true);
           noteOverlayStatus(status);
           noteMouseActivity(status);
           const pending = pendingVideoLoadRef.current;
@@ -287,6 +290,7 @@ export default function PlayerVideoView({
           // audible over a frameless grey surface, which is
           // exactly what must stay covered.
           if (status?.firstFrameReady) setFirstFrameReady(true);
+          if (status?.surfaceVisible) setSurfaceVisible(true);
           noteOverlayStatus(status);
           // Before the pending-load early return: mouse
           // movement wakes the HUD even while the clip loads.
@@ -307,7 +311,7 @@ export default function PlayerVideoView({
           if (!pending) statusHandlerRef.current(status);
         }}
       />
-      {(!firstFrameReady || buffering) && (
+      {(!firstFrameReady || !surfaceVisible || buffering) && (
         <PlayerVideoLoadingOverlay
           currentTrack={currentTrack}
           autoLyrics={autoLyrics}

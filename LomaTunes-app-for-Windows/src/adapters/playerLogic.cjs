@@ -557,7 +557,8 @@ function statusSignature(status, generation) {
   const diagnostic = status?.diagnostic || {};
   return [
     generation, status?.mediaType || '', status?.isLoaded, status?.isLoading,
-    status?.firstFrameReady, status?.isPlaying, status?.isBuffering,
+    status?.firstFrameReady, status?.surfaceVisible === true,
+    status?.isPlaying, status?.isBuffering,
     status?.positionMillis, status?.durationMillis,
     status?.playableDurationMillis, status?.didJustFinish,
     status?.error || '', status?.errorCode || '', status?.httpStatus || 0,

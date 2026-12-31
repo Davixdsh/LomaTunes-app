@@ -49,6 +49,10 @@ test('clip surface is WinUI WebView2 in XamlIsland with RNW XamlSupport', () => 
   assert.doesNotMatch(src, /WEBVIEW2_USER_DATA_FOLDER|WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS/);
   assert.match(src, /webview2-video/);
   assert.match(src, /--autoplay-policy=no-user-gesture-required/);
+  // Davi 2026-12-30 F11: surfaceVisible acked, grey screen.
+  // DirectComposition hardware video overlay plane presented
+  // grey on his GPU; Chromium must composite video itself.
+  assert.match(src, /--disable-direct-composition-video-overlays/);
   assert.match(src, /m_element\.Width\(width\)/);
   assert.match(src, /m_element\.Height\(height\)/);
   // Reveal never gates by opacity (grey video plane, Davi
@@ -749,9 +753,9 @@ test('loading clip shows cover/lyrics/loading, never grey surface', () => {
   // useEffect commit with the previous clip's reveal state).
   assert.doesNotMatch(winView, /isLoaded && status\?\.isPlaying/);
   assert.match(winView, /createBufferingOverlayTracker/);
-  assert.match(winView, /\(!firstFrameReady \|\| buffering\)/);
+  assert.match(winView, /\(!firstFrameReady \|\| !surfaceVisible \|\| buffering\)/);
   assert.match(winView,
-    /if \(seenGeneration !== videoSource\.loadGeneration\) \{\s*setSeenGeneration\(videoSource\.loadGeneration\);\s*setFirstFrameReady\(false\);\s*setBuffering\(false\);/);
+    /if \(seenGeneration !== videoSource\.loadGeneration\) \{\s*setSeenGeneration\(videoSource\.loadGeneration\);\s*setFirstFrameReady\(false\);\s*setSurfaceVisible\(false\);\s*setBuffering\(false\);/);
   assert.doesNotMatch(winView, /useEffect\(\(\) => \{ setFirstFrameReady\(false\); \}/);
 
   const androidView = fs.readFileSync(path.join(root,
@@ -1375,4 +1379,14 @@ test('diagnostics header names version, variant and platform', () => {
   assert.match(app, /appIdentity\?\.versionDisplay/);
   assert.match(app, /variant: appIdentity\?\.testing \? 'Testing' : 'principal'/);
   assert.match(app, /platform: 'Windows'/);
+});
+
+test('surface ack needs island paint evidence, overlay waits for it', () => {
+  const native = view();
+  assert.match(native, /islandWidth > 0 && islandHeight > 0/);
+  assert.match(native, /hasXamlRoot/);
+  assert.match(native, /video-surface revealed size=/);
+  const winView = read('src/adapters/PlayerVideoView.windows.js');
+  assert.match(winView, /!surfaceVisible/);
+  assert.match(winView, /status\?\.surfaceVisible/);
 });

@@ -393,8 +393,28 @@ bool LomaTunesVideoViewComponentView::ApplyVisibility() {
     // readback alone acked a 0-height surface and the engine
     // stopped retrying over grey. Unacked keeps the bounded
     // retry/watchdog path alive until layout delivers size.
+    int64_t islandWidth = 0;
+    int64_t islandHeight = 0;
+    bool hasXamlRoot = false;
+    try {
+      if (m_island) {
+        auto islandSize = m_island.ContentIsland().ActualSize();
+        islandWidth = static_cast<int64_t>(islandSize.x);
+        islandHeight = static_cast<int64_t>(islandSize.y);
+      }
+      hasXamlRoot = m_element.XamlRoot() != nullptr;
+    } catch (...) {}
+    // Paint evidence, not layout alone (Davi 2026-12-30 F11:
+    // surfaceVisible:true, grey screen): ack only when the
+    // island itself is sized in the tree. The DirectComposition
+    // video-overlay plane is disabled at environment creation
+    // (see CreateCoreAsync) so Chromium composites the video
+    // into the page surface instead of a hardware overlay plane
+    // that presented grey on his GPU while audio played.
     bool const sized = elementWidth > 0 && elementHeight > 0 &&
-                       rootWidth > 0 && rootHeight > 0;
+                       rootWidth > 0 && rootHeight > 0 &&
+                       islandWidth > 0 && islandHeight > 0 &&
+                       hasXamlRoot;
     if (m_revealed) {
       try { m_root.InvalidateArrange(); } catch (...) {}
       try { m_element.InvalidateArrange(); } catch (...) {}
@@ -412,6 +432,9 @@ bool LomaTunesVideoViewComponentView::ApplyVisibility() {
           " frame=" +
           std::to_string(static_cast<int64_t>(m_frameWidth)) + "x" +
           std::to_string(static_cast<int64_t>(m_frameHeight)) +
+          " island=" + std::to_string(islandWidth) + "x" +
+          std::to_string(islandHeight) +
+          " xamlRoot=" + (hasXamlRoot ? "1" : "0") +
           " opacity=1 ack=" + (sized ? "1" : "0") +
           " order=surface<overlay<hud repaint=1");
       return sized;
@@ -570,7 +593,8 @@ winrt::fire_and_forget LomaTunesVideoViewComponentView::CreateCoreAsync() {
       stage = "environment";
       auto options = webview2::CoreWebView2EnvironmentOptions{};
       options.AdditionalBrowserArguments(winrt::hstring(
-          L"--autoplay-policy=no-user-gesture-required"));
+          L"--autoplay-policy=no-user-gesture-required "
+          L"--disable-direct-composition-video-overlays"));
       auto environment =
           co_await webview2::CoreWebView2Environment::CreateWithOptionsAsync(
               L"", winrt::hstring(folder), options);
@@ -764,10 +788,13 @@ void LomaTunesVideoViewComponentView::ApplyFrameSize() {
     // A 0 frame clears the pin (NaN = auto/stretch): keeping the
     // last pinned size after the frame went away left the surface
     // at a stale size across F11/DPI changes.
-    double const width = m_frameWidth > 0 ? m_frameWidth
-                                          : std::numeric_limits<double>::quiet_NaN();
-    double const height = m_frameHeight > 0 ? m_frameHeight
-                                            : std::numeric_limits<double>::quiet_NaN();
+    // Never pin explicit Width/Height: the ChildSiteLink owns
+    // the island size; a pinned size that disagrees with the
+    // island's ActualSize left the WebView2 surface unpainted
+    // (grey) at a layout size that acked. Stretch fills the
+    // island in window and F11 alike.
+    double const width = std::numeric_limits<double>::quiet_NaN();
+    double const height = std::numeric_limits<double>::quiet_NaN();
     if (m_root) {
       m_root.Width(width);
       m_root.Height(height);
