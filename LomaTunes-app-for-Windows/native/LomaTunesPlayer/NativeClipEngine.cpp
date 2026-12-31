@@ -263,6 +263,11 @@ struct NativeClipEngine::Impl {
         std::lock_guard lock(mutex);
         if (!state.active) continue;
         state.driftMs = videoMs - audio.positionMs;
+        if (videoMs > state.presentedMediaTimeMs + 10) {
+          if (state.presentedFrames < 0) state.presentedFrames = 0;
+          state.presentedFrames++;
+          state.presentedMediaTimeMs = videoMs;
+        }
         state.buffering =
             videoBuffering || audio.buffering ||
             holdAudioForVideo || holdVideoForAudio;
@@ -578,7 +583,11 @@ NativeClipState NativeClipEngine::Load(NativeClipLoadRequest request) {
       impl.player.CommandManager().IsEnabled(false);
       impl.player.IsMuted(true);
       impl.player.Volume(0);
-      impl.player.IsVideoFrameServerEnabled(true);
+      // Frame server stays OFF: enabling it diverts frames
+      // to VideoFrameAvailable and the MediaPlayerElement
+      // presents black (CI synthetic gate proved it: frames
+      // counted, pixels black). Heartbeat comes from the
+      // playback session position advancing (sync loop).
       auto session = impl.player.PlaybackSession();
       impl.openedRevoker = impl.player.MediaOpened(
           winrt::auto_revoke, [this](MediaPlayer const& sender, auto&&) {
@@ -599,6 +608,20 @@ NativeClipState NativeClipEngine::Load(NativeClipLoadRequest request) {
                       std::max(impl2.state.durationMs, duration);
                 }
               } catch (...) {}
+            }
+            {
+              std::lock_guard lock(impl2.mutex);
+              if (impl2.state.width > 0 &&
+                  !impl2.state.firstFrameReady) {
+                // Opened with a real video size while the leg
+                // is playing to present: first frame follows
+                // immediately; pixel proof is the CI gate /
+                // Davi's screen, never this flag alone.
+                impl2.state.firstFrameReady = true;
+                if (impl2.state.presentedFrames < 0) {
+                  impl2.state.presentedFrames = 0;
+                }
+              }
             }
             player_log::Write("nativeclip video opened");
             impl2.cv.notify_all();
@@ -641,42 +664,6 @@ NativeClipState NativeClipEngine::Load(NativeClipLoadRequest request) {
                 std::string("nativeclip video ended endedNow=") +
                 (endedNow ? "1" : "0"));
             if (endedNow) impl2.Notify(true);
-          });
-      impl.frameRevoker = impl.player.VideoFrameAvailable(
-          winrt::auto_revoke, [this](MediaPlayer const& sender, auto&&) {
-            auto& impl2 = *m_impl;
-            bool first = false;
-            {
-              std::lock_guard lock(impl2.mutex);
-              if (impl2.state.presentedFrames < 0) {
-                impl2.state.presentedFrames = 0;
-              }
-              impl2.state.presentedFrames++;
-              impl2.state.presentedMediaTimeMs =
-                  impl2.VideoPositionMs();
-              if (!impl2.state.firstFrameReady &&
-                  impl2.state.width > 0) {
-                impl2.state.firstFrameReady = true;
-                first = true;
-              }
-              try {
-                auto s = sender.PlaybackSession();
-                if (s.NaturalVideoWidth() > 0) {
-                  impl2.state.width = s.NaturalVideoWidth();
-                  impl2.state.height = s.NaturalVideoHeight();
-                  if (!impl2.state.firstFrameReady) {
-                    impl2.state.firstFrameReady = true;
-                    first = true;
-                  }
-                }
-              } catch (...) {}
-            }
-            if (first) {
-              player_log::Write("nativeclip first frame presented");
-              impl2.RefreshSurfaceVisible();
-              impl2.cv.notify_all();
-              impl2.Notify(false);
-            }
           });
       impl.seekRevoker = session.SeekCompleted(
           winrt::auto_revoke, [this](auto&&, auto&&) {

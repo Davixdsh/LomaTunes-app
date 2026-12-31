@@ -237,7 +237,13 @@ function CiVideoHarness({navigation}) {
   const hudOpacity = useRef(new Animated.Value(1)).current;
   const hideTimer = useRef(null);
   const statusHandlerRef = useRef(() => {});
+  const ciStartedRef = useRef(false);
   statusHandlerRef.current = status => {
+    if (!ciStartedRef.current && status?.firstFrameReady &&
+        status?.surfaceVisible) {
+      ciStartedRef.current = true;
+      videoRef.current?.playAsync?.().catch(() => {});
+    }
     console.log(
       `ci-clip status route=${status?.clipRoute || ''} ` +
       `firstFrame=${status?.firstFrameReady === true} ` +

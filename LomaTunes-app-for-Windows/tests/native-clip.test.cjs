@@ -89,8 +89,8 @@ test('native legs: muted element image, engine audio, master clock', () => {
   const src = clip();
   assert.match(src, /IsMuted\(true\)/);
   assert.match(src, /Volume\(0\)/);
-  assert.match(src, /IsVideoFrameServerEnabled\(true\)/);
-  assert.match(src, /VideoFrameAvailable/);
+  assert.doesNotMatch(src, /IsVideoFrameServerEnabled\(true\)/);
+  assert.match(src, /presentedMediaTimeMs = videoMs/);
   assert.match(src, /AudioEngineFacade::Instance\(\)\.Load/);
   assert.match(src, /DecideSync\(/);
   assert.match(src, /clipRoute|native-media/);
