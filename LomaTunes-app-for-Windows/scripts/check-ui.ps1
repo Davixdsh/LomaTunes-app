@@ -781,9 +781,20 @@ if ($AppName -like '*Testing*') {
     Start-Sleep -Milliseconds 400
   }
   $buttonBefore = ([regex]::Matches((Read-SharedLog $startupLog), 'ci-clip hud button')).Count
+  # The Player route under the harness has same-labelled
+  # buttons; FindFirst can return that hidden one and the
+  # mouse click lands nowhere. Pick an on-screen candidate
+  # in the lower half (the harness HUD).
   $playButton = $null
   foreach ($name in @('Próxima música', 'Música anterior')) {
-    $playButton = Find-ByName $name
+    foreach ($candidate in (Find-AllByName $name)) {
+      $cr = $candidate.Current.BoundingRectangle
+      Write-Host "hud button candidate $name rect=$($cr.X),$($cr.Y) $($cr.Width)x$($cr.Height) offscreen=$($candidate.Current.IsOffscreen)"
+      if (-not $candidate.Current.IsOffscreen -and $cr.Width -gt 0 -and
+          $cr.Height -gt 0 -and $cr.Y -gt ($rect.Top + ($rect.Bottom - $rect.Top) / 2)) {
+        $playButton = $candidate; break
+      }
+    }
     if ($playButton) { break }
   }
   if ($playButton) {
