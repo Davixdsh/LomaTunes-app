@@ -1162,11 +1162,10 @@ test('updater shows its own progress window, console stays hidden', () => {
   assert.match(script, /Aplicando a atualização/);
   assert.match(script, /Reabrindo o LomaTunes/);
   assert.match(script, /Show-UpdateWindowError/);
-  // Bar harmonizes with the dark window: custom panels in the
-  // background palette, never the themed green ProgressBar.
-  assert.doesNotMatch(script, /Forms\.ProgressBar/);
-  assert.match(script, /UiBarFill/);
-  assert.match(script, /'#262626'/);
+  // Title bar matches the dark window body (immersive dark
+  // mode + caption color); the progress bar stays as it was.
+  assert.match(script, /DwmSetWindowAttribute/);
+  assert.match(script, /Forms\.ProgressBar/);
   assert.match(script, /-STA/);
   const native = read('LomaTunes-app-for-Windows/native/' +
     'LomaTunesPython/LomaTunesPythonModule.h');

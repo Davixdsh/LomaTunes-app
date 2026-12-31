@@ -200,7 +200,6 @@ $script:UiForm = $null
 $script:UiStage = $null
 $script:UiDetail = $null
 $script:UiBar = $null
-$script:UiBarFill = $null
 $script:UiClose = $null
 function Show-UpdateWindow {
   if ($script:UiForm -or -not $ResultId -or $CheckOnly -or
@@ -235,20 +234,12 @@ function Show-UpdateWindow {
     $script:UiStage.Location = New-Object System.Drawing.Point(20, 54)
     $script:UiStage.Size = New-Object System.Drawing.Size(380, 24)
     $form.Controls.Add($script:UiStage)
-    # Custom bar in the window palette: the themed ProgressBar
-    # renders green and ignores ForeColor/BackColor under visual
-    # styles (Davi 2026-12-31: bar should match the background).
-    $script:UiBar = New-Object System.Windows.Forms.Panel
+    $script:UiBar = New-Object System.Windows.Forms.ProgressBar
     $script:UiBar.Location = New-Object System.Drawing.Point(20, 84)
     $script:UiBar.Size = New-Object System.Drawing.Size(364, 14)
-    $script:UiBar.BackColor =
-      [System.Drawing.ColorTranslator]::FromHtml('#262626')
-    $script:UiBarFill = New-Object System.Windows.Forms.Panel
-    $script:UiBarFill.Location = New-Object System.Drawing.Point(0, 0)
-    $script:UiBarFill.Size = New-Object System.Drawing.Size(7, 14)
-    $script:UiBarFill.BackColor =
-      [System.Drawing.ColorTranslator]::FromHtml('#E8E8E8')
-    $script:UiBar.Controls.Add($script:UiBarFill)
+    $script:UiBar.Minimum = 0
+    $script:UiBar.Maximum = 100
+    $script:UiBar.Value = 2
     $form.Controls.Add($script:UiBar)
     $script:UiDetail = New-Object System.Windows.Forms.Label
     $script:UiDetail.Text = ''
@@ -266,6 +257,28 @@ function Show-UpdateWindow {
     $script:UiClose.Add_Click({ $script:UiForm.Close() })
     $form.Controls.Add($script:UiClose)
     $script:UiForm = $form
+    # Title bar in the same dark color as the window body
+    # (Davi 2026-12-31: the white caption bar stood out).
+    # Immersive dark mode covers Win10 1809+/Win11; caption
+    # color pins the exact #121212 on Win11. Best effort:
+    # older Windows keeps the default caption.
+    try {
+      if (-not ('LomaDwm' -as [type])) {
+        Add-Type -Namespace '' -Name 'LomaDwm' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+public static extern int DwmSetWindowAttribute(
+  System.IntPtr hwnd, int attr, ref int value, int size);
+'@
+      }
+      $dark = 1
+      [void][LomaDwm]::DwmSetWindowAttribute(
+        $form.Handle, 20, [ref]$dark, 4)
+      [void][LomaDwm]::DwmSetWindowAttribute(
+        $form.Handle, 19, [ref]$dark, 4)
+      $caption = 0x121212
+      [void][LomaDwm]::DwmSetWindowAttribute(
+        $form.Handle, 35, [ref]$caption, 4)
+    } catch { }
     $form.Show()
     [System.Windows.Forms.Application]::DoEvents()
   } catch {
@@ -279,9 +292,8 @@ function Set-UpdateWindow([string]$Stage, [int]$Percent,
   try {
     $script:UiStage.Text = $Stage
     if ($Percent -ge 0) {
-      $pct = [Math]::Max(0, [Math]::Min(100, $Percent))
-      $script:UiBarFill.Width =
-        [int][Math]::Round($script:UiBar.Width * $pct / 100)
+      $script:UiBar.Style = 'Continuous'
+      $script:UiBar.Value = [Math]::Max(0, [Math]::Min(100, $Percent))
     }
     $script:UiDetail.Text = $Detail
     [System.Windows.Forms.Application]::DoEvents()
