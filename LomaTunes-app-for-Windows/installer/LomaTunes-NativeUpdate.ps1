@@ -938,7 +938,7 @@ function Invoke-NativeUpdate {
     $pct = if ($downloadBytes -gt 0) {
       10 + [int](60 * $downloadedBytes / $downloadBytes) } else { 70 }
     Set-UpdateWindow 'Baixando a atualização…' $pct `
-      ("Arquivo $downloadIndex de $($changed.Count) — " +
+      ("Arquivo $downloadIndex de $($changed.Count) - " +
        "$unchangedCount já estão na versão atual e não serão baixados de novo.")
 
     $dest = Join-AppPath $stage $file.relPath
