@@ -8,6 +8,7 @@
 
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Hosting.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.h>
 
@@ -107,12 +108,37 @@ void LomaTunesVideoViewComponentView::Initialize(
 
     m_root = winrt::Microsoft::UI::Xaml::Controls::Grid{};
     // No opaque root background competing with the video
-    // plane; letterbox shows the app root backdrop.
+    // plane; letterbox shows the app root backdrop. The
+    // background is transparent but present: without a brush
+    // the grid is not hit-testable and PointerPressed below
+    // never fires.
+    m_root.Background(
+        winrt::Microsoft::UI::Xaml::Media::SolidColorBrush{
+            winrt::Windows::UI::Colors::Transparent()});
     m_root.HorizontalAlignment(
         winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
     m_root.VerticalAlignment(
         winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
-    m_root.IsHitTestVisible(false);
+    // The root (not the element) takes the click: the
+    // element stays hit-test invisible and unfocusable, the
+    // press bubbles to the root, and ReportPointerDown wakes
+    // the RN HUD above the island. This is the island's own
+    // input stage -- the window subclass/hook only ever saw
+    // legacy WM_LBUTTONDOWN, which Composition islands do
+    // not deliver (HUD never woke on click, Davi 0.4.145).
+    // Movement is deliberately not handled: only a press
+    // wakes the HUD, never pointer motion.
+    m_pointerPressed = m_root.PointerPressed(
+        winrt::auto_revoke,
+        [](winrt::Windows::Foundation::IInspectable const&,
+           winrt::Microsoft::UI::Xaml::Input::
+               PointerRoutedEventArgs const&) {
+          try {
+            lomatunes::NativeClipEngine::Instance()
+                .ReportPointerDown("xaml");
+          } catch (...) {
+          }
+        });
     m_root.Children().Append(m_element);
 
     m_loaded = m_element.Loaded(
@@ -387,6 +413,7 @@ void LomaTunesVideoViewComponentView::TeardownOnUi() noexcept {
   try { m_layoutMetricsChanged.revoke(); } catch (...) {}
   try { m_loaded.revoke(); } catch (...) {}
   try { m_elementSizeChanged.revoke(); } catch (...) {}
+  try { m_pointerPressed.revoke(); } catch (...) {}
   lomatunes::NativeClipEngine::Instance().Detach(m_surfaceGeneration);
   try {
     if (auto componentView = m_componentView.get()) {

@@ -147,9 +147,13 @@ function SmoothProgressBar({
     }
     if (!isPlaying) return undefined;
     let frame;
+    let lastPaintAt = 0;
     const loop = () => {
       const now = monotonicNowMs();
-      paint(smoothDisplayPosition(displayMsRef.current, anchorRef.current, now, true, duration));
+      if (now - lastPaintAt >= 8) {
+        lastPaintAt = now;
+        paint(smoothDisplayPosition(displayMsRef.current, anchorRef.current, now, true, duration));
+      }
       frame = requestFrame(loop);
     };
     frame = requestFrame(loop);
@@ -848,6 +852,10 @@ export default function PlayerScreen({ route, navigation }) {
       togglePlayPause,
       next,
       previous,
+      // Keyboard escape hatch (Windows V): flip audio<->clip
+      // at any moment, even if the HUD failed to appear.
+      flipMediaType: () => mediaTypeChangeRef.current?.(
+        mediaTypeRef.current === 'video' ? 'audio' : 'video'),
       revealControls: showControls,
       touchControls: touchVisibleControls,
       isControlsVisible: () => controlsVisibleRef.current,

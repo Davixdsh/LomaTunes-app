@@ -271,8 +271,12 @@ test('lyrics hide by opacity behind menu, HUD never forced', () => {
 test('clip letterbox transparent over app backdrop, SMTC exact', () => {
   const view = read(
     'LomaTunes-app-for-Windows/native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.doesNotMatch(view, /SolidColorBrush/); // transparent island root (composition fix)
-  assert.doesNotMatch(view, /Color\{0, 0, 0, 0\}/);
+  // Transparent brush only: the island root needs a brush to
+  // be hit-testable for PointerPressed (click wakes HUD,
+  // Davi 0.4.145); an opaque root would compete with the
+  // video plane/letterbox again.
+  assert.match(view, /SolidColorBrush\{\s*winrt::Windows::UI::Colors::Transparent\(\)\}/);
+  assert.doesNotMatch(view, /Colors::Black|Color\{255/);
   const engine = read(
     'LomaTunes-app-for-Windows/native/LomaTunesPlayer/NativeClipEngine.cpp');
   assert.match(engine, /IsMuted\(true\)/);

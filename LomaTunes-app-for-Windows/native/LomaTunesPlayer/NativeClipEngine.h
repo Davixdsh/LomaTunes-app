@@ -142,7 +142,10 @@ class NativeClipEngine {
   // Window-side activity: movement only feeds the cursor idle
   // timer; a click wakes the HUD (Davi: clique abre).
   void ReportMouseActivity();
-  void ReportPointerDown();
+  // source names the input stage that saw the click
+  // (pointer/mouse/xaml) for the diagnostic log; duplicate
+  // reports of one physical click are deduped inside.
+  void ReportPointerDown(const char* source = "unknown");
   void SetCursorHidden(bool hidden);
   void SetWindowOccluded(bool occluded);
   // Audio-leg status tick from PlayerEngine's facade callback.

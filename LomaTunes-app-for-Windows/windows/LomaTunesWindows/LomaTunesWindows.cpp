@@ -915,12 +915,18 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
       }
     }
   }
-  if (message == WM_LBUTTONDOWN && root == g_mainHwnd) {
+  if ((message == WM_LBUTTONDOWN || message == WM_POINTERDOWN) &&
+      root == g_mainHwnd) {
     // Stationary click over the clip/HUD: wake the HUD.
-    // Movement above deliberately does not.
+    // Movement above deliberately does not. WM_POINTERDOWN
+    // is the message WinUI/RNW Composition islands actually
+    // receive; legacy WM_LBUTTONDOWN alone never arrived
+    // over the clip island (CI 0.4.142 centre-click gate and
+    // Davi 0.4.145: no pointer-down log, HUD never woke).
     NoteMouseActivity();
     try {
-      lomatunes::NativeClipEngine::Instance().ReportPointerDown();
+      lomatunes::NativeClipEngine::Instance().ReportPointerDown(
+          message == WM_POINTERDOWN ? "pointer" : "mouse");
     } catch (...) {
     }
   }
@@ -1112,7 +1118,8 @@ LRESULT CALLBACK GetMessageHookProc(int code, WPARAM wParam,
           (msg->wParam == VK_F11 || msg->wParam == VK_ESCAPE)) {
         ReleaseFullscreenKey(msg->wParam == VK_ESCAPE);
       }
-      if (msg->message == WM_LBUTTONDOWN && msg->hwnd) {
+      if ((msg->message == WM_LBUTTONDOWN ||
+           msg->message == WM_POINTERDOWN) && msg->hwnd) {
         // Click over the clip island: the island child HWND
         // may not be subclassed yet, but every message for
         // this UI thread passes here. Wake the HUD on click
@@ -1121,7 +1128,9 @@ LRESULT CALLBACK GetMessageHookProc(int code, WPARAM wParam,
         if (root && root == g_mainHwnd) {
           try {
             lomatunes::NativeClipEngine::Instance()
-                .ReportPointerDown();
+                .ReportPointerDown(
+                    msg->message == WM_POINTERDOWN ? "pointer"
+                                                   : "mouse");
           } catch (...) {
           }
         }

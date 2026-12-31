@@ -157,9 +157,13 @@ test('bar presence syncs once per route and does not render per sample', () => {
   // Boolean state only; repeated status samples with the same value
   // do not change the shell, and route changes resync paused or
   // remembered identities that emit no status.
-  assert.match(app, /onPlaybackStatusChange\(\(\) => setHasTrack\(!!getNowPlayingTrack\(\)\)\)/);
+  // Ref-guarded sync: setState only when the boolean flips,
+  // so 4 status samples/s while playing never re-render the
+  // shell (audio-only CPU audit, Davi 2026-12-31).
+  assert.match(app, /onPlaybackStatusChange\(syncHasTrack\)/);
+  assert.match(app, /if \(next !== hasTrackRef\.current\)/);
   assert.match(app, /setCurrentRoute\(name\);\n    \/\/ Leaving the Player may not emit a playback status/);
-  assert.match(app, /setHasTrack\(!!getNowPlayingTrack\(\)\);\n  \}, \[navigationRef\]\);/);
+  assert.match(app, /syncHasTrack\(\);\n  \}, \[navigationRef, syncHasTrack\]\);/);
 
   const bar = readAndroid('src/components/NowPlayingBar.js');
   assert.match(bar, /HIDDEN_ROUTES\.has\(routeNameRef\.current\)/);

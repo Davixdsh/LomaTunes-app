@@ -1094,13 +1094,21 @@ void NativeClipEngine::ReportMouseActivity() {
   m_impl->state.lastMouseActivityMs = NowMs();
 }
 
-void NativeClipEngine::ReportPointerDown() {
+void NativeClipEngine::ReportPointerDown(const char* source) {
+  // One physical click can be reported by several stages
+  // (WH_GETMESSAGE hook, window subclass, XAML PointerPressed
+  // on the island root): dedupe inside 250 ms so JS sees one
+  // pointerDownMs change and the log names the first stage
+  // that actually received the click.
+  const int64_t now = NowMs();
   {
     std::lock_guard lock(m_impl->mutex);
-    m_impl->state.pointerDownMs = NowMs();
-    m_impl->state.lastMouseActivityMs = m_impl->state.pointerDownMs;
+    if (now - m_impl->state.pointerDownMs < 250) return;
+    m_impl->state.pointerDownMs = now;
+    m_impl->state.lastMouseActivityMs = now;
   }
-  player_log::Write("nativeclip pointer down");
+  player_log::Write(std::string("nativeclip pointer down source=") +
+                    (source ? source : "unknown"));
   m_impl->Notify(false);
 }
 

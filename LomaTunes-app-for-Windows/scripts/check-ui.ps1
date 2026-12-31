@@ -60,6 +60,22 @@ function Wait-ByName([string]$Name, [int]$Seconds = 30) {
   return $null
 }
 
+function Sample-AppCpu($Label) {
+  # Diagnostic only (Davi 2026-12-31: audio-only 50%+ CPU vs
+  # clip 5-10% on his PC): process CPU over 3s, logged for
+  # trend, never a gate -- runner load is not his machine.
+  try {
+    $p = Get-Process -Name $AppName.Replace(' ','') -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $p) { $p = Get-Process | Where-Object { $_.MainWindowTitle -like "*$AppName*" } | Select-Object -First 1 }
+    if (-not $p) { Write-Host "cpu sample $Label unavailable"; return }
+    $before = $p.TotalProcessorTime.TotalMilliseconds
+    Start-Sleep -Seconds 3
+    $p.Refresh()
+    $delta = $p.TotalProcessorTime.TotalMilliseconds - $before
+    $pct = [Math]::Round($delta / 30, 1)
+    Write-Host "cpu sample $Label processCpuMs3s=$([Math]::Round($delta)) approxOneCorePct=$pct"
+  } catch { Write-Host "cpu sample $Label failed: $($_.Exception.Message)" }
+}
 function Bring-AppForward {
   $proc = Get-Process -Name $ProcName -ErrorAction SilentlyContinue |
     Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
@@ -528,6 +544,7 @@ if ($null -eq $script:nearWhiteRatio -or $script:nearWhiteRatio -lt 0.001) {
   Dump-Tree; exit 1
 }
 Write-Host 'player visual gate: title/control pixels visible above backdrop'
+Sample-AppCpu 'audio-player'
 # Cover/backdrop colour gate: the fixed 'lofi beats' first result
 # has a colourful cover (0.1.0 CI screenshot: 16% colourful pixels).
 # Grey cover+backdrop (0.1.1-0.1.4, Davi entry report) measured
@@ -749,6 +766,43 @@ if ($AppName -like '*Testing*') {
     Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'; exit 1
   }
   Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'
+  Sample-AppCpu 'clip-hud'
+  # HUD must be CLICKABLE over the island, not just painted:
+  # real mouse click on the play/pause button (UIA rect for
+  # coordinates only, mouse_event for the click itself).
+  $buttonBefore = ([regex]::Matches((Read-SharedLog $startupLog), 'ci-clip hud button')).Count
+  $playButton = $null
+  foreach ($name in @('Pausar', 'Tocar', 'Pause', 'Play')) {
+    $playButton = Find-ByName $name
+    if ($playButton) { break }
+  }
+  if ($playButton) {
+    $br = $playButton.Current.BoundingRectangle
+    if ($br.Width -gt 0 -and $br.Height -gt 0) {
+      [void][LomaTunesCI.U32]::SetCursorPos([int]($br.X + $br.Width / 2), [int]($br.Y + $br.Height / 2))
+      Start-Sleep -Milliseconds 300
+      [LomaTunesCI.U32]::mouse_event(0x0002, 0, 0, 0, [System.UIntPtr]::Zero)
+      Start-Sleep -Milliseconds 120
+      [LomaTunesCI.U32]::mouse_event(0x0004, 0, 0, 0, [System.UIntPtr]::Zero)
+      $buttonDeadline = (Get-Date).AddSeconds(5)
+      $buttonHit = $false
+      while ((Get-Date) -lt $buttonDeadline) {
+        if (([regex]::Matches((Read-SharedLog $startupLog), 'ci-clip hud button')).Count -gt $buttonBefore) {
+          $buttonHit = $true; break
+        }
+        Start-Sleep -Milliseconds 500
+      }
+      if (-not $buttonHit) {
+        Write-Host 'native clip gate FAILED: HUD button did not receive mouse click over island'
+        Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip-hud-button' 'CopyFromScreen'; exit 1
+      }
+      Write-Host 'native clip gate: HUD button received mouse click over island'
+    } else {
+      Write-Host 'native clip gate: HUD button rect empty, click proof skipped (diagnostic)'
+    }
+  } else {
+    Write-Host 'native clip gate: HUD button not in UIA tree, click proof skipped (diagnostic)'
+  }
   # Remote-route evidence: probe + ranged reads with the
   # sentinel header actually reached the server (the gate's
   # own readiness probe accounts for one line).

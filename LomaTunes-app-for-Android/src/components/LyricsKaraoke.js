@@ -91,11 +91,19 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
     [words]
   );
   const emphasizedWordRef = useRef(-1);
+  const emphasisIntervalRef = useRef(null);
   const emphasisAnimationRef = useRef(null);
   const updateWordEmphasis = useCallback((displayMs) => {
-    const interval = emphasisIntervals.find(
-      (item) => displayMs >= item.startMs && displayMs < item.endMs
-    );
+    // Per-frame: the cached interval covers almost every
+    // frame of a word; only search again outside it.
+    const cached = emphasisIntervalRef.current;
+    const interval = cached && displayMs >= cached.startMs
+      && displayMs < cached.endMs
+      ? cached
+      : emphasisIntervals.find(
+        (item) => displayMs >= item.startMs && displayMs < item.endMs
+      );
+    emphasisIntervalRef.current = interval || null;
     const next = interval ? interval.wordIndex : -1;
     if (next === emphasizedWordRef.current) return;
     const previous = emphasizedWordRef.current;
@@ -213,8 +221,15 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
     // Reference behaviour (JSON): only the ACTIVE word's --p changes per
     // frame; finished words flip to a done class once. Painting every
     // segment every frame was wasted Animated writes/layout on RNW.
+    // Scan from the last painted segment: singing moves
+    // forward, so the active segment is almost always the
+    // same or the next one (a seek falls back to a full scan
+    // via the transition branch below).
     let active = -1;
-    for (let index = 0; index < laidOut.length; index += 1) {
+    const scanFrom = paintedIndexRef.current >= 0
+      && displayMs >= (Number(laidOut[paintedIndexRef.current]?.startMs) || 0)
+      ? paintedIndexRef.current : 0;
+    for (let index = scanFrom; index < laidOut.length; index += 1) {
       if (displayMs < (Number(laidOut[index].endMs) || 0)) { active = index; break; }
     }
     if (active === -1) active = laidOut.length - 1;
@@ -304,8 +319,11 @@ export const SegmentText = React.memo(function SegmentText({ segments, lineText,
         if (gap > 100) gaps.over100 += 1;
         if (gap > gaps.maxMs) gaps.maxMs = gap;
       }
+      const previousFrameAt = lastFrameAt;
       lastFrameAt = now;
-      paintAll(smoothDisplayPosition(displayMsRef.current, clockRef.current, now, true));
+      if (previousFrameAt === null || now - previousFrameAt >= 8) {
+        paintAll(smoothDisplayPosition(displayMsRef.current, clockRef.current, now, true));
+      }
       frame = requestFrame(loop);
     };
     frame = requestFrame(loop);

@@ -158,14 +158,22 @@ function MainTabs({navigation}) {
   const layout = rootLayout || getAdaptiveLayout(width, height, {platformOS: 'windows'});
   const bottomNav = layout.navPosition === 'bottom';
   const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
-  useEffect(() => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())), []);
+  const hasTrackRef = useRef(hasTrack);
+  const syncHasTrack = useCallback(() => {
+    const next = !!getNowPlayingTrack();
+    if (next !== hasTrackRef.current) {
+      hasTrackRef.current = next;
+      setHasTrack(next);
+    }
+  }, []);
+  useEffect(() => onPlaybackStatusChange(syncHasTrack), [syncHasTrack]);
   // Update pop-up is modal over Home; the tab bar is a scene
   // sibling, so it disables itself while the pop-up is open.
   const [promptOpen, setPromptOpen] = useState(isUpdatePromptOpen());
   useEffect(() => onUpdatePromptOpenChange(setPromptOpen), []);
   useFocusEffect(useCallback(() => {
-    setHasTrack(!!getNowPlayingTrack());
-  }, []));
+    syncHasTrack();
+  }, [syncHasTrack]));
   return (
     <View style={styles.root} onLayout={measured.onLayout}>
     <Tab.Navigator
@@ -310,7 +318,7 @@ function CiVideoHarness({navigation}) {
         readiness={null}
         progressBar={<View />}
         isPlaying
-        togglePlayPause={() => {}}
+        togglePlayPause={() => console.log('ci-clip hud button')}
         next={() => {}}
         previous={() => {}}
         handleMediaTypeChange={() => {}}
@@ -377,9 +385,17 @@ function AppNavigator() {
   // Boolean identity only: status samples can arrive every 50ms for
   // karaoke, but this state changes only when a track appears or is
   // explicitly stopped, so the shell does not re-render while playing.
+  const hasTrackRef = useRef(hasTrack);
+  const syncHasTrack = useCallback(() => {
+    const next = !!getNowPlayingTrack();
+    if (next !== hasTrackRef.current) {
+      hasTrackRef.current = next;
+      setHasTrack(next);
+    }
+  }, []);
   useEffect(
-    () => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())),
-    [],
+    () => onPlaybackStatusChange(syncHasTrack),
+    [syncHasTrack],
   );
 
   const updateCurrentRoute = useCallback(() => {
@@ -392,8 +408,8 @@ function AppNavigator() {
     // Leaving the Player may not emit a playback status (paused
     // track, video failure, remembered identity): sync the bar's
     // presence once from the live identity on every route change.
-    setHasTrack(!!getNowPlayingTrack());
-  }, [navigationRef]);
+    syncHasTrack();
+  }, [navigationRef, syncHasTrack]);
 
   // Native wheel forwarding is armed only on the Home route;
   // every other screen keeps the default wheel behavior.
@@ -507,6 +523,15 @@ function AppNavigator() {
     } else if (routeName === 'Player' && key.toLowerCase() === 'p') {
       revealIfHidden();
       controls?.previous?.();
+    } else if (routeName === 'Player' && !editingText
+        && key.toLowerCase() === 'v') {
+      // Flip audio<->videoclipe at any moment: the exit from
+      // clip mode must not depend on the HUD appearing
+      // (Davi 0.4.145: clip showed, click never woke the UI,
+      // no way out until the track ended). Esc closes the
+      // Player, N is next, V flips back to studio audio.
+      revealIfHidden();
+      controls?.flipMediaType?.();
     }
   }, [navigationRef]);
 
@@ -545,6 +570,7 @@ function AppNavigator() {
         {code: 'MediaPlayPause'}, {code: 'MediaTrackNext'},
         {code: 'MediaTrackPrevious'}, {code: 'BrowserBack'},
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
+        {code: 'KeyV'},
         {code: 'PageUp'}, {code: 'PageDown'}, {code: 'Home'}, {code: 'End'},
         {code: 'Equal'}, {code: 'Minus'}, {code: 'F8'}, {code: 'F9'}, {code: 'F10'},
       ]}

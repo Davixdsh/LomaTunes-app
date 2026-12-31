@@ -463,6 +463,10 @@ const layerStyles = StyleSheet.create({
     height: '100%',
     zIndex: 1,
   },
-  hud: {zIndex: 3},
+  // Only the click UI sits above the clip (Davi's rule):
+  // HUD well above the surface (1) and loading overlay (2),
+  // explicitly hit-testable so its buttons receive the
+  // click, not just paint over the island.
+  hud: {zIndex: 10, pointerEvents: 'auto'},
   modals: {zIndex: 4},
 });

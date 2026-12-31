@@ -282,3 +282,38 @@ test('cover follows version: square studio beats proven clip thumb', () => {
   assert.equal(u.initialArtworkCandidateIndex(candidates), 0);
   assert.equal(u.initialArtworkCandidateIndex([square, clipThumb]), 0);
 });
+
+test('clip click wakes HUD: pointer message + island PointerPressed', () => {
+  // Davi 0.4.145: clip image finally paints, click never
+  // woke the UI and clip mode had no exit until track end.
+  // CI 0.4.142 log: centre click produced NO pointer-down
+  // log -- legacy WM_LBUTTONDOWN is not delivered over a
+  // WinUI/RNW Composition island; WM_POINTERDOWN and the
+  // island root PointerPressed are the real input stages.
+  const src = win();
+  assert.match(src, /WM_POINTERDOWN/);
+  assert.match(src, /ReportPointerDown\(\s*message == WM_POINTERDOWN/);
+  const viewSrc = view();
+  assert.match(viewSrc, /PointerPressed/);
+  assert.match(viewSrc, /ReportPointerDown\("xaml"\)/);
+  assert.match(viewSrc, /Colors::Transparent/);
+  // Element itself stays unfocusable/hit-test invisible.
+  assert.match(viewSrc, /m_element\.IsHitTestVisible\(false\)/);
+  // One physical click, one JS wake: dedupe + source log.
+  const engine = clip();
+  assert.match(engine, /pointer down source=/);
+  assert.match(engine, /< 250\) return/);
+  // HUD above surface, explicitly clickable.
+  const adapter = read('src/adapters/PlayerVideoView.windows.js');
+  assert.match(adapter, /hud: \{zIndex: 10, pointerEvents: 'auto'\}/);
+  // Exit without HUD: V flips, Esc closes, N next (App.js).
+  const app = read('src/App.js');
+  assert.match(app, /flipMediaType/);
+  assert.match(app, /KeyV/);
+  const player = readRepo('LomaTunes-app-for-Android/src/screens/Player.js');
+  assert.match(player, /flipMediaType:/);
+  // CI proves the HUD button receives a real mouse click.
+  const checkUi = read('scripts/check-ui.ps1');
+  assert.match(checkUi, /HUD button received mouse click/);
+  assert.match(app, /ci-clip hud button/);
+});

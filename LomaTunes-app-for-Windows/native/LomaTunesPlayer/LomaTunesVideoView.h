@@ -13,6 +13,7 @@
 #include <winrt/Microsoft.ReactNative.Composition.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 
 #include <cstdint>
@@ -88,6 +89,8 @@ struct LomaTunesVideoViewComponentView
       m_loaded;
   winrt::Microsoft::UI::Xaml::FrameworkElement::SizeChanged_revoker
       m_elementSizeChanged;
+  winrt::Microsoft::UI::Xaml::UIElement::PointerPressed_revoker
+      m_pointerPressed;
 };
 #endif
 
