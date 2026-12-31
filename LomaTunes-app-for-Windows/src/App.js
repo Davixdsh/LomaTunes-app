@@ -80,7 +80,6 @@ import NowPlayingBar, {
   NOW_PLAYING_BAR_HEIGHT,
 } from '../../LomaTunes-app-for-Android/src/components/NowPlayingBar';
 import FocusManager from '../../LomaTunes-app-for-Android/src/native/FocusManager';
-import UpdatePrompt from '../../LomaTunes-app-for-Android/src/components/UpdatePrompt';
 import {getAdaptiveLayout} from '../../LomaTunes-app-for-Android/src/utils/adaptiveLayout';
 import useMeasuredDimensions from '../../LomaTunes-app-for-Android/src/components/useMeasuredDimensions';
 
@@ -487,7 +486,6 @@ function AppNavigator() {
             every touch but painted under the navigation surface:
             Davi 2026-12-30 got an invisible modal blocking the
             whole screen and random clicks hit Atualizar agora. */}
-        {currentRoute === 'Home' && <UpdatePrompt />}
       </NavigationContainer>
       </RootLayoutContext.Provider>
     </View>

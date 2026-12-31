@@ -65,7 +65,6 @@ import TopTabBar, {
   MAIN_NAV_HEIGHT,
 } from './src/components/TopTabBar';
 import NowPlayingBar, { NOW_PLAYING_BAR_HEIGHT } from './src/components/NowPlayingBar';
-import UpdatePrompt from './src/components/UpdatePrompt';
 import { getAdaptiveLayout } from './src/utils/adaptiveLayout';
 import { getNowPlayingTrack, onPlaybackStatusChange } from './src/services/mediaService';
 
@@ -259,7 +258,6 @@ function AppNavigator() {
           dimmed overlay really locks scrolling AND navigation
           (inside Home it could not cover the tab bar, and Davi
           navigated to Profile behind it). */}
-      {currentRoute === 'Home' && <UpdatePrompt />}
     </NavigationContainer>
   );
 }

@@ -27,6 +27,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getActiveProfileId } from '../services/profileService';
 
 import MusicCard from '../components/MusicCard';
+import UpdatePrompt from '../components/UpdatePrompt';
 import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
 import { getCurrentUser } from '../services/userService';
@@ -768,6 +769,12 @@ export default function HomeScreen({ navigation }) {
         )}
       </View>
     </ScrollView>
+    {/* Update pop-up inside the Home scene itself: mounted in
+        the app frame (outside/inside NavigationContainer) it
+        took every touch but painted under the navigation
+        surface on RNW -- invisible modal, twice (Davi
+        2026-12-30). Inside the scene it paints with Home. */}
+    <UpdatePrompt />
     </>
   );
 }

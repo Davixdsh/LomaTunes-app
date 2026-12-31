@@ -1126,3 +1126,25 @@ test('native update failure returns honestly, PowerShell hidden', () => {
   assert.match(gate, /0\.4\.95Testing/);
   assert.match(gate, /nativeupdate-does-not-exist/);
 });
+
+test('update pop-up mounts inside Home scene, never app frame', () => {
+  // Davi 2026-12-30 twice: frame-mounted pop-up took every
+  // touch but painted under the navigation surface (invisible
+  // modal). Inside the Home scene it paints with Home; overlay
+  // only blocks after box layout, no elevation shadow layer.
+  const fs2 = require('node:fs');
+  const path2 = require('node:path');
+  const home = fs2.readFileSync(path2.join(__dirname, '..', '..',
+    'LomaTunes-app-for-Android/src/screens/Home.js'), 'utf8');
+  assert.match(home, /<UpdatePrompt \/>/);
+  for (const app of ['src/App.js',
+    '../LomaTunes-app-for-Android/App.js']) {
+    const src = fs2.readFileSync(path2.join(__dirname, '..', app), 'utf8');
+    assert.doesNotMatch(src, /<UpdatePrompt/);
+  }
+  const prompt = fs2.readFileSync(path2.join(__dirname, '..', '..',
+    'LomaTunes-app-for-Android/src/components/UpdatePrompt.js'), 'utf8');
+  assert.doesNotMatch(prompt, /elevation:/);
+  assert.match(prompt, /pointerEvents=\{boxLaidOut \? 'auto' : 'none'\}/);
+  assert.match(prompt, /Pop-up de atualização visível/);
+});

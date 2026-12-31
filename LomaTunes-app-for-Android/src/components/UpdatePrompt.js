@@ -33,6 +33,7 @@ import {
 import {
   shouldCheckForUpdate, shouldShowUpdatePrompt, updateVersionOf,
 } from '../services/updatePromptPolicy';
+import { logEvent } from '../services/diagnosticsService';
 
 // Session-only state (module lifetime = one app opening): one
 // automatic check per opening however often Home remounts, and
@@ -84,6 +85,10 @@ export default function UpdatePrompt() {
   const onBoxLayout = (event) => {
     const {width, height} = event?.nativeEvent?.layout || {};
     if (width > 0 && height > 0 && !boxLaidOut) {
+      logEvent('UI', 'Pop-up de atualização visível', {
+        detail: {width: Math.round(width),
+          height: Math.round(height), version},
+      });
       setBoxLaidOut(true);
     }
   };
@@ -200,7 +205,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 24,
     zIndex: 1000,
-    elevation: 1000,
     opacity: 1,
   },
   overlayModal: {
