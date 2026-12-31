@@ -60,6 +60,8 @@ struct HttpRangeStream
               IRandomAccessStreamWithContentType,
           winrt::Windows::Storage::Streams::IRandomAccessStream,
           winrt::Windows::Storage::Streams::IContentTypeProvider,
+          winrt::Windows::Storage::Streams::IInputStream,
+          winrt::Windows::Storage::Streams::IOutputStream,
           winrt::Windows::Foundation::IClosable> {
   explicit HttpRangeStream(std::shared_ptr<HttpRangeState> state,
                            uint64_t position = 0)
