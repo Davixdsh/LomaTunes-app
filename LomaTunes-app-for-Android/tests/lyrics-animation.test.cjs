@@ -25,11 +25,11 @@ test('preference defaults off for new and legacy profiles, preserves other displ
   assert.equal(preferences.normalizeLyricsDisplay({ fontScale: 1.2, script: 'both' }).subtleAnimation, false);
   const enabled = preferences.normalizeLyricsDisplay({
     fontScale: 1.2, contrast: 'high', script: 'both', language: 'ko',
-    subtleAnimation: true, showTranslation: true,
+    subtleAnimation: true, showTranslation: true, translationLanguage: 'en',
   });
   assert.deepEqual(enabled, {
     fontScale: 1.2, contrast: 'high', script: 'both', language: 'ko',
-    subtleAnimation: true, showTranslation: true,
+    subtleAnimation: true, showTranslation: true, translationLanguage: 'en',
   });
   assert.equal(preferences.normalizeLyricsDisplay({ subtleAnimation: 'yes' }).subtleAnimation, false);
 });

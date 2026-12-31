@@ -40,6 +40,7 @@ import {
 import Focusable, { useFocusTarget } from './Focusable';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
 import { romanizeLyricsData } from '../services/lyricsService';
+import { translateLyricsLines } from '../services/lyricsTranslation';
 import { monotonicNowMs, logEvent } from '../services/diagnosticsService';
 import { reanchorPosition } from '../utils/playbackClock';
 import { getAdaptiveLayout, lyricsFontSize } from '../utils/adaptiveLayout';
@@ -116,6 +117,20 @@ const LyricsView = forwardRef(function LyricsView(
     romanizeLyricsData(data, display.language).then(result => { if (active) setRomanized(result); });
     return () => { active = false; };
   }, [data, display.script, display.language]);
+  const [googleTranslation, setGoogleTranslation] = useState(null);
+  const [translationFailed, setTranslationFailed] = useState(false);
+  useEffect(() => {
+    let active = true; setGoogleTranslation(null); setTranslationFailed(false);
+    if (!data?.lines?.length || !display.showTranslation) return undefined;
+    const providerLang = String(data.translation?.lang || '').toLowerCase();
+    const target = display.translationLanguage;
+    if (data.translation?.lines?.length && providerLang && (providerLang === target.toLowerCase() || providerLang.startsWith(`${target.toLowerCase()}-`))) return undefined;
+    translateLyricsLines(data.lines, target).then(result => {
+      if (!active) return;
+      if (result) setGoogleTranslation(result); else setTranslationFailed(true);
+    });
+    return () => { active = false; };
+  }, [data, display.showTranslation, display.translationLanguage]);
   const highContrast = display.contrast === 'high';
   const effects = useMemo(() => resolveLyricsAnimation({
     enabled: display.subtleAnimation,
@@ -467,6 +482,7 @@ const LyricsView = forwardRef(function LyricsView(
         persistentScrollbar
       >
         {romanized?.success === false && <Text style={styles.stateText}>Romanização indisponível · exibindo o original</Text>}
+      {translationFailed && !data.translation?.lines?.length && <Text style={styles.stateText}>Tradução indisponível · exibindo o original</Text>}
         {paragraphs ? (
           <View><Text style={[styles.plainText, { fontSize: baseFont, lineHeight: Math.round(baseFont * 1.6) }, highContrast && { color: '#ffffff' }]}>{display.script === 'romanized' && romanized?.success ? romanized.lines.join('\n') : paragraphs}</Text>
           {display.script === 'both' && romanized?.success && romanized.language !== 'original' && <Text style={{ color: '#ffffff', fontSize: Math.round(baseFont * 0.85), lineHeight: Math.round(baseFont * 1.5) }}>{romanized.lines.join('\n')}</Text>}</View>
@@ -496,6 +512,7 @@ const LyricsView = forwardRef(function LyricsView(
       showsVerticalScrollIndicator={false}
     >
       {romanized?.success === false && <Text style={styles.stateText}>Romanização indisponível · exibindo o original</Text>}
+      {translationFailed && !data.translation?.lines?.length && <Text style={styles.stateText}>Tradução indisponível · exibindo o original</Text>}
       <SyncedLines
         lines={lines}
         activeIndex={activeIndex}
@@ -507,7 +524,7 @@ const LyricsView = forwardRef(function LyricsView(
         highContrast={highContrast}
         karaoke={karaoke}
         syncLevel={data.syncLevel}
-        translations={data.translation?.lines || null}
+        translations={googleTranslation || data.translation?.lines || null}
         showTranslation={display.showTranslation}
         effects={effects}
         cascadeKey={cascadeKey}
