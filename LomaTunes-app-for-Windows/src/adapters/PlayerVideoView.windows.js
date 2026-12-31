@@ -86,6 +86,20 @@ export default function PlayerVideoView({
     overlayTrackerRef.current = createBufferingOverlayTracker();
   }
   const mouseMoveAtRef = useRef(0);
+  // HUD rectangle reported to the native island: it hit-tests
+  // everywhere EXCEPT this rect, so a click outside wakes the
+  // HUD and a click on the HUD reaches its buttons. Kept
+  // after the HUD hides (same rect wakes it again).
+  const [hudRect, setHudRect] = useState(null);
+  const onHudLayout = (event) => {
+    const {x, y, width, height} = event.nativeEvent.layout;
+    setHudRect((previous) => (
+      previous && Math.abs(previous.x - x) <= 1
+        && Math.abs(previous.y - y) <= 1
+        && Math.abs(previous.width - width) <= 1
+        && Math.abs(previous.height - height) <= 1
+        ? previous : {x, y, width, height}));
+  };
   const overlayTimerRef = useRef(null);
   const lastOverlayStatusRef = useRef(null);
   useEffect(() => () => {
@@ -289,6 +303,7 @@ export default function PlayerVideoView({
         positionMillis={videoSource.initialPositionMillis || 0}
         useNativeControls={false}
         resizeMode="contain"
+        hudRect={hudRect}
         // Same 50ms progress interval Android passes: the karaoke/
         // progress anchor is fed from these samples.
         progressUpdateIntervalMillis={50}
@@ -384,7 +399,7 @@ export default function PlayerVideoView({
         />
       )}
       {controlsVisible && (
-          <Animated.View style={[styles.videoHud, layerStyles.hud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
+          <Animated.View onLayout={onHudLayout} style={[styles.videoHud, layerStyles.hud, { opacity: hudOpacity, maxHeight: videoHudMaxHeight }]}>
             {/* Flexible area (top of the panel): the queue scrolls/shrinks when the
                 screen is short; the fixed controls below never leave the screen. */}
             {(playbackErrorPanel || upcomingQueue.length > 0) && (

@@ -294,13 +294,19 @@ test('clip click wakes HUD: pointer message + island PointerPressed', () => {
   assert.match(src, /WM_POINTERDOWN/);
   assert.match(src, /ReportPointerDown\(\s*message == WM_POINTERDOWN/);
   const viewSrc = view();
-  // Island root must NOT hit-test: a PointerPressed root
-  // woke the HUD but swallowed HUD button clicks and stole
-  // keyboard focus (CI 0.4.146-148). WM_POINTERDOWN via
-  // hook/subclass is the wake channel; clicks fall through
-  // to the RN HUD.
-  assert.match(viewSrc, /m_root\.IsHitTestVisible\(false\)/);
-  assert.doesNotMatch(viewSrc, /ReportPointerDown\("xaml"\)/);
+  // Island hit grid with a HUD-shaped hole: WM_POINTERDOWN
+  // never reaches the hook (0.4.149 CI), a fully hit-testable
+  // root swallowed HUD clicks (0.4.148 CI). Presses outside
+  // the JS-reported HUD rect wake it via PointerPressed;
+  // presses inside fall through to the RN buttons.
+  assert.match(viewSrc, /ApplyHudRect/);
+  assert.match(viewSrc, /ReportPointerDown\("xaml"\)/);
+  assert.match(viewSrc, /row == 1 && col == 1/);
+  const spec = read('src/specs/LomaTunesVideoViewNativeComponent.ts');
+  assert.match(spec, /hudWidth/);
+  const adapter2 = read('src/adapters/PlayerVideoView.windows.js');
+  assert.match(adapter2, /onHudLayout/);
+  assert.match(adapter2, /hudRect=\{hudRect\}/);
   // Element itself stays unfocusable/hit-test invisible.
   assert.match(viewSrc, /m_element\.IsHitTestVisible\(false\)/);
   // One physical click, one JS wake: dedupe + source log.

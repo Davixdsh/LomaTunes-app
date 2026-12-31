@@ -433,7 +433,7 @@ export const Video = forwardRef(function Video(props, ref) {
   if (!handleRef.current) handleRef.current = new PlaybackHandle('video');
   const handle = handleRef.current;
   const {source, style, resizeMode, shouldPlay, positionMillis, onLoad, onError, onReadyForDisplay,
-    onPlaybackStatusUpdate, progressUpdateIntervalMillis} = props;
+    onPlaybackStatusUpdate, progressUpdateIntervalMillis, hudRect} = props;
   const sourceKey = `${source?.uri || ''}#${source?.loadGeneration ?? ''}#${source?.trackId || ''}`;
   // Davi 0.5.8: audio restored but the grey clip surface stayed.
   // The native view collapses on active=false; a failed load must
@@ -529,6 +529,10 @@ export const Video = forwardRef(function Video(props, ref) {
       style={style}
       resizeMode={resizeMode || ResizeMode.CONTAIN}
       active={surfaceActive}
+      hudX={hudRect?.x || 0}
+      hudY={hudRect?.y || 0}
+      hudWidth={hudRect?.width || 0}
+      hudHeight={hudRect?.height || 0}
     />
   );
 });

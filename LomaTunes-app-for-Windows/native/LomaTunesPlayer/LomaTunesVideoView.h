@@ -50,6 +50,12 @@ struct LomaTunesVideoViewComponentView
 
  private:
   void ApplyProps();
+  // Rebuild the 3x3 hit grid around the HUD rectangle JS
+  // reported: every cell except the HUD cell is a
+  // transparent hit border whose press wakes the HUD; the
+  // HUD cell has no border, so its clicks fall through the
+  // island to the RN buttons above the clip.
+  void ApplyHudRect();
   // Ack: element + island sized within tolerance of the
   // Fabric frame and in the XAML tree. Layout alone at a
   // wrong size never acks.
@@ -73,6 +79,10 @@ struct LomaTunesVideoViewComponentView
   double m_frameWidth = 0;
   double m_frameHeight = 0;
   double m_frameScale = 0;
+  double m_hudX = 0;
+  double m_hudY = 0;
+  double m_hudWidth = 0;
+  double m_hudHeight = 0;
   std::string m_lastRawFrameLog;
   winrt::weak_ref<winrt::Microsoft::ReactNative::Composition::
                       ContentIslandComponentView>

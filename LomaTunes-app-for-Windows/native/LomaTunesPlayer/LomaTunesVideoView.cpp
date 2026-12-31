@@ -107,22 +107,49 @@ void LomaTunesVideoViewComponentView::Initialize(
         winrt::Microsoft::UI::Xaml::Media::Stretch::Uniform);
 
     m_root = winrt::Microsoft::UI::Xaml::Controls::Grid{};
-    // No root background and no hit testing on the island:
-    // a hit-testable root woke the HUD by PointerPressed
-    // (0.4.146) but swallowed the HUD buttons' own clicks
-    // and stole keyboard focus from the RN root (CI gate:
-    // button found in UIA, mouse click never landed; Esc
-    // dead until focus was handed back). Clicks fall
-    // through the island to the RN tree, and the window
-    // hook/subclass report WM_POINTERDOWN -- the message
-    // Composition islands actually deliver, unlike legacy
-    // WM_LBUTTONDOWN -- to wake the HUD.
+    // Click-to-wake with a HUD-shaped hole. Evidence chain:
+    // legacy WM_LBUTTONDOWN never arrives over a Composition
+    // island (0.4.145, HUD never woke); WM_POINTERDOWN does
+    // not reach the window hook/subclass either (0.4.149 CI
+    // centre-click gate); a fully hit-testable island root
+    // woke the HUD by PointerPressed (0.4.146) but swallowed
+    // the HUD buttons' clicks and stole keyboard focus
+    // (0.4.148 CI button gate). So the root is a 3x3 grid:
+    // transparent hit borders everywhere EXCEPT the HUD
+    // rectangle JS reports (hudX/hudY/hudWidth/hudHeight
+    // props). Presses outside the HUD wake it; presses on
+    // the HUD fall through to the RN buttons. The element
+    // spans all cells and stays hit-test invisible.
     m_root.HorizontalAlignment(
         winrt::Microsoft::UI::Xaml::HorizontalAlignment::Stretch);
     m_root.VerticalAlignment(
         winrt::Microsoft::UI::Xaml::VerticalAlignment::Stretch);
-    m_root.IsHitTestVisible(false);
+    try { m_root.IsTabStop(false); } catch (...) {}
+    m_pointerPressed = m_root.PointerPressed(
+        winrt::auto_revoke,
+        [](winrt::Windows::Foundation::IInspectable const&,
+           winrt::Microsoft::UI::Xaml::Input::
+               PointerRoutedEventArgs const& args) {
+          try {
+            lomatunes::NativeClipEngine::Instance()
+                .ReportPointerDown("xaml");
+          } catch (...) {
+          }
+          try { args.Handled(true); } catch (...) {}
+          // Hand Win32 focus back to the main window so
+          // Esc/V/N keep reaching the RN root after a click
+          // on the island (0.4.146: Esc dead after click).
+          try {
+            if (HWND focus = GetFocus()) {
+              if (HWND root = GetAncestor(focus, GA_ROOT)) {
+                if (root != focus) SetFocus(root);
+              }
+            }
+          } catch (...) {
+          }
+        });
     m_root.Children().Append(m_element);
+    ApplyHudRect();
 
     m_loaded = m_element.Loaded(
         winrt::auto_revoke,
@@ -330,11 +357,79 @@ void LomaTunesVideoViewComponentView::UpdateLayoutMetrics(
   ApplyLayoutMetrics(newLayoutMetrics, "codegen");
 }
 
+void LomaTunesVideoViewComponentView::ApplyHudRect() {
+  try {
+    if (!m_root || !m_element) return;
+    using namespace winrt::Microsoft::UI::Xaml;
+    using namespace winrt::Microsoft::UI::Xaml::Controls;
+    const bool hasHud = m_hudWidth > 0 && m_hudHeight > 0;
+    const double hudX = hasHud ? std::max(0.0, m_hudX) : 0;
+    const double hudY = hasHud ? std::max(0.0, m_hudY) : 0;
+    const double hudW = hasHud ? m_hudWidth : 0;
+    const double hudH = hasHud ? m_hudHeight : 0;
+    m_root.RowDefinitions().Clear();
+    m_root.ColumnDefinitions().Clear();
+    auto addRow = [this](double height, bool star) {
+      RowDefinition row;
+      row.Height(star ? GridLength{1, GridUnitType::Star}
+                      : GridLength{height, GridUnitType::Pixel});
+      m_root.RowDefinitions().Append(row);
+    };
+    auto addCol = [this](double width, bool star) {
+      ColumnDefinition col;
+      col.Width(star ? GridLength{1, GridUnitType::Star}
+                     : GridLength{width, GridUnitType::Pixel});
+      m_root.ColumnDefinitions().Append(col);
+    };
+    addRow(hudY, false);
+    addRow(hudH, false);
+    addRow(0, true);
+    addCol(hudX, false);
+    addCol(hudW, false);
+    addCol(0, true);
+    // Element spans the whole grid, behind the hit borders.
+    Grid::SetRow(m_element, 0);
+    Grid::SetColumn(m_element, 0);
+    Grid::SetRowSpan(m_element, 3);
+    Grid::SetColumnSpan(m_element, 3);
+    // Rebuild hit borders (children after the element).
+    while (m_root.Children().Size() > 1) {
+      m_root.Children().RemoveAtEnd();
+    }
+    for (int row = 0; row < 3; ++row) {
+      for (int col = 0; col < 3; ++col) {
+        if (hasHud && row == 1 && col == 1) continue;
+        Border hit;
+        hit.Background(Media::SolidColorBrush{
+            winrt::Windows::UI::Colors::Transparent()});
+        Grid::SetRow(hit, row);
+        Grid::SetColumn(hit, col);
+        m_root.Children().Append(hit);
+      }
+    }
+  } catch (...) {
+  }
+}
+
 void LomaTunesVideoViewComponentView::ApplyProps() {
   auto props = Props();
   m_active = !props || props->active;
   lomatunes::NativeClipEngine::Instance().SetSurfaceActive(
       m_active, m_surfaceGeneration);
+  const double hudX = props && props->hudX ? *props->hudX : 0;
+  const double hudY = props && props->hudY ? *props->hudY : 0;
+  const double hudW =
+      props && props->hudWidth ? *props->hudWidth : 0;
+  const double hudH =
+      props && props->hudHeight ? *props->hudHeight : 0;
+  if (hudX != m_hudX || hudY != m_hudY || hudW != m_hudWidth ||
+      hudH != m_hudHeight) {
+    m_hudX = hudX;
+    m_hudY = hudY;
+    m_hudWidth = hudW;
+    m_hudHeight = hudH;
+    ApplyHudRect();
+  }
   auto mode = props && props->resizeMode ? *props->resizeMode
                                          : "contain";
   lomatunes::NativeClipEngine::Instance().SetResizeMode(
