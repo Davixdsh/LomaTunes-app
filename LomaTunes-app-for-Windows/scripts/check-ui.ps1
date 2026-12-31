@@ -588,13 +588,12 @@ if ($AppName -like '*Testing*') {
     Write-Host 'native clip gate FAILED: no firstFrame+surface status from harness'
     Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip'; exit 1
   }
-  Start-Sleep -Seconds 2
   Save-AppScreenshot 'ui-screenshot-clip-a' 'CopyFromScreen'
   $hashA = $script:shotHash
   $colorfulA = $script:colorfulRatio
   $detailA = $script:coverDetail
   $pixelsA = $script:fullPixels
-  Start-Sleep -Seconds 2
+  Start-Sleep -Milliseconds 1500
   Save-AppScreenshot 'ui-screenshot-clip-b' 'CopyFromScreen'
   Write-Host ("native clip pixels: colorful={0:P3} detail={1} hashChanged={2}" -f $colorfulA, $detailA, ($hashA -ne $script:shotHash))
   if (($null -eq $colorfulA -or $colorfulA -lt 0.02) -and
