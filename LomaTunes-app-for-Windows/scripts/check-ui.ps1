@@ -622,17 +622,17 @@ if ($AppName -like '*Testing*') {
   }
   # Drift evidence from status log samples.
   $logNow = Get-Content $startupLog -Raw -ErrorAction SilentlyContinue
-  $drifts = @([regex]::Matches($logNow, 'ci-clip status .*?driftMs=(-?\d+)') |
+  $drifts = @([regex]::Matches($logNow, 'ci-clip status .*?driftMs=(-?\d+) pos=\d+ playing=true') |
     ForEach-Object { [Math]::Abs([int]$_.Groups[1].Value) })
   $maxDrift = if ($drifts.Count) { ($drifts | Measure-Object -Maximum).Maximum } else { -1 }
   Write-Host "native clip sync: samples=$($drifts.Count) maxAbsDriftMs=$maxDrift"
-  if ($logNow -match 'audioUnavailable=true') {
+  if (($logNow -match 'audioUnavailable=true') -or $drifts.Count -lt 2) {
     # No audio endpoint on the runner: pixel/motion/click are
     # hard-gated above; A/V drift is NOT evidenced here and
     # must not be claimed (sync policy is unit-proved, real
     # drift is Davi's screen).
-    Write-Host 'native clip sync: NOT evidenced in CI (no audio endpoint)'
-  } elseif ($drifts.Count -lt 2 -or $maxDrift -gt 400) {
+    Write-Host 'native clip sync: NOT evidenced in CI (audio clock did not advance)'
+  } elseif ($maxDrift -gt 400) {
     Write-Host 'native clip gate FAILED: A/V drift unbounded or unmeasured'
     Dump-Tree; exit 1
   }

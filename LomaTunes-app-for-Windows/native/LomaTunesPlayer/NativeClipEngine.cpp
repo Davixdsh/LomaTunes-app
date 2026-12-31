@@ -119,6 +119,9 @@ struct NativeClipEngine::Impl {
   int64_t videoBufferingSinceMs = 0;
   int64_t audioBufferingSinceMs = 0;
   int64_t lastDriftSeekMs = 0;
+  double lastAudioPosMs = -1;
+  int64_t lastAudioAdvanceMs = 0;
+  bool holdVideoAudioStalled = false;
   int64_t seekStartedMs = 0;
   double seekTargetMs = 0;
   bool seekRetried = false;
@@ -304,6 +307,31 @@ struct NativeClipEngine::Impl {
         continue;
       }
       if (!playingIntent) continue;
+      // Audio stall watchdog: intent playing but the audio
+      // clock never advances (device lost, dead stream) --
+      // hold the image instead of drifting unbounded.
+      if (!audioUnavailable) {
+        if (audio.positionMs > lastAudioPosMs + 10) {
+          lastAudioPosMs = audio.positionMs;
+          lastAudioAdvanceMs = now;
+          if (holdVideoAudioStalled) {
+            holdVideoAudioStalled = false;
+            SeekVideo(audio.positionMs);
+            try { if (player) player.Play(); } catch (...) {}
+            player_log::Write("nativeclip resume video audio-advanced");
+            Notify(false);
+          }
+        } else if (!lastAudioAdvanceMs) {
+          lastAudioAdvanceMs = now;
+          lastAudioPosMs = audio.positionMs;
+        } else if (now - lastAudioAdvanceMs > 4000 &&
+                   !holdVideoAudioStalled) {
+          holdVideoAudioStalled = true;
+          try { if (player) player.Pause(); } catch (...) {}
+          player_log::Write("nativeclip hold video audio-stalled");
+          Notify(false);
+        }
+      }
 
       // Buffering on one leg holds the other, after grace.
       if (videoBuffering && audio.playing) {
