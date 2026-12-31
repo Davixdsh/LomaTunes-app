@@ -136,6 +136,20 @@ export default function PlayerVideoView({
       onPointerDownWake();
       return;
     }
+    // Re-measure the container at press time: the layout
+    // measure can be stale from the modal scene mount
+    // (CI 0.4.162: container y=735 in a 768-high window,
+    // dispatch missed every control by that offset).
+    if (containerRef.current?.measureInWindow) {
+      containerRef.current.measureInWindow((x, y, width, height) => {
+        containerWindowRef.current = {x, y, width, height};
+        dispatchIslandPressAt(px, py);
+      });
+      return;
+    }
+    dispatchIslandPressAt(px, py);
+  };
+  const dispatchIslandPressAt = (px, py) => {
     // Native reports permille of the island root.
     const wx = containerWindowRef.current.x
       + (px / 1000) * containerWindowRef.current.width;
