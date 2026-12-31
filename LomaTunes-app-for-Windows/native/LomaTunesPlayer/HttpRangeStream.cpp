@@ -219,9 +219,35 @@ IRandomAccessStream HttpRangeStream::CloneStream() const {
 void HttpRangeStream::Close() const { m_closed.store(true); }
 
 IAsyncOperationWithProgress<IBuffer, uint32_t> HttpRangeStream::ReadAsync(
-    IBuffer buffer, uint32_t count, InputStreamOptions) const {
+    IBuffer buffer, uint32_t count, InputStreamOptions options) const {
+  // Hold a strong reference across co_await: MF may Close and
+  // release its reference while a read is in flight.
+  auto self = get_strong();
   auto state = m_state;
   if (m_closed.load()) throw winrt::hresult_illegal_state_change();
+  // Without Partial the contract is fill count or EOF; the
+  // block cache below returns short reads at block edges,
+  // which a byte-stream adapter may read as EOF mid-file.
+  if (options != InputStreamOptions::Partial && count > 0 &&
+      !(state->sizeKnown && m_position.load() >= state->size)) {
+    if (buffer.Capacity() < count) buffer = Buffer(count);
+    uint32_t filled = 0;
+    while (filled < count) {
+      Buffer chunk(count - filled);
+      auto read = co_await ReadAsync(chunk, count - filled,
+                                     InputStreamOptions::Partial);
+      if (read.Length() == 0) break;
+      auto const* bytes = BufferBytes(read);
+      auto targetAccess =
+          buffer.as<::Windows::Storage::Streams::IBufferByteAccess>();
+      uint8_t* targetBytes = nullptr;
+      winrt::check_hresult(targetAccess->Buffer(&targetBytes));
+      std::memcpy(targetBytes + filled, bytes, read.Length());
+      filled += read.Length();
+    }
+    buffer.Length(filled);
+    co_return buffer;
+  }
   uint64_t start = m_position.load();
   {
     std::lock_guard lock(state->mutex);

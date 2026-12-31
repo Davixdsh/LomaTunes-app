@@ -140,3 +140,4 @@ oauth-client.json
 
 !LomaTunes-app-for-Windows/scripts/ci-synthetic/clip-video.mp4
 !LomaTunes-app-for-Windows/scripts/ci-synthetic/clip-audio.m4a
+!LomaTunes-app-for-Windows/scripts/ci-synthetic/clip-frag.mp4

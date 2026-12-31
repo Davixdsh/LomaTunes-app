@@ -619,6 +619,28 @@ if ($AppName -like '*Testing*') {
     Dump-Tree; exit 1
   }
   Write-Host 'native clip gate: synthetic clip staged'
+  # Remote-route gate: range server serving the fragmented
+  # fixture; the harness image leg must open it through
+  # probe + HttpRangeStream + CreateFromStream, with the
+  # sentinel header, or the gate fails (no local fallback).
+  $rangeLog = Join-Path $ciSource 'range-server.log'
+  $rangeServer = Start-Process -FilePath 'python' -ArgumentList @(
+    (Join-Path $ciSource 'range-server.py')) -PassThru -WindowStyle Hidden
+  $rangeReady = $false
+  foreach ($try in 1..20) {
+    try {
+      $probe = Invoke-WebRequest -Uri 'http://127.0.0.1:18765/clip-frag.mp4' `
+        -Headers @{'User-Agent' = 'LomaTunes-CI'; 'Range' = 'bytes=0-0'} `
+        -UseBasicParsing -TimeoutSec 2
+      if ($probe.StatusCode -eq 206) { $rangeReady = $true; break }
+    } catch {}
+    Start-Sleep -Milliseconds 500
+  }
+  if (-not $rangeReady) {
+    Write-Host 'native clip gate FAILED: range server did not answer 206'
+    Dump-Tree; exit 1
+  }
+  Write-Host 'native clip gate: range server ready'
   Focus-AppWindow
   [System.Windows.Forms.SendKeys]::SendWait('{F8}')
   $clipDeadline = (Get-Date).AddSeconds(60)
@@ -727,6 +749,20 @@ if ($AppName -like '*Testing*') {
     Dump-Tree; Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'; exit 1
   }
   Save-AppScreenshot 'ui-screenshot-clip-hud' 'CopyFromScreen'
+  # Remote-route evidence: probe + ranged reads with the
+  # sentinel header actually reached the server (the gate's
+  # own readiness probe accounts for one line).
+  $rangeText = ''
+  if (Test-Path $rangeLog) { $rangeText = Get-Content $rangeLog -Raw }
+  $rangeHits = ([regex]::Matches($rangeText, '206 range=bytes=\d+-\d+ ua=LomaTunes-CI')).Count
+  Write-Host "native clip remote route: ranged 206 hits=$rangeHits"
+  if ($rangeHits -lt 3) {
+    Write-Host 'native clip gate FAILED: image leg did not read via range server'
+    Dump-Tree; exit 1
+  }
+  if ($rangeServer -and -not $rangeServer.HasExited) {
+    Stop-Process -Id $rangeServer.Id -Force -ErrorAction SilentlyContinue
+  }
   Write-Host 'native clip gate: pixels paint, motion, drift bounded, click wakes HUD'
   Focus-AppWindow
   [System.Windows.Forms.SendKeys]::SendWait('{ESC}')

@@ -240,4 +240,22 @@ test('CI harness: synthetic clip pixel/motion/click/drift gate', () => {
   assert.match(check, /maxAbsDriftMs/);
   assert.match(check, /centre click did not wake HUD/);
   assert.match(clip(), /loma-ci:/);
+  // Remote route is the gate now: fragmented fixture via
+  // range server, sentinel header, ranged-read evidence.
+  assert.match(app, /127\.0\.0\.1:18765\/clip-frag\.mp4/);
+  assert.match(app, /LomaTunes-CI/);
+  assert.match(check, /range-server\.py/);
+  assert.match(check, /ranged 206 hits/);
+  const frag = require('fs').readFileSync(
+    require('path').join(__dirname, '..', 'scripts',
+      'ci-synthetic', 'clip-frag.mp4'));
+  for (const box of ['moof', 'sidx', 'mvex']) {
+    assert.ok(frag.includes(Buffer.from(box)),
+      `fragmented fixture must contain ${box}`);
+  }
+  // Stream exposes the combined interface MF queries for;
+  // separate IRandomAccessStream+IContentTypeProvider gave
+  // E_NOINTERFACE on Davi's machine (0.4.133Testing).
+  const stream = read('native/LomaTunesPlayer/HttpRangeStream.h');
+  assert.match(stream, /IRandomAccessStreamWithContentType/);
 });

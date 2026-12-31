@@ -693,8 +693,23 @@ NativeClipState NativeClipEngine::Load(NativeClipLoadRequest request) {
             try {
               hr = static_cast<int64_t>(args.ExtendedErrorCode().value);
             } catch (...) {}
+            // Stream counters separate "MF refused the stream
+            // before reading" (0 reads) from "read init/sidx
+            // then rejected the container".
+            std::string stats;
+            if (auto rs = m_impl->rangeState) {
+              std::lock_guard lock(rs->mutex);
+              stats = " reads=" + std::to_string(rs->readRequests) +
+                      " netReq=" +
+                      std::to_string(rs->networkRequests) +
+                      " netBytes=" +
+                      std::to_string(rs->networkBytes) +
+                      " size=" + std::to_string(rs->size) +
+                      " http=" + std::to_string(rs->lastHttpStatus);
+            }
             player_log::Write(
-                "nativeclip video failed hr=" + std::to_string(hr));
+                "nativeclip video failed hr=" + std::to_string(hr) +
+                stats);
             m_impl->SetError(
                 "NATIVE_CLIP_MEDIA_FAILED",
                 "A mídia nativa do Windows não conseguiu abrir a "
@@ -765,8 +780,24 @@ NativeClipState NativeClipEngine::Load(NativeClipLoadRequest request) {
       // Probe (size/type) with the exact client headers; a
       // 403/410 here is an expired signed URL, named as such.
       HttpRangeStream::ProbeAsync(rangeState).get();
+      if (!rangeState->sizeKnown || rangeState->size == 0) {
+        // MF sees Size()==0 as an empty stream and fails
+        // opaquely; name it here instead.
+        impl.SetError("STREAM_SIZE_UNKNOWN",
+                      "O servidor não informou o tamanho do "
+                      "videoclipe.");
+        return State();
+      }
+      // One content type everywhere: the probe may overwrite
+      // the preset with the CDN's answer (sometimes
+      // octet-stream); CreateFromStream and the stream's
+      // IContentTypeProvider must agree on a video type.
+      if (rangeState->contentType.rfind(L"video/", 0) != 0) {
+        rangeState->contentType = L"video/mp4";
+      }
       auto stream = winrt::make<HttpRangeStream>(rangeState);
-      source = MediaSource::CreateFromStream(stream, L"video/mp4");
+      source = MediaSource::CreateFromStream(
+          stream, winrt::hstring(rangeState->contentType));
     } else {
       std::wstring fileUri = LocalFileUri(request.videoUri);
       if (fileUri.empty()) {

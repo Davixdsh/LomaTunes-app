@@ -272,9 +272,14 @@ function CiVideoHarness({navigation}) {
   const source = {
     uri: 'loma-ci:clip-video.mp4',
     dashManifest: 'ci-synthetic',
-    dashVideoUrl: 'loma-ci:clip-video.mp4',
+    // Image leg goes through the REAL remote route (probe +
+    // HttpRangeStream + CreateFromStream) against the CI
+    // range server serving a fragmented MP4 shaped like a
+    // DASH 137 leg. The local-file route masked the
+    // E_NOINTERFACE open failure on Davi's machine.
+    dashVideoUrl: 'http://127.0.0.1:18765/clip-frag.mp4',
     dashAudioUrl: 'loma-ci:clip-audio.m4a',
-    dashVideoHeaders: {},
+    dashVideoHeaders: {'User-Agent': 'LomaTunes-CI'},
     dashAudioHeaders: {},
     mediaType: 'video',
     ext: 'mp4',
