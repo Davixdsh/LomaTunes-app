@@ -78,7 +78,7 @@ if (-not $LibraryOnly -and $PSScriptRoot -and $env:LOMATUNES_NATIVE_UPDATE_RELOC
   # PowerShell 5.1 drops empty-string arguments to native exes,
   # which would leave -DataRoot without a value on the default
   # path. Switches are only passed when set.
-  $relocArgs = @('-NoProfile', '-NonInteractive', '-WindowStyle',
+  $relocArgs = @('-NoProfile', '-NonInteractive', '-STA', '-WindowStyle',
     'Hidden', '-ExecutionPolicy', 'Bypass',
     '-File', $selfCopy, '-AppDir', $AppDir, '-Repo', $Repo,
     '-Branch', $Branch, '-BootTimeoutSeconds', $BootTimeoutSeconds)
@@ -187,6 +187,115 @@ function Write-UpdateResult([string]$State, [string]$Stage,
     }
   } catch { }
 }
+
+# Own updater window (Davi 2026-12-31): the PowerShell console
+# stays hidden, but the user must SEE that the update is running.
+# A small dark WinForms window with the app identity shows the
+# real stage and progress, an honest error if it fails, and
+# closes by itself once the app has reopened. Shown only for a
+# user-launched update (ResultId present); CI/recovery runs stay
+# windowless. Any failure to create the window never blocks the
+# update itself.
+$script:UiForm = $null
+$script:UiStage = $null
+$script:UiDetail = $null
+$script:UiBar = $null
+$script:UiClose = $null
+function Show-UpdateWindow {
+  if ($script:UiForm -or -not $ResultId -or $CheckOnly -or
+      $RecoverOnly -or $NoRestart) { return }
+  try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = 'LomaTunes Testing'
+    $form.Size = New-Object System.Drawing.Size(420, 190)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.ControlBox = $false
+    $form.TopMost = $true
+    $form.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#121212')
+    $title = New-Object System.Windows.Forms.Label
+    $title.Text = 'Atualizando o LomaTunes'
+    $title.Font = New-Object System.Drawing.Font('Segoe UI', 14,
+      [System.Drawing.FontStyle]::Bold)
+    $title.ForeColor = [System.Drawing.Color]::White
+    $title.Location = New-Object System.Drawing.Point(20, 16)
+    $title.Size = New-Object System.Drawing.Size(380, 30)
+    $form.Controls.Add($title)
+    $script:UiStage = New-Object System.Windows.Forms.Label
+    $script:UiStage.Text = 'Preparando a atualização…'
+    $script:UiStage.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $script:UiStage.ForeColor =
+      [System.Drawing.ColorTranslator]::FromHtml('#E8E8E8')
+    $script:UiStage.Location = New-Object System.Drawing.Point(20, 54)
+    $script:UiStage.Size = New-Object System.Drawing.Size(380, 24)
+    $form.Controls.Add($script:UiStage)
+    $script:UiBar = New-Object System.Windows.Forms.ProgressBar
+    $script:UiBar.Location = New-Object System.Drawing.Point(20, 84)
+    $script:UiBar.Size = New-Object System.Drawing.Size(364, 14)
+    $script:UiBar.Minimum = 0
+    $script:UiBar.Maximum = 100
+    $script:UiBar.Value = 2
+    $form.Controls.Add($script:UiBar)
+    $script:UiDetail = New-Object System.Windows.Forms.Label
+    $script:UiDetail.Text = ''
+    $script:UiDetail.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+    $script:UiDetail.ForeColor =
+      [System.Drawing.ColorTranslator]::FromHtml('#A8A8A8')
+    $script:UiDetail.Location = New-Object System.Drawing.Point(20, 106)
+    $script:UiDetail.Size = New-Object System.Drawing.Size(380, 40)
+    $form.Controls.Add($script:UiDetail)
+    $script:UiClose = New-Object System.Windows.Forms.Button
+    $script:UiClose.Text = 'Fechar'
+    $script:UiClose.Location = New-Object System.Drawing.Point(304, 118)
+    $script:UiClose.Size = New-Object System.Drawing.Size(80, 28)
+    $script:UiClose.Visible = $false
+    $script:UiClose.Add_Click({ $script:UiForm.Close() })
+    $form.Controls.Add($script:UiClose)
+    $script:UiForm = $form
+    $form.Show()
+    [System.Windows.Forms.Application]::DoEvents()
+  } catch {
+    Write-Log "Update window unavailable: $($_.Exception.Message)"
+    $script:UiForm = $null
+  }
+}
+function Set-UpdateWindow([string]$Stage, [int]$Percent,
+    [string]$Detail = '') {
+  if (-not $script:UiForm) { return }
+  try {
+    $script:UiStage.Text = $Stage
+    if ($Percent -ge 0) {
+      $script:UiBar.Style = 'Continuous'
+      $script:UiBar.Value = [Math]::Max(0, [Math]::Min(100, $Percent))
+    }
+    $script:UiDetail.Text = $Detail
+    [System.Windows.Forms.Application]::DoEvents()
+  } catch { }
+}
+function Close-UpdateWindow {
+  if (-not $script:UiForm) { return }
+  try { $script:UiForm.Close(); $script:UiForm.Dispose() } catch { }
+  $script:UiForm = $null
+}
+function Show-UpdateWindowError([string]$Message) {
+  if (-not $script:UiForm) { return }
+  try {
+    $script:UiStage.Text = 'A atualização não foi aplicada'
+    $script:UiBar.Visible = $false
+    $script:UiDetail.Text = $Message
+    $script:UiDetail.Size = New-Object System.Drawing.Size(380, 56)
+    $script:UiClose.Visible = $true
+    $script:UiForm.ControlBox = $true
+    [void]$script:UiForm.ShowDialog()
+  } catch { }
+  Close-UpdateWindow
+}
+
 function Get-Sha256([string]$Path) {
   $stream = [System.IO.File]::OpenRead($Path)
   try {
@@ -669,6 +778,8 @@ function Invoke-NativeUpdate {
     return 0
   }
 
+  Show-UpdateWindow
+  Set-UpdateWindow 'Verificando a atualização…' 5
   Write-UpdateResult 'running' 'manifest' 'Verificando a atualização no GitHub…'
   New-Item -ItemType Directory -Force $TempDir | Out-Null
   $manifestPath = Join-Path $TempDir 'native-manifest.json'
@@ -811,14 +922,25 @@ function Invoke-NativeUpdate {
   if ($CheckOnly) { return 0 }
   if ($changed.Count -eq 0 -and $removed.Count -eq 0 -and -not $component) {
     Write-Log 'Native update: already up to date.'
+    Set-UpdateWindow 'Você já está na versão mais recente.' 100
     Write-UpdateResult 'up-to-date' 'done' 'Você já está na versão mais recente.'
+    Close-UpdateWindow
     return 0
   }
 
   Write-UpdateResult 'running' 'download' ("Baixando $($changed.Count) arquivo(s) atualizado(s); " + "$unchangedCount já estão na versão atual e não serão baixados de novo…")
   # Download + verify everything BEFORE closing the app.
   $stage = Join-Path $TempDir 'stage'
+  $downloadedBytes = [long]0
+  $downloadIndex = 0
   foreach ($file in $changed) {
+    $downloadIndex++
+    $pct = if ($downloadBytes -gt 0) {
+      10 + [int](60 * $downloadedBytes / $downloadBytes) } else { 70 }
+    Set-UpdateWindow 'Baixando a atualização…' $pct `
+      ("Arquivo $downloadIndex de $($changed.Count) — " +
+       "$unchangedCount já estão na versão atual e não serão baixados de novo.")
+
     $dest = Join-AppPath $stage $file.relPath
     New-Item -ItemType Directory -Force (Split-Path $dest -Parent) | Out-Null
     $escaped = (($file.relPath -split '/') |
@@ -829,6 +951,7 @@ function Invoke-NativeUpdate {
         (Get-Sha256 $dest) -ne ([string]$file.sha256).ToLowerInvariant()) {
       throw "Integrity check failed: $($file.relPath)"
     }
+    $downloadedBytes += [long]$file.size
   }
   $componentStage = $null
   $componentRootDlls = @()
@@ -909,6 +1032,7 @@ function Invoke-NativeUpdate {
       Where-Object { -not $seen.ContainsKey($_.ToLowerInvariant()) })
   }
 
+  Set-UpdateWindow 'Aplicando a atualização…' 75 'O aplicativo vai fechar e reabrir sozinho.'
   Write-UpdateResult 'running' 'apply' 'Aplicando a atualização; o aplicativo vai fechar e reabrir sozinho.'
   Close-App
 
@@ -1023,7 +1147,13 @@ function Invoke-NativeUpdate {
       if ($_.relPath -in @($ExeName, 'native-fingerprint.json',
             'distribution-manifest.json')) { 1 } else { 0 }
     })
+    $applyIndex = 0
     foreach ($file in $ordered) {
+      $applyIndex++
+      $pct = if ($ordered.Count -gt 0) {
+        75 + [int](15 * $applyIndex / $ordered.Count) } else { 90 }
+      Set-UpdateWindow 'Aplicando a atualização…' $pct `
+        "Arquivo $applyIndex de $($ordered.Count)."
       $target = Join-AppPath $AppDir $file.relPath
       New-Item -ItemType Directory -Force (Split-Path $target -Parent) |
         Out-Null
@@ -1049,10 +1179,13 @@ function Invoke-NativeUpdate {
   }
   # Arm the boot guard, then reopen without asking.
   Arm-BootGuard $script:Pending
+  Set-UpdateWindow 'Reabrindo o LomaTunes…' 95
   $proc = Start-App
   if (Wait-BootAck $proc $script:Pending) {
     Complete-ConfirmedUpdate $script:Pending 'ackBoot'
+    Set-UpdateWindow 'Atualização concluída.' 100
     Write-UpdateResult 'succeeded' 'done' 'Atualização concluída.'
+    Close-UpdateWindow
     return 0
   }
   Write-Log ("Native update $toVersion did not confirm boot within " +
@@ -1072,6 +1205,9 @@ try {
   if ($exitCode -ne 0 -and -not $script:ResultTerminal) {
     Write-UpdateResult 'failed' $script:UpdateStage ('A atualização não foi aplicada (etapa ' + $script:UpdateStage + '); o aplicativo continua utilizável nesta versão.')
   }
+  if ($exitCode -ne 0) {
+    Show-UpdateWindowError 'O aplicativo continua utilizável nesta versão. Você pode tentar de novo em Perfil > Verificar atualizações.'
+  }
 } catch {
   Write-Log "Native update failed: $($_.Exception.Message)"
   Write-UpdateResult 'failed' $script:UpdateStage ('A atualização falhou (' + $script:UpdateStage + '): ' + $_.Exception.Message + ' O aplicativo continua utilizável nesta versão.')
@@ -1090,8 +1226,10 @@ try {
   } catch {
     Write-Log "Recovery after failure also failed: $($_.Exception.Message)"
   }
+  Show-UpdateWindowError ('A atualização falhou (' + $script:UpdateStage + '). O aplicativo continua utilizável nesta versão.')
   $exitCode = 1
 } finally {
+  Close-UpdateWindow
   if ($script:LockStream) { $script:LockStream.Dispose() }
   Remove-TreeQuiet $TempDir
 }

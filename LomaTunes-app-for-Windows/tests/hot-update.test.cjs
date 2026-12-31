@@ -1148,3 +1148,23 @@ test('update pop-up mounts inside Home scene, never app frame', () => {
   assert.match(prompt, /pointerEvents=\{boxLaidOut \? 'auto' : 'none'\}/);
   assert.match(prompt, /Pop-up de atualização visível/);
 });
+
+test('updater shows its own progress window, console stays hidden', () => {
+  // Davi 2026-12-31: "Abrindo atualizador..." then silence --
+  // hidden PowerShell left the user not knowing whether the
+  // update was running. The script shows a small dark window
+  // with real stage/progress and honest error; console hidden.
+  const script = read(
+    'LomaTunes-app-for-Windows/installer/LomaTunes-NativeUpdate.ps1');
+  assert.match(script, /function Show-UpdateWindow/);
+  assert.match(script, /Atualizando o LomaTunes/);
+  assert.match(script, /Baixando a atualização/);
+  assert.match(script, /Aplicando a atualização/);
+  assert.match(script, /Reabrindo o LomaTunes/);
+  assert.match(script, /Show-UpdateWindowError/);
+  assert.match(script, /-STA/);
+  const native = read('LomaTunes-app-for-Windows/native/' +
+    'LomaTunesPython/LomaTunesPythonModule.h');
+  assert.match(native, /-STA/);
+  assert.match(native, /CREATE_NO_WINDOW/);
+});

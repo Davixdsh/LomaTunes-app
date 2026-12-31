@@ -188,11 +188,15 @@ struct LomaTunesPythonModule {
           resultId, "running", "launch",
           "Abrindo o atualizador…", 0);
       std::wstring resultIdW(resultId.begin(), resultId.end());
-      // PowerShell must NEVER be visible (Davi video 2026-12-29:
-      // blue full-screen console): -WindowStyle Hidden plus
-      // CREATE_NO_WINDOW and SW_HIDE, no new console.
+      // PowerShell console must NEVER be visible (Davi video
+      // 2026-12-29: blue full-screen console): -WindowStyle
+      // Hidden plus CREATE_NO_WINDOW and SW_HIDE, no new
+      // console. The script itself shows its own small dark
+      // progress window (Davi 2026-12-31: hidden updater left
+      // the user not knowing whether it was updating); -STA is
+      // what WinForms needs.
       std::wstring commandLine =
-          L"powershell.exe -NoProfile -NonInteractive "
+          L"powershell.exe -NoProfile -NonInteractive -STA "
           L"-WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
           script.wstring() + L"\" -AppDir \"" + exeDir.wstring() +
           L"\" -ResultId \"" + resultIdW + L"\"";
