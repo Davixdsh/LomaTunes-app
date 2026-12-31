@@ -22,9 +22,16 @@ on:
 permissions:
   contents: read
 
+# Credit guard: new run cancels the previous one on the same
+# ref; job hard-stops at 20 minutes.
+concurrency:
+  group: lomatunes-android-audio-engine-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   native:
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       NDK_VERSION: 26.1.10909125
     steps:

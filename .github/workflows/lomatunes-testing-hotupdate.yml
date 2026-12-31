@@ -51,6 +51,8 @@ on:
 permissions:
   contents: write
 
+# Credit guard: new push cancels the previous publish run;
+# job hard-stops at 15 minutes (recent runs finish in ~2).
 concurrency:
   group: lomatunes-testing-hotupdate
   cancel-in-progress: true
@@ -58,7 +60,7 @@ concurrency:
 jobs:
   publish:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 25
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows

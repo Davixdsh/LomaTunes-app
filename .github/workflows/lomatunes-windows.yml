@@ -38,14 +38,18 @@ on:
 permissions:
   contents: write
 
+# Credit guard (Davi 2026-12-31, a build left running cost
+# almost US$12): a new dispatch cancels the previous run of
+# this workflow on the same ref, and the job hard-stops at
+# 30 minutes (recent runs finish in ~17).
 concurrency:
   group: lomatunes-windows-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 90
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows
