@@ -250,7 +250,8 @@ function CiVideoHarness({navigation}) {
       `surface=${status?.surfaceVisible === true} ` +
       `frames=${status?.presentedFrames} ` +
       `driftMs=${status?.driftMs} pos=${status?.positionMillis} ` +
-      `playing=${status?.isPlaying === true}`);
+      `playing=${status?.isPlaying === true} ` +
+      `audioUnavailable=${status?.audioUnavailable === true}`);
   };
   const armHide = useCallback(() => {
     if (hideTimer.current) clearTimeout(hideTimer.current);

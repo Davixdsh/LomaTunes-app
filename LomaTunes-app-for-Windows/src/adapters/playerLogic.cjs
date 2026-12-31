@@ -391,6 +391,7 @@ function normalizeStatus(raw) {
     // webview2 = fallback) and the measured A/V drift.
     clipRoute: typeof status.clipRoute === 'string'
       ? status.clipRoute : '',
+    audioUnavailable: status.audioUnavailable === true,
     driftMs: Number.isFinite(Number(status.driftMs))
       ? Number(status.driftMs) : 0,
     seekGeneration: Math.max(0, Number(status.seekGeneration) || 0),

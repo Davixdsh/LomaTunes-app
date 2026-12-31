@@ -76,6 +76,7 @@ struct NativeClipState {
   uint64_t seekGeneration = 0;
   bool seekPending = false;
   std::string clipRoute = "native-media";
+  bool audioUnavailable = false;
 };
 
 struct NativeClipLoadRequest {

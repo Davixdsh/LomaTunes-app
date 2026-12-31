@@ -429,6 +429,8 @@ std::string PlayerEngine::ClipStatusJson(bool didJustFinish) {
       << ",\"presentedMediaTimeMs\":"
       << static_cast<int64_t>(web.presentedMediaTimeMs)
       << ",\"clipRoute\":\"" << web.clipRoute << "\""
+      << ",\"audioUnavailable\":"
+      << (web.audioUnavailable ? "true" : "false")
       << ",\"driftMs\":" << static_cast<int64_t>(web.driftMs)
       << ",\"seekGeneration\":" << web.seekGeneration
       << ",\"seekPending\":" << (web.seekPending ? "true" : "false")

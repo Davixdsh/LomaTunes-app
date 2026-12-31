@@ -256,6 +256,17 @@ struct NativeClipEngine::Impl {
       if (!active) continue;
       auto audio = AudioEngineFacade::Instance().Status();
       const double videoMs = VideoPositionMs();
+      bool audioUnavailable = false;
+      {
+        std::lock_guard lock(mutex);
+        audioUnavailable = state.audioUnavailable;
+      }
+      if (audioUnavailable) {
+        audio.positionMs = videoMs;
+        audio.playing = playingIntent;
+        audio.buffering = false;
+        audio.ended = false;
+      }
       const bool videoBuffering = VideoBuffering();
       const int64_t now = NowMs();
       bool endedNow = false;
@@ -799,7 +810,18 @@ NativeClipState NativeClipEngine::Load(NativeClipLoadRequest request) {
     audioRequest.shouldPlay = false;
     audioRequest.generation = request.generation;
     auto audioStatus = AudioEngineFacade::Instance().Load(audioRequest);
-    if (!audioStatus.error.empty()) {
+    if (!audioStatus.error.empty() &&
+        audioStatus.stage == "device-init") {
+      // No audio endpoint (CI runner, device unplugged): the
+      // image leg still presents, muted, instead of the whole
+      // clip failing to grey/error. Honest in log + status;
+      // sync clock becomes the video leg itself.
+      player_log::Write(
+          "nativeclip audio leg unavailable device-init video-only");
+      std::lock_guard lock(impl.mutex);
+      impl.state.audioUnavailable = true;
+      impl.audioLoaded = false;
+    } else if (!audioStatus.error.empty()) {
       player_log::Write("nativeclip audio leg failed code=" +
                         audioStatus.errorCode);
       impl.SetError(audioStatus.errorCode.empty()
