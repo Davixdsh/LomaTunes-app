@@ -57,7 +57,10 @@ struct HttpRangeStream
     : winrt::implements<
           HttpRangeStream,
           winrt::Windows::Storage::Streams::
-              IRandomAccessStreamWithContentType> {
+              IRandomAccessStreamWithContentType,
+          winrt::Windows::Storage::Streams::IRandomAccessStream,
+          winrt::Windows::Storage::Streams::IContentTypeProvider,
+          winrt::Windows::Foundation::IClosable> {
   explicit HttpRangeStream(std::shared_ptr<HttpRangeState> state,
                            uint64_t position = 0)
       : m_state(std::move(state)), m_position(position) {}
