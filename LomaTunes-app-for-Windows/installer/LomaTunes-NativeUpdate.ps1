@@ -196,125 +196,168 @@ function Write-UpdateResult([string]$State, [string]$Stage,
 # user-launched update (ResultId present); CI/recovery runs stay
 # windowless. Any failure to create the window never blocks the
 # update itself.
-$script:UiForm = $null
-$script:UiStage = $null
-$script:UiDetail = $null
-$script:UiBar = $null
-$script:UiClose = $null
+$script:UiState = $null
+$script:UiRunspace = $null
+$script:UiPowerShell = $null
+# The window lives on its own STA runspace with a real message
+# loop; the update work stays on this thread and only writes
+# the synchronized state. A window on the work thread froze
+# during downloads and Windows offered to close it (Davi
+# 2026-12-31). Progress, drag and repaint keep answering.
 function Show-UpdateWindow {
-  if ($script:UiForm -or -not $ResultId -or $CheckOnly -or
+  if ($script:UiState -or -not $ResultId -or $CheckOnly -or
       $RecoverOnly -or $NoRestart) { return }
   try {
-    Add-Type -AssemblyName System.Windows.Forms
-    Add-Type -AssemblyName System.Drawing
-    [System.Windows.Forms.Application]::EnableVisualStyles()
-    $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'LomaTunes Testing'
-    $form.Size = New-Object System.Drawing.Size(420, 190)
-    $form.StartPosition = 'CenterScreen'
-    $form.FormBorderStyle = 'FixedDialog'
-    $form.MaximizeBox = $false
-    $form.MinimizeBox = $false
-    $form.ControlBox = $false
-    $form.TopMost = $true
-    $form.BackColor = [System.Drawing.ColorTranslator]::FromHtml('#121212')
-    $title = New-Object System.Windows.Forms.Label
-    $title.Text = 'Atualizando o LomaTunes'
-    $title.Font = New-Object System.Drawing.Font('Segoe UI', 14,
-      [System.Drawing.FontStyle]::Bold)
-    $title.ForeColor = [System.Drawing.Color]::White
-    $title.Location = New-Object System.Drawing.Point(20, 16)
-    $title.Size = New-Object System.Drawing.Size(380, 30)
-    $form.Controls.Add($title)
-    $script:UiStage = New-Object System.Windows.Forms.Label
-    $script:UiStage.Text = 'Preparando a atualização…'
-    $script:UiStage.Font = New-Object System.Drawing.Font('Segoe UI', 10)
-    $script:UiStage.ForeColor =
-      [System.Drawing.ColorTranslator]::FromHtml('#E8E8E8')
-    $script:UiStage.Location = New-Object System.Drawing.Point(20, 54)
-    $script:UiStage.Size = New-Object System.Drawing.Size(380, 24)
-    $form.Controls.Add($script:UiStage)
-    $script:UiBar = New-Object System.Windows.Forms.ProgressBar
-    $script:UiBar.Location = New-Object System.Drawing.Point(20, 84)
-    $script:UiBar.Size = New-Object System.Drawing.Size(364, 14)
-    $script:UiBar.Minimum = 0
-    $script:UiBar.Maximum = 100
-    $script:UiBar.Value = 2
-    $form.Controls.Add($script:UiBar)
-    $script:UiDetail = New-Object System.Windows.Forms.Label
-    $script:UiDetail.Text = ''
-    $script:UiDetail.Font = New-Object System.Drawing.Font('Segoe UI', 9)
-    $script:UiDetail.ForeColor =
-      [System.Drawing.ColorTranslator]::FromHtml('#A8A8A8')
-    $script:UiDetail.Location = New-Object System.Drawing.Point(20, 106)
-    $script:UiDetail.Size = New-Object System.Drawing.Size(380, 40)
-    $form.Controls.Add($script:UiDetail)
-    $script:UiClose = New-Object System.Windows.Forms.Button
-    $script:UiClose.Text = 'Fechar'
-    $script:UiClose.Location = New-Object System.Drawing.Point(304, 118)
-    $script:UiClose.Size = New-Object System.Drawing.Size(80, 28)
-    $script:UiClose.Visible = $false
-    $script:UiClose.Add_Click({ $script:UiForm.Close() })
-    $form.Controls.Add($script:UiClose)
-    $script:UiForm = $form
-    # Title bar in the same dark color as the window body
-    # (Davi 2026-12-31: the white caption bar stood out).
-    # Immersive dark mode covers Win10 1809+/Win11; caption
-    # color pins the exact #121212 on Win11. Best effort:
-    # older Windows keeps the default caption.
-    try {
-      if (-not ('LomaDwm' -as [type])) {
-        Add-Type -Namespace '' -Name 'LomaDwm' -MemberDefinition @'
+    $script:UiState = [hashtable]::Synchronized(@{
+      Stage = 'Preparando a atualização…'; Percent = 2
+      Detail = ''; Error = ''; Close = $false; Done = $false })
+    $uiScript = {
+      param($State)
+      try {
+        Add-Type -AssemblyName System.Windows.Forms
+        Add-Type -AssemblyName System.Drawing
+        [System.Windows.Forms.Application]::EnableVisualStyles()
+        $form = New-Object System.Windows.Forms.Form
+        $form.Text = 'LomaTunes Testing'
+        $form.Size = New-Object System.Drawing.Size(420, 190)
+        $form.StartPosition = 'CenterScreen'
+        $form.FormBorderStyle = 'FixedDialog'
+        $form.MaximizeBox = $false
+        $form.MinimizeBox = $false
+        $form.ControlBox = $false
+        $form.TopMost = $true
+        $form.BackColor =
+          [System.Drawing.ColorTranslator]::FromHtml('#121212')
+        $title = New-Object System.Windows.Forms.Label
+        $title.Text = 'Atualizando o LomaTunes'
+        $title.Font = New-Object System.Drawing.Font('Segoe UI', 14,
+          [System.Drawing.FontStyle]::Bold)
+        $title.ForeColor = [System.Drawing.Color]::White
+        $title.Location = New-Object System.Drawing.Point(20, 16)
+        $title.Size = New-Object System.Drawing.Size(380, 30)
+        $form.Controls.Add($title)
+        $stage = New-Object System.Windows.Forms.Label
+        $stage.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+        $stage.ForeColor =
+          [System.Drawing.ColorTranslator]::FromHtml('#E8E8E8')
+        $stage.Location = New-Object System.Drawing.Point(20, 54)
+        $stage.Size = New-Object System.Drawing.Size(380, 24)
+        $form.Controls.Add($stage)
+        $bar = New-Object System.Windows.Forms.ProgressBar
+        $bar.Location = New-Object System.Drawing.Point(20, 84)
+        $bar.Size = New-Object System.Drawing.Size(364, 14)
+        $bar.Minimum = 0
+        $bar.Maximum = 100
+        $bar.Value = 2
+        $form.Controls.Add($bar)
+        $detail = New-Object System.Windows.Forms.Label
+        $detail.Font = New-Object System.Drawing.Font('Segoe UI', 9)
+        $detail.ForeColor =
+          [System.Drawing.ColorTranslator]::FromHtml('#A8A8A8')
+        $detail.Location = New-Object System.Drawing.Point(20, 106)
+        $detail.Size = New-Object System.Drawing.Size(380, 40)
+        $form.Controls.Add($detail)
+        $close = New-Object System.Windows.Forms.Button
+        $close.Text = 'Fechar'
+        $close.Location = New-Object System.Drawing.Point(304, 118)
+        $close.Size = New-Object System.Drawing.Size(80, 28)
+        $close.Visible = $false
+        $close.Add_Click({ $form.Close() })
+        $form.Controls.Add($close)
+        # Title bar in the same dark color as the window body
+        # (Davi 2026-12-31). Best effort on older Windows.
+        try {
+          if (-not ('LomaDwm' -as [type])) {
+            Add-Type -Namespace '' -Name 'LomaDwm' `
+              -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
 public static extern int DwmSetWindowAttribute(
   System.IntPtr hwnd, int attr, ref int value, int size);
 '@
-      }
-      $dark = 1
-      [void][LomaDwm]::DwmSetWindowAttribute(
-        $form.Handle, 20, [ref]$dark, 4)
-      [void][LomaDwm]::DwmSetWindowAttribute(
-        $form.Handle, 19, [ref]$dark, 4)
-      $caption = 0x121212
-      [void][LomaDwm]::DwmSetWindowAttribute(
-        $form.Handle, 35, [ref]$caption, 4)
-    } catch { }
-    $form.Show()
-    [System.Windows.Forms.Application]::DoEvents()
+          }
+          $dark = 1
+          [void][LomaDwm]::DwmSetWindowAttribute(
+            $form.Handle, 20, [ref]$dark, 4)
+          [void][LomaDwm]::DwmSetWindowAttribute(
+            $form.Handle, 19, [ref]$dark, 4)
+          $caption = 0x121212
+          [void][LomaDwm]::DwmSetWindowAttribute(
+            $form.Handle, 35, [ref]$caption, 4)
+        } catch { }
+        $timer = New-Object System.Windows.Forms.Timer
+        $timer.Interval = 100
+        $timer.Add_Tick({
+          try {
+            if ($State.Close) { $form.Close(); return }
+            if ($State.Error) {
+              $stage.Text = 'A atualização não foi aplicada'
+              $bar.Visible = $false
+              $detail.Text = [string]$State.Error
+              $detail.Size =
+                New-Object System.Drawing.Size(380, 56)
+              $close.Visible = $true
+              $form.ControlBox = $true
+              return
+            }
+            $stage.Text = [string]$State.Stage
+            $bar.Value = [Math]::Max(0,
+              [Math]::Min(100, [int]$State.Percent))
+            $detail.Text = [string]$State.Detail
+          } catch { }
+        })
+        $timer.Start()
+        [void]$form.ShowDialog()
+        $timer.Stop()
+      } catch { }
+      $State.Done = $true
+    }
+    $script:UiRunspace =
+      [runspacefactory]::CreateRunspace()
+    $script:UiRunspace.ApartmentState = 'STA'
+    $script:UiRunspace.ThreadOptions = 'ReuseThread'
+    $script:UiRunspace.Open()
+    $script:UiPowerShell = [powershell]::Create()
+    $script:UiPowerShell.Runspace = $script:UiRunspace
+    [void]$script:UiPowerShell.AddScript($uiScript).
+      AddArgument($script:UiState)
+    [void]$script:UiPowerShell.BeginInvoke()
   } catch {
     Write-Log "Update window unavailable: $($_.Exception.Message)"
-    $script:UiForm = $null
+    $script:UiState = $null
   }
 }
 function Set-UpdateWindow([string]$Stage, [int]$Percent,
     [string]$Detail = '') {
-  if (-not $script:UiForm) { return }
-  try {
-    $script:UiStage.Text = $Stage
-    if ($Percent -ge 0) {
-      $script:UiBar.Style = 'Continuous'
-      $script:UiBar.Value = [Math]::Max(0, [Math]::Min(100, $Percent))
-    }
-    $script:UiDetail.Text = $Detail
-    [System.Windows.Forms.Application]::DoEvents()
-  } catch { }
+  if (-not $script:UiState) { return }
+  $script:UiState.Stage = $Stage
+  if ($Percent -ge 0) { $script:UiState.Percent = $Percent }
+  $script:UiState.Detail = $Detail
 }
 function Close-UpdateWindow {
-  if (-not $script:UiForm) { return }
-  try { $script:UiForm.Close(); $script:UiForm.Dispose() } catch { }
-  $script:UiForm = $null
+  if (-not $script:UiState) { return }
+  $script:UiState.Close = $true
+  $deadline = [DateTime]::UtcNow.AddSeconds(5)
+  while (-not $script:UiState.Done -and
+      [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 50
+  }
+  try { $script:UiPowerShell.Dispose() } catch { }
+  try { $script:UiRunspace.Close() } catch { }
+  try { $script:UiRunspace.Dispose() } catch { }
+  $script:UiState = $null
+  $script:UiPowerShell = $null
+  $script:UiRunspace = $null
 }
 function Show-UpdateWindowError([string]$Message) {
-  if (-not $script:UiForm) { return }
-  try {
-    $script:UiStage.Text = 'A atualização não foi aplicada'
-    $script:UiBar.Visible = $false
-    $script:UiDetail.Text = $Message
-    $script:UiDetail.Size = New-Object System.Drawing.Size(380, 56)
-    $script:UiClose.Visible = $true
-    $script:UiForm.ControlBox = $true
-    [void]$script:UiForm.ShowDialog()
-  } catch { }
+  if (-not $script:UiState) { return }
+  $script:UiState.Error = $Message
+  # Wait for the person to read and close; bounded so a
+  # forgotten window never holds the updater forever.
+  $deadline = [DateTime]::UtcNow.AddMinutes(10)
+  while (-not $script:UiState.Done -and
+      [DateTime]::UtcNow -lt $deadline) {
+    Start-Sleep -Milliseconds 100
+  }
   Close-UpdateWindow
 }
 

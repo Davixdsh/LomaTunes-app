@@ -1166,6 +1166,13 @@ test('updater shows its own progress window, console stays hidden', () => {
   // mode + caption color); the progress bar stays as it was.
   assert.match(script, /DwmSetWindowAttribute/);
   assert.match(script, /Forms\.ProgressBar/);
+  // Window on its own STA runspace: work thread only writes
+  // synchronized state, so downloads never freeze the window
+  // into "not responding" (Davi 2026-12-31).
+  assert.match(script, /hashtable\]::Synchronized/);
+  assert.match(script, /ApartmentState = 'STA'/);
+  assert.match(script, /Forms\.Timer/);
+  assert.doesNotMatch(script, /DoEvents/);
   assert.match(script, /-STA/);
   const native = read('LomaTunes-app-for-Windows/native/' +
     'LomaTunesPython/LomaTunesPythonModule.h');
