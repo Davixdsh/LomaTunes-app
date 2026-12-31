@@ -80,6 +80,7 @@ struct LomaTunesVideoViewComponentView
   bool m_tornDown = false;
   bool m_mounted = false;
   bool m_inputPassthrough = false;
+  int m_passthroughAttempts = 0;
   double m_frameWidth = 0;
   double m_frameHeight = 0;
   double m_frameScale = 0;

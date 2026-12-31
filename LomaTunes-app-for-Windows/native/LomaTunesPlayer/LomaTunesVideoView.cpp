@@ -323,8 +323,21 @@ void LomaTunesVideoViewComponentView::ApplyInputPassthrough()
       lomatunes::player_log::Write(
           "nativeclip input passthrough=0 nosite");
     }
+  } catch (winrt::hresult_error const& error) {
+    // May throw while the link is mid-connect; retry from
+    // later layout passes before giving up.
+    if (++m_passthroughAttempts >= 20) {
+      m_inputPassthrough = true;
+    }
+    char buffer[96];
+    std::snprintf(buffer, sizeof(buffer),
+                  "nativeclip input passthrough=0 hr=0x%08X",
+                  static_cast<unsigned>(error.code().value));
+    lomatunes::player_log::Write(buffer);
   } catch (...) {
-    m_inputPassthrough = true;
+    if (++m_passthroughAttempts >= 20) {
+      m_inputPassthrough = true;
+    }
     lomatunes::player_log::Write(
         "nativeclip input passthrough=0");
   }
