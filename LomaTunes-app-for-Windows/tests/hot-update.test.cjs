@@ -1162,9 +1162,36 @@ test('updater shows its own progress window, console stays hidden', () => {
   assert.match(script, /Aplicando a atualização/);
   assert.match(script, /Reabrindo o LomaTunes/);
   assert.match(script, /Show-UpdateWindowError/);
+  // Bar harmonizes with the dark window: custom panels in the
+  // background palette, never the themed green ProgressBar.
+  assert.doesNotMatch(script, /Forms\.ProgressBar/);
+  assert.match(script, /UiBarFill/);
+  assert.match(script, /'#262626'/);
   assert.match(script, /-STA/);
   const native = read('LomaTunes-app-for-Windows/native/' +
     'LomaTunesPython/LomaTunesPythonModule.h');
   assert.match(native, /-STA/);
   assert.match(native, /CREATE_NO_WINDOW/);
+});
+
+test('PowerShell scripts with accents carry a UTF-8 BOM', () => {
+  // Davi 2026-12-31 screenshot: the updater window showed
+  // "Aplicando a atualizaÃ§Ã£oâ€¦" -- Windows PowerShell 5.1
+  // reads a BOM-less UTF-8 script as ANSI. Any .ps1 with
+  // non-ASCII text must start with the BOM so 5.1 decodes it
+  // as UTF-8.
+  const dirs = ['LomaTunes-app-for-Windows/installer',
+    'LomaTunes-app-for-Windows/scripts',
+    'LomaTunes-app-for-Windows/tools'];
+  for (const dir of dirs) {
+    for (const name of fs.readdirSync(path.join(root, dir))) {
+      if (!name.endsWith('.ps1')) continue;
+      const bytes = fs.readFileSync(path.join(root, dir, name));
+      const hasNonAscii = bytes.some((b) => b > 127);
+      if (!hasNonAscii) continue;
+      assert.deepEqual([...bytes.subarray(0, 3)],
+        [0xef, 0xbb, 0xbf],
+        `${dir}/${name} has accents but no UTF-8 BOM`);
+    }
+  }
 });

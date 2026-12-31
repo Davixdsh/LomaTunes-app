@@ -1,4 +1,4 @@
-# Close every process holding the install folder before the
+﻿# Close every process holding the install folder before the
 # swap (Davi 2026-12-30: app already closed, installer still
 # said "close the app and retry" -- a leftover updater
 # PowerShell / WebView2 child held the folder). Scoped: only

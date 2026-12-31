@@ -1,4 +1,4 @@
-# UI Automation check: the installed app must mount its real full
+﻿# UI Automation check: the installed app must mount its real full
 # Android interface (Home/Search/Library/Profile + TopTabBar, Player
 # and Auth modals), not merely keep a process alive. Drives the real
 # navigation by mouse coordinates (the shared TouchableOpacity
