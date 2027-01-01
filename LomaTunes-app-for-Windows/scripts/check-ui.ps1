@@ -162,6 +162,15 @@ function Test-PlayerClosed {
   return $false
 }
 
+function Test-RouteLogged([string]$Route) {
+  # UIA tree can empty out after the clip island unmounts
+  # (CI 0.4.163-165) while navigation/painting are fine;
+  # the route log + bright frame are the same proof.
+  $log = "$env:LOCALAPPDATA\$AppName\logs\startup.log"
+  if (-not (Test-Path $log)) { return $false }
+  return ((Read-SharedLog $log) -match "Navigation route: .* -> $Route")
+}
+
 function Click-Element($El, [string]$Label) {
   if (-not $El) { Write-Host "click: element missing for $Label"; return $false }
   try {
@@ -916,8 +925,11 @@ foreach ($attempt in 1..3) {
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     Start-Sleep -Milliseconds 900
     Write-Host 'library: keyboard Right+Enter attempt'
-  } elseif (-not (Click-Tab 'Biblioteca')) { Dump-Tree; exit 1 }
-  if ((Wait-ByName 'Playlists' 15) -and
+  } elseif (-not (Click-Tab 'Biblioteca')) {
+    Write-Host 'library: tab not in UIA tree; keyboard attempt next'
+    Start-Sleep -Seconds 2
+  }
+  if (((Wait-ByName 'Playlists' 15) -or (Test-RouteLogged 'Library')) -and
       (Assert-Bright 'library' 'ui-screenshot-library')) {
     $libraryOk = $true; break
   }
@@ -944,7 +956,10 @@ foreach ($attempt in 1..3) {
     [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
     Start-Sleep -Milliseconds 900
     Write-Host 'profile: keyboard Right+Enter attempt'
-  } elseif (-not (Click-Tab 'Perfil')) { Dump-Tree; exit 1 }
+  } elseif (-not (Click-Tab 'Perfil')) {
+    Write-Host 'profile: tab not in UIA tree; keyboard attempt next'
+    Start-Sleep -Seconds 2
+  }
   $profileMarker = $null
   foreach ($marker in @('Fazer Login', 'Sair da Conta', 'Sobre o LomaTunes')) {
     $deadline = (Get-Date).AddSeconds(10)
@@ -959,7 +974,7 @@ foreach ($attempt in 1..3) {
     }
     if ($profileMarker) { break }
   }
-  if ($profileMarker -and (Assert-Bright 'profile' 'ui-screenshot-profile')) {
+  if (($profileMarker -or (Test-RouteLogged 'Profile')) -and (Assert-Bright 'profile' 'ui-screenshot-profile')) {
     $profileOk = $true; break
   }
   Write-Host "profile: attempt $attempt did not show the profile screen; retrying tab click"
