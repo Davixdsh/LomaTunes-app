@@ -1,0 +1,87 @@
+{
+  "format": 1,
+  "versionDisplay": "0.4.167Testing",
+  "baseVersionDisplay": "0.4.44Testing",
+  "baseCommit": "5338e6fb5fcc5a80e5eebd7b2badf51e5f480a01",
+  "sourceCommit": "fe3c5b4cb193b8c0afa6de9af06c8ba619fc038b",
+  "publishedAt": "2027-01-01T00:43:50.174Z",
+  "nativeFingerprint": "c115e9c5454d62b339e58dd15a4fd004251cf3e9dfcf60d768426d75b72a4adb",
+  "totalBytes": 2674030,
+  "files": [
+    {
+      "path": "Bundle/index.windows.bundle",
+      "sha256": "1c43f3b2d2fc2ac8c9fbd7328d99784e10857bfdaca50538e561a863d4f7e4fa",
+      "size": 2081359
+    },
+    {
+      "path": "python-app/ytdlp/__init__.py",
+      "sha256": "150878d05a60f8bb948745d721b0736604767bb20a2f9af427abeea00e3c0b2f",
+      "size": 733
+    },
+    {
+      "path": "python-app/ytdlp/abuse_limiter.py",
+      "sha256": "ee30eb7dcdfbd1a14e085d334b8cc5c8ed700711c72e599d8931d06542bc4e76",
+      "size": 4802
+    },
+    {
+      "path": "python-app/ytdlp/auth.py",
+      "sha256": "d348028b5ea6eed22cbb56ed8f9b432899adb02a7c0ea15e0a0245cf25d9bfe0",
+      "size": 39188
+    },
+    {
+      "path": "python-app/ytdlp/cache.py",
+      "sha256": "0a937075a6e16266707657bf1482cc3f2709c73717e2d507bde625dbfa522cef",
+      "size": 2392
+    },
+    {
+      "path": "python-app/ytdlp/dash_manifest.py",
+      "sha256": "19b5770399866fd112794a3f1539f1e6753e92f784685a4112b80c6db88e2047",
+      "size": 6529
+    },
+    {
+      "path": "python-app/ytdlp/download.py",
+      "sha256": "183b28ca5ace07cb3b353b3d32ecefdc2d23b8af084c21dae3803aa5cc7f75c7",
+      "size": 18849
+    },
+    {
+      "path": "python-app/ytdlp/innertube.py",
+      "sha256": "c55f8b7f2ba7ad12fb45439a1e0892fd2db75080e072f449e9ebbdf301fe3d17",
+      "size": 305549
+    },
+    {
+      "path": "python-app/ytdlp/main.py",
+      "sha256": "785cc705794ce4b69c3bc8236d5d5a1689cb0e8928b12a5e42d92d297a1433af",
+      "size": 23646
+    },
+    {
+      "path": "python-app/ytdlp/playlists.py",
+      "sha256": "7810c46f4683ee989d63fc80a7636bac9fd5a9b84d2b3b51ea791092206c4553",
+      "size": 8267
+    },
+    {
+      "path": "python-app/ytdlp/po_token.py",
+      "sha256": "345abb4f952cbd2d7e508ee03ff2a442d0c66beaa86012a11fd8b48d96cc7c57",
+      "size": 4714
+    },
+    {
+      "path": "python-app/ytdlp/romanization.py",
+      "sha256": "b6c947f6d700434eb4b185a30dc9659f9e042eac06c7ce4812c8cd0f3ae1f29c",
+      "size": 5284
+    },
+    {
+      "path": "python-app/ytdlp/search.py",
+      "sha256": "bde2deb278ba0067152b2ba2347ce1c9474da34ead98a0a4844c5390f279fdfa",
+      "size": 4157
+    },
+    {
+      "path": "python-app/ytdlp/stream.py",
+      "sha256": "cc93222d03c28372f46b8a2df52b7c9307ba0a3bbe1734dacb4b6847fd3e9599",
+      "size": 69689
+    },
+    {
+      "path": "python-app/ytdlp/windows_video.py",
+      "sha256": "7978f19e0d918d1cd48fb92b2f3aa74e98bb22ba4341b4da056c95f7c7983477",
+      "size": 98872
+    }
+  ]
+}
