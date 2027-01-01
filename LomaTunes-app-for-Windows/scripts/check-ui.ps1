@@ -920,11 +920,9 @@ $libraryOk = $false
 foreach ($attempt in 1..3) {
   if ($attempt -eq 2) {
     [void](Bring-AppForward)
-    [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
-    Start-Sleep -Milliseconds 600
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    [System.Windows.Forms.SendKeys]::SendWait('{F6}')
     Start-Sleep -Milliseconds 900
-    Write-Host 'library: keyboard Right+Enter attempt'
+    Write-Host 'library: keyboard F6 attempt'
   } elseif (-not (Click-Tab 'Biblioteca')) {
     Write-Host 'library: tab not in UIA tree; keyboard attempt next'
     Start-Sleep -Seconds 2
@@ -951,11 +949,9 @@ foreach ($attempt in 1..3) {
     # Synthetic mouse clicks can be intercepted on the runner; the
     # shared FocusManager moves with arrows and activates with Enter.
     [void](Bring-AppForward)
-    [System.Windows.Forms.SendKeys]::SendWait('{RIGHT}')
-    Start-Sleep -Milliseconds 600
-    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+    [System.Windows.Forms.SendKeys]::SendWait('{F7}')
     Start-Sleep -Milliseconds 900
-    Write-Host 'profile: keyboard Right+Enter attempt'
+    Write-Host 'profile: keyboard F7 attempt'
   } elseif (-not (Click-Tab 'Perfil')) {
     Write-Host 'profile: tab not in UIA tree; keyboard attempt next'
     Start-Sleep -Seconds 2

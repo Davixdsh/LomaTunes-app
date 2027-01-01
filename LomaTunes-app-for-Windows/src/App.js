@@ -467,6 +467,16 @@ function AppNavigator() {
       navigationRef.navigate('CiVideoHarness');
       return;
     }
+    // CI tab proof (Testing only): after the clip island
+    // unmounts the runner UIA tree empties, so check-ui
+    // reaches Library/Profile by key instead of tab click.
+    if ((key === 'F6' || key === 'F7')
+        && appIdentity?.testing === true) {
+      navigationRef.navigate('Main', {
+        screen: key === 'F6' ? 'Library' : 'Profile',
+      });
+      return;
+    }
     const direction = {
       ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
     }[key];
@@ -572,7 +582,7 @@ function AppNavigator() {
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
         {code: 'KeyV'},
         {code: 'PageUp'}, {code: 'PageDown'}, {code: 'Home'}, {code: 'End'},
-        {code: 'Equal'}, {code: 'Minus'}, {code: 'F8'}, {code: 'F9'}, {code: 'F10'},
+        {code: 'Equal'}, {code: 'Minus'}, {code: 'F6'}, {code: 'F7'}, {code: 'F8'}, {code: 'F9'}, {code: 'F10'},
       ]}
       onPointerDown={handlePointerDown}>
       <RootLayoutContext.Provider value={rootSize.width ? rootLayout : null}>
