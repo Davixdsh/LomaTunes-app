@@ -1,0 +1,10 @@
+Third-party notices for LomaTunes
+==================================
+
+This application includes the following third-party software.
+FFmpeg is distributed with its own license and notice files
+(FFMPEG-LICENSE.txt / FFMPEG-NOTICE.txt, or the ffmpeg folder).
+
+miniaudio (audio output)
+https://github.com/mackron/miniaudio
+Choice of public domain or MIT-0; no attribution required.

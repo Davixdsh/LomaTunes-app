@@ -1,0 +1,43 @@
+FFmpeg -- third-party component bundled with LomaTunes for Windows
+==================================================================
+
+LomaTunes uses FFmpeg as a separate program in this "ffmpeg"
+folder; LomaTunes itself is not linked against it. It does two
+jobs:
+
+1. Videoclip remux: stream-copy (no re-encoding) a downloaded
+   video-only MP4 and audio-only M4A into a single local MP4 for
+   playback.
+2. Audio decoding: the LomaAudioEngine spawns ffmpeg.exe to
+   decode audio streams (HTTPS via Windows schannel TLS, AAC in
+   MP4, Opus/Vorbis in WebM/Ogg, MP3/FLAC/WAV) into raw f32le PCM
+   on stdout, which the engine plays.
+
+Version:        FFmpeg 8.1, minimal static build
+License:        LGPL-2.1-or-later -- see LICENSE.txt in this folder.
+Source code:    https://ffmpeg.org/releases/ffmpeg-8.1.tar.xz
+                SHA-256 b072aed6871998cce9b36e7774033105ca29e33632be5b6347f3206898e0756a
+                (the official release tarball is the corresponding
+                source for this binary; it was built unmodified
+                with the configuration below by
+                tools/build-ffmpeg.ps1 in the LomaTunes repository.)
+
+Configure:      --disable-everything --disable-doc --disable-ffplay --disable-ffprobe --disable-autodetect --disable-x86asm --enable-small --enable-demuxer=mov,matroska,ogg,mp3,flac,wav,aac --enable-muxer=mp4,pcm_f32le --enable-parser=h264,aac,opus,vorbis,mpegaudio,flac --enable-bsf=aac_adtstoasc,extract_extradata --enable-network --enable-schannel --enable-decoder=aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_f32le --enable-protocol=file,http,https,tcp,tls,crypto,pipe --enable-filter=null,anull,aresample,aformat --enable-encoder=pcm_f32le --target-os=mingw64 --arch=x86_64 --extra-cflags=-static --extra-ldflags=-static
+
+ffmpeg version 8.1 Copyright (c) 2000-2026 the FFmpeg developers
+configuration: --disable-everything --disable-doc --disable-ffplay --disable-ffprobe --disable-autodetect --disable-x86asm --enable-small --enable-demuxer='mov,matroska,ogg,mp3,flac,wav,aac' --enable-muxer='mp4,pcm_f32le' --enable-parser='h264,aac,opus,vorbis,mpegaudio,flac' --enable-bsf='aac_adtstoasc,extract_extradata' --enable-network --enable-schannel --enable-decoder='aac,mp3float,opus,vorbis,flac,alac,pcm_s16le,pcm_f32le' --enable-protocol='file,http,https,tcp,tls,crypto,pipe' --enable-filter='null,anull,aresample,aformat' --enable-encoder=pcm_f32le --target-os=mingw64 --arch=x86_64 --extra-cflags=-static --extra-ldflags=-static
+
+Replacing FFmpeg: you may replace ffmpeg.exe in this folder with
+your own build, or point LomaTunes at another ffmpeg.exe by
+setting the environment variable LOMATUNES_FFMPEG_PATH to its
+full path. A replacement needs everything both jobs use: the mov
+demuxer, the mp4 and pcm_f32le muxers, the h264/aac parsers, the
+aac_adtstoasc bitstream filter, network protocols
+(file/http/https/tcp/tls/crypto/pipe) with a TLS backend, the
+aac/mp3float/opus/vorbis/flac/alac/pcm decoders, the pcm_f32le
+encoder and the aresample/aformat filters. LomaTunes will use it
+as-is; an unsuitable build fails the videoclip remux and audio
+decoding, and playback reports an error.
+
+FFmpeg is a trademark of Fabrice Bellard, originator of the FFmpeg
+project. This notice and LICENSE.txt must stay with the binary.

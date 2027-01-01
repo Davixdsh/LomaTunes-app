@@ -1,0 +1,269 @@
+{
+  "format": 1,
+  "variant": "testing",
+  "versionDisplay": "0.4.167Testing",
+  "baseVersionDisplay": "0.4.44Testing",
+  "baseCommit": "5338e6fb5fcc5a80e5eebd7b2badf51e5f480a01",
+  "sourceCommit": "fe3c5b4cb193b8c0afa6de9af06c8ba619fc038b",
+  "publishedAt": "2027-01-01T00:50:18.242Z",
+  "nativeFingerprint": "c115e9c5454d62b339e58dd15a4fd004251cf3e9dfcf60d768426d75b72a4adb",
+  "totalBytes": 60946241,
+  "files": [
+    {
+      "path": "Bundle/index.windows.bundle",
+      "size": 2081359,
+      "sha256": "2e3dac595d561c3ea1389e824b23c0a797d598bc1f3e54a2a96b0b4a99d1abeb"
+    },
+    {
+      "path": "concrt140_app.dll",
+      "size": 49152,
+      "sha256": "c9251227aade9e44fc338cdea71865b75d211bf001ccae5d49fa2648d4c543c4"
+    },
+    {
+      "path": "distribution-manifest.json",
+      "size": 8432,
+      "sha256": "53d120e5c130258baad57352d873b018a5b92e23f025ba0eae14e0fe9fc5254c"
+    },
+    {
+      "path": "ffmpeg/FFMPEG-NOTICE.txt",
+      "size": 3329,
+      "sha256": "dfd32214458feeee0f3299ea0f2b5b1dca3021969153ba414c3299cda39dffb1"
+    },
+    {
+      "path": "ffmpeg/ffmpeg.exe",
+      "size": 2372096,
+      "sha256": "9c9fc95f469ae57a9f23ffbdba590974f6af9e129e5bc885181ba6075983b0b9"
+    },
+    {
+      "path": "ffmpeg/ffmpeg.exe.sha256",
+      "size": 64,
+      "sha256": "f5700fb7b0426ec344cd5b0defecf6168d5ef6267a3307dd3592bade6830a149"
+    },
+    {
+      "path": "ffmpeg/LICENSE.txt",
+      "size": 26517,
+      "sha256": "246041b6ecf9bc32d718a62c57877c78b5eb397b6467e74ed7ae2626ab189c30"
+    },
+    {
+      "path": "hermes-icu.dll",
+      "size": 36577280,
+      "sha256": "6f71d73115d22701557cf8c7a49d019ff5588194ea02e1b1b01fef802d401e3b"
+    },
+    {
+      "path": "hermes.dll",
+      "size": 7218488,
+      "sha256": "8a1cc2b6f2755376d13b0bb139d4b840abd001c059a8436d6f0c5eb4fd928e29"
+    },
+    {
+      "path": "LomaTunes-NativeUpdate.ps1",
+      "size": 57103,
+      "sha256": "eac82f7647912d0c8011097b3cfd9a69f93d3c6b2fec57eff99c803d8da79b0f"
+    },
+    {
+      "path": "LomaTunes.ico",
+      "size": 122209,
+      "sha256": "9c25026ea8a030d65fd115e13a69175561d3ed3c2e391cdd76e9feff9badf17d"
+    },
+    {
+      "path": "LomaTunes.pri",
+      "size": 1480,
+      "sha256": "b9913dc3add906134a819adfa87fd241b3bf89c06fe856d837fb271fea98043f"
+    },
+    {
+      "path": "LomaTunesTesting.exe",
+      "size": 2112000,
+      "sha256": "4698f43b817a5f12281e56805fbaa419e5ff29892d6a5a2ddbf2eb3c604588a4"
+    },
+    {
+      "path": "Microsoft.ReactNative.dll",
+      "size": 6935560,
+      "sha256": "9a4ea2456b6846e9fbbf44ad71055253e51c5b6a8c55f29f5f40897955cf86f3"
+    },
+    {
+      "path": "Microsoft.ReactNative.pri",
+      "size": 1416,
+      "sha256": "65f95d085dcd6a73098f8e7cc03bcd3d697c34cd3612916700d919e29961f67c"
+    },
+    {
+      "path": "Microsoft.Web.WebView2.Core.dll",
+      "size": 785488,
+      "sha256": "41944932171fc8269bb1c0afdfe1456793a9f6f0caea9f149e88b16bfc25b031"
+    },
+    {
+      "path": "Microsoft.Web.WebView2.Core.winmd",
+      "size": 131688,
+      "sha256": "c0412b27ef34e145f0154ba85e9a32f048a26d243d6c44569a95f697f5af2075"
+    },
+    {
+      "path": "Microsoft.WindowsAppRuntime.Bootstrap.dll",
+      "size": 399712,
+      "sha256": "1e7834cecd1787e5b0fc554abd3a32df7bf990b89679c0db2155e84869301775"
+    },
+    {
+      "path": "msvcp140_1_app.dll",
+      "size": 10240,
+      "sha256": "88cd7427dd9fd573ddd8326f1bd2416a65f3ac100be0b46bfd278969332c3149"
+    },
+    {
+      "path": "msvcp140_2_app.dll",
+      "size": 12288,
+      "sha256": "ba3ea8a396855d5ca846e9f833df2041170f5d90046a6ca0d6cf135688b5ba2e"
+    },
+    {
+      "path": "msvcp140_app.dll",
+      "size": 250880,
+      "sha256": "f3ff931ce910882f849a8ca9a29834693505e1520384c4ba962b8ef1cbc378c7"
+    },
+    {
+      "path": "msvcp140.dll",
+      "size": 652136,
+      "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685"
+    },
+    {
+      "path": "native-fingerprint.json",
+      "size": 275,
+      "sha256": "2dbe5f5dd305cf3a05e4075f98d1a0d33e43e0f86966f07224b4e776fff2b79c"
+    },
+    {
+      "path": "python-app/requirements.txt",
+      "size": 138,
+      "sha256": "bbde1a59dcacc186d463c35ffb2e27a69e88fadfd705307d9143b872da57351f"
+    },
+    {
+      "path": "python-app/ytdlp/__init__.py",
+      "size": 762,
+      "sha256": "c8898d782dfc4cf9501d3110f8b1852a02488bcf3ef8c77697b0fd414f1a8684"
+    },
+    {
+      "path": "python-app/ytdlp/abuse_limiter.py",
+      "size": 4925,
+      "sha256": "dbb7ebdeaf658204f6d7f5ae6ee6a9ef3f2c7e54b62cdc2f14069c0e0db1e20a"
+    },
+    {
+      "path": "python-app/ytdlp/auth.py",
+      "size": 40262,
+      "sha256": "f04ba973638fca5a4f4521c4ae1153be974cc5533ce32cdac1f8a346d6f2d2c2"
+    },
+    {
+      "path": "python-app/ytdlp/cache.py",
+      "size": 2457,
+      "sha256": "6471c99d9bd4658160c4d892dc6141a57a798ab29b1989215e5dc8a74e748d15"
+    },
+    {
+      "path": "python-app/ytdlp/dash_manifest.py",
+      "size": 6698,
+      "sha256": "71799e79d7cd0bd5c76f7aeaa1d77f24d4a3525cc5fb79c0c6e72f0ee451619e"
+    },
+    {
+      "path": "python-app/ytdlp/download.py",
+      "size": 19294,
+      "sha256": "2ce415194a723750457581afdb93871b1ae3542ad7b366e81aeda6cfc56adad3"
+    },
+    {
+      "path": "python-app/ytdlp/innertube.py",
+      "size": 312230,
+      "sha256": "b9361ea3c0d63ab489ab6fd7271087b341cdc4efccd355fdc1c14227cbf7bd29"
+    },
+    {
+      "path": "python-app/ytdlp/main.py",
+      "size": 24148,
+      "sha256": "9da931306d25aa3ee0b62492c9051582d19e4cf468944f324bfaef88b7dca0fe"
+    },
+    {
+      "path": "python-app/ytdlp/playlists.py",
+      "size": 8457,
+      "sha256": "b09ed798aaf82a85524d8b51cb666c09a766e6485883afc338c3f4ce51ad0f9c"
+    },
+    {
+      "path": "python-app/ytdlp/po_token.py",
+      "size": 4842,
+      "sha256": "0aa45410d3140c5578a9e06efbaa174932b29a8543225b046337258be205334f"
+    },
+    {
+      "path": "python-app/ytdlp/romanization.py",
+      "size": 5388,
+      "sha256": "aff73fc1f0fccd3c261e9bb802e43fd72af4a76958c0a7cc3c23f62cec48b340"
+    },
+    {
+      "path": "python-app/ytdlp/search.py",
+      "size": 4247,
+      "sha256": "3470c857e1b349f46988a61136b148eb3ddd55e218fc95de673e4b42eb09602f"
+    },
+    {
+      "path": "python-app/ytdlp/stream.py",
+      "size": 71166,
+      "sha256": "b9b9e534c673c2c672d3d328345abb93136cc1267004cc9f3d0e01548d521165"
+    },
+    {
+      "path": "python-app/ytdlp/windows_video.py",
+      "size": 101303,
+      "sha256": "47250f219c06a772feb2035f289fbad0b53f679958e3d71c6501e2086db13cc2"
+    },
+    {
+      "path": "ReactNativeAsyncStorage.dll",
+      "size": 180736,
+      "sha256": "792f7fa9043595cebe55188f1d2b6622ed7d423a0d54a0d483c5f06c2f088adf"
+    },
+    {
+      "path": "ReactNativeAsyncStorage.pri",
+      "size": 720,
+      "sha256": "24689c2618567995dfb319a1268e570f4fdad008a172d60bc5ee47d95eda2b75"
+    },
+    {
+      "path": "ReactNativeAsyncStorage.winmd",
+      "size": 2048,
+      "sha256": "214c90b06d5910e19a7d9c89e23d6be46c274e0890331b8d4680b4af455b10d2"
+    },
+    {
+      "path": "THIRD-PARTY-NOTICES.txt",
+      "size": 388,
+      "sha256": "a026b0420b1d6750cc825cc0c17029b8d64c1095528b8239de5ced0dfa3e6805"
+    },
+    {
+      "path": "vcamp140_app.dll",
+      "size": 37888,
+      "sha256": "83ee9b96902b8cd49defb9d105afa023d8183b21a7dcdf9a7f1e833b6112ca86"
+    },
+    {
+      "path": "vccorlib140_app.dll",
+      "size": 41984,
+      "sha256": "7eca6a5f974eba2ab58b4cccf880c70679634c223082fb297d06012bbac6e2ff"
+    },
+    {
+      "path": "vcomp140_app.dll",
+      "size": 16384,
+      "sha256": "59b7ee590bedeb8426bab72f8c290b4494dc80a37162aface1e838234fde189f"
+    },
+    {
+      "path": "vcruntime140_1_app.dll",
+      "size": 9728,
+      "sha256": "6acdaffa1bc7b1aa80fd955fa05cec93828d64642b9a88c610c385db51c19fff"
+    },
+    {
+      "path": "vcruntime140_1.dll",
+      "size": 50544,
+      "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63"
+    },
+    {
+      "path": "vcruntime140_app.dll",
+      "size": 13824,
+      "sha256": "3aecf9f0cec32f19dad01ff9870c06e9a71a86901cb7ac75641a305e76b98457"
+    },
+    {
+      "path": "vcruntime140.dll",
+      "size": 176488,
+      "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0"
+    }
+  ],
+  "removed": [],
+  "components": [
+    {
+      "name": "python",
+      "target": "python",
+      "version": "python-runtime-3.12.10-1",
+      "url": "https://github.com/Davixdsh/LomaTunes-Python-dependances/releases/download/python-runtime-3.12.10-1/lomatunes-python-runtime-3.12.10-1-windows-x64.zip",
+      "sha256": "38ce843861fd9041708675ea0237ef49157be854cae3ed8525525cda06217871",
+      "size": 21337216
+    }
+  ]
+}
