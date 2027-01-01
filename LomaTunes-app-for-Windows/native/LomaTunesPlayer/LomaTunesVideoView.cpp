@@ -591,16 +591,11 @@ void LomaTunesVideoViewComponentView::TeardownOnUi() noexcept {
   try { m_elementSizeChanged.revoke(); } catch (...) {}
   try { m_pointerPressed.revoke(); } catch (...) {}
   lomatunes::NativeClipEngine::Instance().Detach(m_surfaceGeneration);
-  try {
-    if (auto componentView = m_componentView.get()) {
-      if (auto link = componentView.ChildSiteLink()) {
-        link.Close();
-        lomatunes::player_log::Write(
-            "nativeclip child site link closed");
-      }
-    }
-  } catch (...) {
-  }
+  // Do NOT Close() the ChildSiteLink: RNW owns it and
+  // closes it on unmount. Closing it here took the whole
+  // window UIA tree down with it (CI 0.4.163/164: after
+  // the clip, only 10 shell elements remained and the
+  // Library tab was unreachable by automation).
   if (m_island) {
     try { m_island.Content(nullptr); } catch (...) {}
     try { m_island.Close(); } catch (...) {}
