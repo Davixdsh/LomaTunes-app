@@ -90,7 +90,7 @@ test('both player views render lyrics before bottom identity when stacked', () =
 });
 
 test('home and playlist consume the shared breakpoints', () => {
-  assert.match(read('src/screens/Home.js'), /getAdaptiveLayout\(width, height\)/);
+  assert.match(read('src/screens/Home.js'), /getAdaptiveLayout\(width, height, \{ isTV: Platform\.isTV === true, platformOS: Platform\.OS \}\)/);
   assert.match(read('src/screens/Home.js'), /adaptiveLayout\.cardSize/);
   assert.match(read('src/screens/PlaylistDetail.js'), /adaptiveLayout\.playlistHeaderWide/);
   assert.match(read('src/screens/PlaylistDetail.js'), /adaptiveLayout\.playlistMosaicSize/);
