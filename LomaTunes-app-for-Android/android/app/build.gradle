@@ -62,6 +62,17 @@ def kioskSigningValue = { String property ->
     if (!value) throw new GradleException("Defina " + property + " no gradle.properties privado para assinar o quiosque.")
     return value
 }
+// GitHub Actions APK (manual, Davi only): the signing key arrives
+// only through environment variables fed by repository secrets;
+// nothing is stored in the repo and values are never printed.
+// Without them (Davi's local apk-generate.sh) release keeps the
+// local debug.keystore signing exactly as before.
+def ciKeystorePath = System.getenv("LOMATUNES_ANDROID_KEYSTORE_PATH")
+def ciSigningValue = { String name ->
+    def value = System.getenv(name)
+    if (!value) throw new GradleException("Secret ausente para assinar o APK no Actions: " + name)
+    return value
+}
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -105,13 +116,23 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (ciKeystorePath) {
+            releaseCi {
+                storeFile file(ciKeystorePath)
+                storePassword ciSigningValue("LOMATUNES_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias ciSigningValue("LOMATUNES_ANDROID_KEY_ALIAS")
+                keyPassword ciSigningValue("LOMATUNES_ANDROID_KEY_PASSWORD")
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig (lomaKiosk ? signingConfigs.kiosk : signingConfigs.debug)
+            signingConfig (lomaKiosk ? signingConfigs.kiosk
+                : ciKeystorePath ? signingConfigs.releaseCi
+                : signingConfigs.debug)
             shrinkResources (findProperty('android.enableShrinkResourcesInReleaseBuilds')?.toBoolean() ?: false)
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
