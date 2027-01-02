@@ -30,6 +30,7 @@ import MusicCard from '../components/MusicCard';
 import UpdatePrompt from '../components/UpdatePrompt';
 import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 import { getCurrentUser } from '../services/userService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { initialMediaTypeForTrack } from '../utils/playbackMode';
@@ -544,7 +545,7 @@ export default function HomeScreen({ navigation }) {
       onContentSizeChange={homeScroll.pageContentSize}
       style={styles.container}
       contentContainerStyle={[styles.contentContainer, { paddingHorizontal: adaptiveLayout.pagePadding }, isTVLayout && styles.contentContainerTV]}
-      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      onScroll={(event) => FocusManager.trackScroll(pageScrollRef, pageOffsetRef, event)}
       scrollEventThrottle={16}
       nestedScrollEnabled
       scrollEnabled

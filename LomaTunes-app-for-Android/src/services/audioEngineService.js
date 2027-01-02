@@ -203,6 +203,27 @@ class EngineSound {
   constructor() {
     this.onStatus = null;
     this.subscription = null;
+    this.pollTimer = null;
+  }
+
+  // Status samples must never depend on a single channel: on the
+  // TiVo the event ticker stopped delivering while audio kept
+  // playing (progress frozen at 0:01, pause/seek/instrumental all
+  // reading a stale position). Polling the native status at the
+  // ticker's own cadence keeps position/isPlaying fresh even if
+  // the event channel dies; duplicate samples are harmless.
+  startPolling() {
+    this.stopPolling();
+    this.pollTimer = setInterval(() => {
+      nativeModule.getStatus()
+        .then(raw => this.onStatus?.(parseStatus(raw)))
+        .catch(() => {});
+    }, 250);
+  }
+
+  stopPolling() {
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.pollTimer = null;
   }
 
   setOnPlaybackStatusUpdate(callback) {
@@ -233,7 +254,9 @@ class EngineSound {
     };
     const status = parseStatus(await nativeModule.load(JSON.stringify(request)));
     this.onStatus?.(status);
+    if (!status.error && status.isLoaded) this.startPolling();
     if (status.error || !status.isLoaded) {
+      this.stopPolling();
       this.subscription?.remove();
       this.subscription = null;
       throw Object.assign(new Error(status.error || 'Motor de áudio indisponível.'), {
@@ -286,6 +309,7 @@ class EngineSound {
     });
   }
   async unloadAsync() {
+    this.stopPolling();
     this.subscription?.remove();
     this.subscription = null;
     return this.command('unload');

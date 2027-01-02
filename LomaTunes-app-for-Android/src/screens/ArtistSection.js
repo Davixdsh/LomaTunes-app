@@ -10,6 +10,7 @@ import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
 } from 'react-native';
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 import TrackArtwork from '../components/TrackArtwork';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
 import { dedupeAudioVideoPairs } from '../utils/queuePairs';
@@ -59,7 +60,7 @@ export default function ArtistSectionScreen({ navigation, route }) {
   return (
     <ScrollView ref={scrollRef} style={styles.container}
       contentContainerStyle={styles.content}
-      onScroll={(e) => { offsetRef.current = e.nativeEvent.contentOffset.y; }}
+      onScroll={(e) => FocusManager.trackScroll(scrollRef, offsetRef, e)}
       scrollEventThrottle={16} showsVerticalScrollIndicator>
       <Focusable id="artist-section-back" group="artistsection" order={0}
         scrollRef={scrollRef} scrollOffsetRef={offsetRef}

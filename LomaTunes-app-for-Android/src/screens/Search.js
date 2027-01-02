@@ -37,6 +37,7 @@ import {
   startOperation,
 } from '../services/diagnosticsService';
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 import TrackArtwork from '../components/TrackArtwork';
 
 // Short debounce: internal-API search answers fast, typing should feel live.
@@ -475,7 +476,7 @@ export default function SearchScreen({ navigation, route }) {
       <View style={[styles.searchContainer, isTVLayout && styles.searchContainerTV]}>
         <View style={[styles.searchInputContainer, isTVLayout && styles.searchInputContainerTV]}>
           <Focusable id="search-input" group="search" order={-1} style={styles.searchFocusable} onPress={() => searchInputRef.current?.focus()}>
-            <View style={styles.searchField}>
+            <View style={[styles.searchField, isTVLayout && styles.searchFieldTV]}>
               <Text style={styles.searchIcon}>🔍</Text>
               <TextInput
                 ref={searchInputRef}
@@ -494,6 +495,7 @@ export default function SearchScreen({ navigation, route }) {
               />
             </View>
           </Focusable>
+          <View style={styles.searchClearOverlay}>
           {query.trim().length > 0 && (
             <Focusable id="search-refresh" group="search" order={-0.5} onPress={() => handleSearch(query, { refresh: true })}>
               <TouchableOpacity accessibilityLabel="Atualizar busca" focusable={false} onPress={() => handleSearch(query, { refresh: true })} style={styles.clearButton}>
@@ -517,6 +519,7 @@ export default function SearchScreen({ navigation, route }) {
               </TouchableOpacity>
             </Focusable>
           )}
+          </View>
         </View>
       </View>
 
@@ -559,7 +562,7 @@ export default function SearchScreen({ navigation, route }) {
         onViewableItemsChanged={onViewableItemsChanged}
         renderItem={renderTrackItem}
         keyExtractor={(item, index) => `${item.id || item.uri || 'track'}-${index}`}
-        onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+        onScroll={(event) => FocusManager.trackScroll(listRef, listOffsetRef, event)}
         scrollEventThrottle={16}
         nestedScrollEnabled
         removeClippedSubviews={false}

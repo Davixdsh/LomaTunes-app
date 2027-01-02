@@ -1557,7 +1557,7 @@ export default function usePlayerPlayback({
           ? (opts.instrumentalSwitch === true
             && opts.attemptPositionCaptured !== true
             && getPlaybackStatus().isLoaded
-            ? getPlaybackStatus().position || opts.startPositionMs
+            ? Math.max(getPlaybackStatus().position || 0, opts.startPositionMs)
             : opts.startPositionMs)
           : null;
         audioAttemptPositionMs = attemptPositionMs;
@@ -2117,9 +2117,13 @@ export default function usePlayerPlayback({
     // During loading/preparation the media is not ready to
     // toggle play/pause; the button stays FOCUSABLE, but the action is safe.
     if (isLoadingRef.current) return;
-    desiredPlayingRef.current = !isPlayingRef.current;
+    // Decide from the user's intent, not the last status sample:
+    // a stale isPlaying=false sample while audio sounds made every
+    // press "resume" instead of pausing (TiVo, 2027-01-01).
+    const playingNow = desiredPlayingRef.current !== false;
+    desiredPlayingRef.current = !playingNow;
     audioTransitionRef.current.notePlayback(desiredPlayingRef.current);
-    if (!isPlayingRef.current && !audioTransitionRef.current.isActive()) {
+    if (!playingNow && !audioTransitionRef.current.isActive()) {
       // Resuming at the very end must advance once, never restart the
       // finished track (native play-after-end replays from 0 on both
       // ExoPlayer and MediaPlayer). While that advance is in flight,
@@ -2155,7 +2159,7 @@ export default function usePlayerPlayback({
     if (mediaTypeRef.current === 'video') {
       const currentVideo = videoRef.current;
       try {
-        if (isPlayingRef.current) {
+        if (playingNow) {
           if (currentVideo) await currentVideo.pauseAsync();
         } else if (currentVideo) {
           await currentVideo.playAsync();
@@ -2169,7 +2173,7 @@ export default function usePlayerPlayback({
           range: null,
         }));
       }
-    } else if (isPlayingRef.current) {
+    } else if (playingNow) {
       const pauseResult = await pauseAudio();
       if (!pauseResult?.success) {
         showPlaybackDiagnostic(pauseResult.diagnostic
@@ -3239,7 +3243,8 @@ export default function usePlayerPlayback({
     }
     const status = getPlaybackStatus();
     const positionMs = mediaTypeRef.current === 'audio' && status?.isLoaded
-      ? status.position || 0 : positionRef.current || 0;
+      ? Math.max(status.position || 0, positionRef.current || 0)
+      : positionRef.current || 0;
     const shouldPlay = desiredPlayingRef.current !== false;
     logEvent('PLAYER', enabling ? 'Instrumental ligado' : 'Instrumental desligado', {
       detail: { title: track.title || '', positionMs: Math.round(positionMs) },

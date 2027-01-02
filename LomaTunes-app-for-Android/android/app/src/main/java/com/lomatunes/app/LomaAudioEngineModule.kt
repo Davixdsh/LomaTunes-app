@@ -241,6 +241,17 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
     }
 
     private fun startService(title: String, artist: String) {
+        // A foreground-service refusal must never kill the load,
+        // the status ticker or a pause: playback and status are
+        // the product, the notification is not (TiVo 2027-01-01:
+        // progress frozen, pause dead while audio played).
+        try {
+            startServiceUnsafe(title, artist)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun startServiceUnsafe(title: String, artist: String) {
         ensureReceiver()
         currentTitle = title; currentArtist = artist
         val intent = Intent(reactApplicationContext, LomaAudioEngineService::class.java)
@@ -355,6 +366,7 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
         if (ticker != null) return
         ticker = Executors.newSingleThreadScheduledExecutor().also { exec ->
             exec.scheduleWithFixedDelay({
+              try {
                 drainAudit()
                 if (!active) return@scheduleWithFixedDelay
                 val status = try {
@@ -390,6 +402,9 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                     status.optBoolean("isPlaying") ||
                         status.optBoolean("isBuffering") -> emitStatus(false)
                 }
+              } catch (_: Throwable) {
+                // One bad tick must not cancel every future sample.
+              }
             }, 250, 250, TimeUnit.MILLISECONDS)
         }
     }
@@ -466,11 +481,11 @@ class LomaAudioEngineModule(reactContext: ReactApplicationContext) :
                     val diag = parsed.optJSONObject("diagnostic")
                     Log.e(TAG, "audio_engine event=load_failed stage=${diag?.optString("stage")} code=${parsed.optString("errorCode")} nativeCode=${diag?.optLong("nativeCode")} generation=$generation")
                 } else {
+                    startTicker()
                     startService(
                         request.optString("title", "LomaTunes"),
                         request.optString("artist", ""),
                     )
-                    startTicker()
                 }
                 promise.resolve(status)
             } catch (e: Exception) {

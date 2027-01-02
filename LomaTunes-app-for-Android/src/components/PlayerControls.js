@@ -194,6 +194,10 @@ const styles = StyleSheet.create({
   button: {
     width: 64,
     height: 64,
+    // Transparent transport buttons: the focus ring copies these
+    // corners, so a circle hugs the icon instead of a square box
+    // floating around it (Davi, TiVo 2027-01-01).
+    borderRadius: 32,
     justifyContent: 'center',
     alignItems: 'center',
   },

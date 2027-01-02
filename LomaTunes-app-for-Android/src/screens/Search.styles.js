@@ -35,23 +35,37 @@ const styles = StyleSheet.create({
   searchInputContainer: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#282828',
-    borderRadius: 12,
-    paddingHorizontal: 15,
-    height: 50,
     width: '100%',
+    position: 'relative',
   },
   searchInputContainerTV: {
     maxWidth: 1200,
-    height: 66,
-    borderRadius: 16,
-    paddingHorizontal: 22,
   },
   searchFocusable: {
     flex: 1,
   },
+  // The grey pill IS the focusable surface: the focus ring copies
+  // this box, so it hugs the pill instead of floating inside it
+  // (Davi, TiVo 2027-01-01).
   searchField: {
     flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#282828',
+    borderRadius: 12,
+    paddingHorizontal: 15,
+    height: 50,
+  },
+  searchFieldTV: {
+    height: 66,
+    borderRadius: 16,
+    paddingHorizontal: 22,
+  },
+  searchClearOverlay: {
+    position: 'absolute',
+    right: 12,
+    top: 0,
+    bottom: 0,
     flexDirection: 'row',
     alignItems: 'center',
   },

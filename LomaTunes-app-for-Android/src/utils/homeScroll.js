@@ -13,6 +13,8 @@
  * react-native-windows sources never reached the installer; the
  * wheel has to be handled in code this app actually compiles.
  */
+import FocusManager from '../native/FocusManager';
+
 export default function useHomeScroll() {
   return {
     pageLayout: () => {},
@@ -24,9 +26,7 @@ export default function useHomeScroll() {
       listProps: external.ref ? {
         ref: external.ref,
         onScroll: (event) => {
-          if (external.offsetRef) {
-            external.offsetRef.current = event.nativeEvent.contentOffset.x;
-          }
+          FocusManager.trackScroll(external.ref, external.offsetRef, event, 'horizontal');
         },
         scrollEventThrottle: 16,
       } : {},

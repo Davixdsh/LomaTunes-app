@@ -338,7 +338,7 @@ export default function PlaylistDetailScreen({ navigation, route }) {
       onLayout={onPlaylistLayout}
       style={styles.container}
       contentContainerStyle={[styles.content, { paddingHorizontal: adaptiveLayout.pagePadding }]}
-      onScroll={event => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      onScroll={event => FocusManager.trackScroll(pageScrollRef, pageOffsetRef, event)}
       scrollEventThrottle={16}
       nestedScrollEnabled
       // Davi (2026-12-26): while the track three-dot menu (or the

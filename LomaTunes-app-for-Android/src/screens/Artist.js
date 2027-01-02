@@ -17,6 +17,7 @@ import {
   ActivityIndicator, Alert, useWindowDimensions,
 } from 'react-native';
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 import TrackArtwork from '../components/TrackArtwork';
 import BackdropFade from '../components/BackdropFade';
 import { search, youtubeArtist, youtubeArtistSubscribe, youtubeRadio } from '../native/YtDlpBridge';
@@ -281,7 +282,7 @@ export default function ArtistScreen({ navigation, route }) {
           showsHorizontalScrollIndicator={false}
           onScroll={(e) => {
             rowOffsetsRef.current[title] = e.nativeEvent.contentOffset.x;
-            rowOffsetRefFor(title).current = e.nativeEvent.contentOffset.x;
+            FocusManager.trackScroll(rowRef, rowOffsetRefFor(title), e, 'horizontal');
           }}
           scrollEventThrottle={16}
           contentContainerStyle={styles.albumRowContent}>
@@ -355,7 +356,7 @@ export default function ArtistScreen({ navigation, route }) {
           showsHorizontalScrollIndicator={false}
           onScroll={(e) => {
             rowOffsetsRef.current[title] = e.nativeEvent.contentOffset.x;
-            rowOffsetRefFor(title).current = e.nativeEvent.contentOffset.x;
+            FocusManager.trackScroll(rowRef, rowOffsetRefFor(title), e, 'horizontal');
           }}
           scrollEventThrottle={16}
           contentContainerStyle={styles.albumRowContent}>
@@ -404,7 +405,7 @@ export default function ArtistScreen({ navigation, route }) {
   return (
     <ScrollView ref={scrollRef} style={styles.container}
       contentContainerStyle={styles.content}
-      onScroll={(e) => { offsetRef.current = e.nativeEvent.contentOffset.y; }}
+      onScroll={(e) => FocusManager.trackScroll(scrollRef, offsetRef, e)}
       scrollEventThrottle={16} showsVerticalScrollIndicator>
       {/* Hero photo with gradient into the page background.
           Composition mirrors the approved playlist backdrop
@@ -487,6 +488,7 @@ export default function ArtistScreen({ navigation, route }) {
       <View style={styles.actionsRow}>
         <Focusable id="artist-shuffle" group="artist" order={2}
           scrollRef={scrollRef} scrollOffsetRef={offsetRef}
+          focusStyle={{ borderColor: '#1DB954', borderWidth: 3 }}
           onPress={playShuffled}>
           <TouchableOpacity focusable={false}
             style={[styles.actionButton, styles.actionPrimary]}

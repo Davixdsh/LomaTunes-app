@@ -325,7 +325,7 @@ export default function LibraryScreen({ navigation }) {
       ref={pageScrollRef}
       style={styles.container}
       contentContainerStyle={styles.content}
-      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      onScroll={(event) => FocusManager.trackScroll(pageScrollRef, pageOffsetRef, event)}
       scrollEventThrottle={16}
       nestedScrollEnabled
       scrollEnabled
@@ -350,9 +350,7 @@ export default function LibraryScreen({ navigation }) {
       <View style={styles.chipsRow}>
         <ScrollView ref={chipsScrollRef} horizontal
           showsHorizontalScrollIndicator={false}
-          onScroll={(e) => {
-            chipsOffsetRef.current = e.nativeEvent.contentOffset.x;
-          }}
+          onScroll={(e) => FocusManager.trackScroll(chipsScrollRef, chipsOffsetRef, e, 'horizontal')}
           scrollEventThrottle={16}
           contentContainerStyle={styles.chipsContent}>
           {LIBRARY_FILTERS.map((item, index) => {
