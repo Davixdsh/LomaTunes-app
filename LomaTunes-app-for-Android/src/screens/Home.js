@@ -21,6 +21,7 @@ import {
   RefreshControl,
   ActivityIndicator,
   FlatList,
+  Platform,
 } from 'react-native';
 import styles from './Home.styles';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -90,7 +91,7 @@ export default function HomeScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const { width, height, onLayout: onHomeLayout } = useMeasuredDimensions();
-  const adaptiveLayout = getAdaptiveLayout(width, height);
+  const adaptiveLayout = getAdaptiveLayout(width, height, { isTV: Platform.isTV === true, platformOS: Platform.OS });
   const isTVLayout = adaptiveLayout.breakpoint === 'wide' || adaptiveLayout.breakpoint === 'expanded';
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
