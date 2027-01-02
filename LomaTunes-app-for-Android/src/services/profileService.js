@@ -271,7 +271,7 @@ export async function renameProfile(id, name, { fromYouTube = false } = {}) {
  * Remember the active profile's connected-Google identity so the
  * picker can show photo and name for every profile without signing
  * into each one first. Callers pass only what the connected account
- * itself reported -- never the LomaTunes/Firebase login, whose name
+ * itself reported -- never a local placeholder, whose name
  * appearing here is how a profile ended up labelled with the wrong
  * person's name.
  *

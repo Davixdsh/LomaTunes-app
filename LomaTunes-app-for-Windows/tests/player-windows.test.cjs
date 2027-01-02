@@ -59,8 +59,8 @@ test('controls auto-hide only on real advancing playback', () => {
   assert.match(hook, /hudOpacity\.setValue\(1\)/);
   assert.match(hook, /lyricsVisible/);
   assert.match(hook, /showAddToPlaylist/);
-  const metro = read('metro.config.js');
-  assert.match(metro, /player\\\/usePlayerControls/);
+  const metro = read('metro-resolver.cjs');
+  assert.match(metro, /src\/screens\/player\/usePlayerControls\.js/);
   assert.match(metro, /usePlayerControls\.windows\.js/);
 });
 
@@ -84,12 +84,17 @@ test('windows shell keyboard, mouse and SMTC queue without remote focus', () => 
 test('adapter echoes generation, corrects optimistic state, no status polling', () => {
   const adapter = read('src/adapters/expo-av.windows.js');
   assert.match(adapter, /generation\}/);
-  assert.match(adapter, /status\?\.generation \|\| session\.generation/);
+  // Explicit generation only: generation 0/missing is a stale
+  // idle event, never re-stamped with the session generation.
+  assert.doesNotMatch(adapter, /status\?\.generation \|\| session\.generation/);
+  assert.match(adapter, /function dispatch\(status, generation = status\?\.generation, force = false\)/);
+  assert.match(adapter, /if \(!generation \|\| !status\?\.generation\) return false;/);
+  assert.match(adapter, /dispatch\(status, status\.generation\)/);
   assert.match(adapter, /scheduleNativeCorrection/);
   assert.match(adapter, /invalidateSession\(session\)/);
   assert.match(adapter, /owner\.generation !== generation/);
   assert.ok(!adapter.includes('}, 250)'));
-  assert.ok(adapter.includes('}, 1000)'), 'only slow fallback if events unavailable');
+  assert.ok(adapter.includes('clampProgressUpdateIntervalMillis(requestedIntervalMs, 1000)'), 'only fallback poll if events unavailable');
   // setStatus ordering for audio<->video position preservation.
   const pause = adapter.indexOf("if (status.shouldPlay === false) result = await this.pauseAsync()");
   const seek = adapter.indexOf('result = await this.setPositionAsync(status.positionMillis)');
@@ -158,18 +163,18 @@ int main() {
   assert.match(execFileSync(exe, {encoding: 'utf8'}), /range-ok/);
 });
 
-test('shared python InnerTube rotates VISIONOS and ANDROID_VR clients', () => {
+test('shared python InnerTube rotates PO-exempt clients first', () => {
   const stream = read('../shared/python/ytdlp/stream.py');
   const inner = read('../shared/python/ytdlp/innertube.py');
   assert.match(stream, /alternate_client: bool = False/);
-  assert.match(inner, /"VISIONOS", "ANDROID_VR", "IOS", "ANDROID"/);
+  assert.match(inner, /"VISIONOS", "IOS_PRODUCER", "ANDROID_VR",\s*"IOS", "ANDROID"/);
   assert.doesNotMatch(stream + inner, /import yt_dlp|from yt_dlp|ytmusicapi/);
 });
 test('player audio view layers backdrop behind full-height content on Windows', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const view = fs.readFileSync(path.join(__dirname, '..', 'src/adapters/PlayerAudioView.windows.js'), 'utf8');
-  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro.config.js'), 'utf8');
+  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro-resolver.cjs'), 'utf8');
   const app = fs.readFileSync(path.join(__dirname, '..', 'src/App.js'), 'utf8');
   const checkUi = fs.readFileSync(path.join(__dirname, '..', 'scripts/check-ui.ps1'), 'utf8');
   // Same Android components/styles, explicit RNW stacking.
@@ -204,13 +209,14 @@ test('player video view layers HUD above the native surface on Windows', () => {
   const fs = require('node:fs');
   const path = require('node:path');
   const view = fs.readFileSync(path.join(__dirname, '..', 'src/adapters/PlayerVideoView.windows.js'), 'utf8');
-  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro.config.js'), 'utf8');
+  const metro = fs.readFileSync(path.join(__dirname, '..', 'metro-resolver.cjs'), 'utf8');
   // Same Android components/styles, explicit RNW stacking.
   assert.match(view, /PlayerControls/);
-  assert.match(view, /surface: \{\s*position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%',\s*zIndex: 0,/);
-  // HUD above surface AND above the cover/lyrics loading overlay (zIndex 1).
-  assert.match(view, /hud: \{zIndex: 2/);
-  assert.match(view, /modals: \{zIndex: 3/);
+  assert.match(view, /surface: \{\s*position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%',\s*zIndex: 1,/);
+  // HUD above surface (1) AND above the cover/lyrics loading
+  // overlay (2), explicitly clickable over the island.
+  assert.match(view, /hud: \{zIndex: 10, pointerEvents: 'auto'\}/);
+  assert.match(view, /modals: \{zIndex: 4/);
   assert.match(metro, /PlayerVideoView\.windows\.js/);
   // No elevation/full-screen modal wrapper painting gray over the clip.
   assert.doesNotMatch(view, /elevation: [0-9]/);

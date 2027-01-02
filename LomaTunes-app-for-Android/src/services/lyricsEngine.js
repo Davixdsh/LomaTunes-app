@@ -3,24 +3,47 @@
  *
  * Normalizes every provider into one model and ranks by REAL sync
  * granularity first (syllable > word > line > plain), then by provider
- * preference (LRC.RED > LiriQo > LyricsPlus > Better Lyrics > LRCLIB).
+ * preference (LyricsPlus > LRC.RED > Better Lyrics > LiriQo > LRCLIB;
+ * Davi, 2026-12-29: LRCLIB last -- it only supports word at best
+ * and most of its catalogue is line-only).
  * Never invents timestamps: a segment only exists when the source timed it.
  * Internal times are integer milliseconds; `lines[].time` stays in seconds
  * for the existing player contract.
  */
 
-export const PROVIDER_ORDER = ['lrc.red', 'lyricsplus', 'betterlyrics', 'lrclib', 'liriqo'];
+export const PROVIDER_ORDER = ['lyricsplus', 'lrc.red', 'betterlyrics', 'liriqo', 'lrclib'];
 export const SYNC_RANK = { syllable: 3, word: 2, line: 1, plain: 0 };
 
 export function rankCandidate(candidate) {
   const sync = SYNC_RANK[candidate?.syncLevel] ?? 0;
   const idx = PROVIDER_ORDER.indexOf(candidate?.provider);
   const provider = idx < 0 ? 0 : PROVIDER_ORDER.length - idx;
-  return sync * 100 + provider;
+  // Original non-Latin script beats a romanized version of the same
+  // song at the SAME granularity (Davi's standing rule); granularity
+  // itself outranks script and provider order absolutely (syllable
+  // from a later provider beats word from an earlier one).
+  const text = (candidate?.lines || []).map((line) => line.text).join(' ')
+    || candidate?.plainText || '';
+  const originalScript = detectScript(text) ? 250 : 0;
+  return sync * 1000 + originalScript + provider;
+}
+
+// Davi (2026-12-29): never accept QQ Music lyrics, even when an
+// intermediary (LyricsPlus/LiriQo/...) declares QQ as the origin.
+// The candidate is refused and the next provider in the hierarchy
+// wins; with no alternative there is simply no lyric.
+export function isQqOrigin(candidate) {
+  const fields = [candidate?.origin, candidate?.upstreamProvider,
+    candidate?.originName, candidate?.attribution?.name,
+    candidate?.provider];
+  return fields.some((field) => {
+    const key = String(field || '').toLowerCase().replace(/[^a-z]/g, '');
+    return key === 'qq' || key === 'qqmusic' || key === 'qqportato';
+  });
 }
 
 export function pickBestCandidate(candidates) {
-  const usable = (candidates || []).filter(c => c && (c.lines?.length || c.plainText));
+  const usable = (candidates || []).filter(c => c && (c.lines?.length || c.plainText) && !isQqOrigin(c));
   if (!usable.length) return null;
   return usable.slice().sort((a, b) => rankCandidate(b) - rankCandidate(a))[0];
 }
@@ -384,4 +407,40 @@ export function webpDimensions(bytes) {
 
 export function isValidIsrc(value) {
   return /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/.test(String(value || '').toUpperCase());
+}
+
+/**
+ * Provider cascade (Davi, 2026-12-29): LyricsPlus and LRC.RED are
+ * the syllable-capable providers. Syllable from either stops
+ * everything. Word from LyricsPlus still lets LRC.RED be asked
+ * (it may have syllable). With no syllable from the two, the best
+ * word in provider order wins and the remaining providers are
+ * word/line reserve only -- no hunting syllable where it cannot
+ * exist: once a word is in hand and no syllable-capable provider
+ * remains unasked, stop. QQ-origin candidates are refused and
+ * the cascade continues. Steps run sequentially in the corrected
+ * hierarchy order; each step's fetch returns a candidate, an
+ * array of candidates, or null.
+ */
+export async function runLyricsCascade(steps) {
+  const candidates = [];
+  const requested = [];
+  const bestSync = () => candidates.reduce(
+    (best, c) => Math.max(best, SYNC_RANK[c.syncLevel] || 0), 0);
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index];
+    requested.push(step.provider);
+    let result = null;
+    try { result = await step.fetch(); } catch { result = null; }
+    const found = (Array.isArray(result) ? result : [result])
+      .filter(Boolean)
+      .filter((candidate) => !isQqOrigin(candidate));
+    candidates.push(...found);
+    if (bestSync() >= SYNC_RANK.syllable) break;
+    const syllableStillPossible = steps
+      .slice(index + 1)
+      .some((later) => later.syllableCapable);
+    if (bestSync() >= SYNC_RANK.word && !syllableStillPossible) break;
+  }
+  return { candidates, requested };
 }

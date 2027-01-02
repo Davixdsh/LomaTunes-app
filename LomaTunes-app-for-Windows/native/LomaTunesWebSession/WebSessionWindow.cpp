@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "../LomaTunesPlayer/AppIdentity.h"
 #include "WebSessionWindow.h"
 
 #include "EmbeddedPython.h"
@@ -52,11 +53,9 @@ constexpr int kAutoDetectRetryMs = 5000;
 void WriteLog(const std::string& line) {
   // Stage/HRESULT only — never cookies, headers or URLs with tokens.
   try {
-    wchar_t localAppData[MAX_PATH]{};
-    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH)) {
-      return;
-    }
-    const auto dir = std::filesystem::path(localAppData) / L"LomaTunes" /
+    std::wstring localAppData = lomatunes_identity::LocalAppDataDir();
+    if (localAppData.empty()) return;
+    const auto dir = std::filesystem::path(localAppData) / lomatunes_identity::DataFolderName() /
                      L"logs";
     std::error_code error;
     std::filesystem::create_directories(dir, error);
@@ -187,8 +186,7 @@ bool IsPostLoginHost(const std::wstring& host) {
 }
 
 std::filesystem::path TempProfileFolder(const std::string& profileId) {
-  wchar_t localAppData[MAX_PATH]{};
-  GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+  std::wstring localAppData = lomatunes_identity::LocalAppDataDir();
   std::string safe;
   for (char c : profileId) {
     safe += (isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_')
@@ -197,7 +195,7 @@ std::filesystem::path TempProfileFolder(const std::string& profileId) {
   }
   const auto stamp =
       std::chrono::steady_clock::now().time_since_epoch().count();
-  return std::filesystem::path(localAppData) / L"LomaTunes" /
+  return std::filesystem::path(localAppData) / lomatunes_identity::DataFolderName() /
          L"web-session-login" /
          (Utf8ToWide(safe) + L"-" + std::to_wstring(stamp));
 }

@@ -102,12 +102,12 @@ async function getStream(url, type, quality, useCache, options = {}) {
       if (result?.success && result.url) {
         createPlaybackSource({ ...result, format: result }, type);
         const elapsed = elapsedSince(extractionStartedAt);
-        return cacheResult(key, { ...result, source: 'local-ytdlp', extractionMs: elapsed, headers: normalizePlayerHeaders(result.http_headers) }, useCache);
+        return cacheResult(key, { ...result, source: 'youtube-innertube', extractionMs: elapsed, headers: normalizePlayerHeaders(result.http_headers) }, useCache);
       }
       if (result?.code === 'CANCELLED') return result;
       localFailure = { ...result, ...(result?.diagnostic ? { diagnostic: result.diagnostic } : {}) };
       if (!localFailure.diagnostic) {
-        localFailure.diagnostic = createStreamDiagnostic(result || { code: 'YTDLP_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url });
+        localFailure.diagnostic = createStreamDiagnostic(result || { code: 'INNERTUBE_EXTRACTION_ERROR' }, { stage: 'INNERTUBE_EXTRACTION', source: 'INNERTUBE', mediaType: type, url });
       }
       localFailure.code = localFailure.diagnostic.code;
       localFailure.error = localFailure.diagnostic.message;
@@ -203,7 +203,7 @@ export async function getStreamInfo(url) {
   if (!url) return { success: false, code: 'INVALID_URL', error: 'URL não fornecida.' };
   if (YtDlpBridge.isAvailable()) {
     const result = await YtDlpBridge.getStreamInfo(url);
-    if (result?.success) return { ...result, source: 'local-ytdlp' };
+    if (result?.success) return { ...result, source: 'youtube-innertube' };
   }
   try {
     const response = await fetch(`${SERVER_URL}/api/stream?url=${encodeURIComponent(url)}&type=info`);

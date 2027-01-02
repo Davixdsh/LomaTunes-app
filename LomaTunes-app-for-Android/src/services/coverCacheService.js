@@ -19,7 +19,7 @@ export const COVER_CACHE_KEY = '@loma_cover_cache_v1';
 // re-enables lookup/remember/fetch everywhere at once.
 export const YOUTUBE_COVER_ONLY = true;
 // Lyrics cache read once to seed covers saved before this cache existed.
-const LYRICS_CACHE_KEY = '@loma_lyrics_cache_v2';
+const LYRICS_CACHE_KEYS = ['@loma_lyrics_cache_v3', '@loma_lyrics_cache_v2'];
 const MAX_ENTRIES = 1000;
 
 let memoryCache = null;
@@ -82,7 +82,11 @@ async function loadCache() {
     // immediately, before any new lyrics search runs.
     if (!Object.keys(memoryCache).length) {
       try {
-        const rawLyrics = await AsyncStorage.getItem(LYRICS_CACHE_KEY);
+        let rawLyrics = null;
+        for (const key of LYRICS_CACHE_KEYS) {
+          rawLyrics = await AsyncStorage.getItem(key);
+          if (rawLyrics) break;
+        }
         const lyrics = rawLyrics ? JSON.parse(rawLyrics) : null;
         let seeded = 0;
         Object.values(lyrics || {}).forEach((entry) => {

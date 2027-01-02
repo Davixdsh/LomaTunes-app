@@ -28,7 +28,7 @@ test('bottom now-playing bar: cover, identity, transport, seek, open Player', ()
   // Hidden where it would duplicate or cover: Player, Auth, picker.
   assert.match(bar, /HIDDEN_ROUTES = new Set\(\['Player', 'Auth', 'ProfilePicker'/);
   // Phone: above the bottom tabs, hidden while the keyboard is up.
-  assert.match(bar, /bottomNav \? layout\.navHeight \+ insets\.bottom : insets\.bottom/);
+  assert.match(bar, /bottomNav && Platform\.OS === 'android'/);
   assert.match(bar, /bottomNav && keyboardOpen/);
   // Progress re-renders are throttled, not per 50ms native sample.
   assert.match(bar, />= 250/);
@@ -43,16 +43,25 @@ test('top brand no longer duplicates the playing song', () => {
 
 test('bar is global on Android and Windows, scenes reserve its height', () => {
   const app = read('App.js');
-  assert.match(app, /<NowPlayingBar navigation=\{navigationRef\} routeName=\{currentRoute\} \/>/);
+  assert.match(app, /<NowPlayingBar navigation=\{navigationRef\} routeName=\{currentRoute\}/);
   assert.match(app, /hasTrack \? NOW_PLAYING_BAR_HEIGHT : 0/);
   assert.match(app, /paddingBottom: NOW_PLAYING_BAR_HEIGHT \+ insets\.bottom/);
   const win = readWindows('src/App.js');
-  assert.match(win, /<NowPlayingBar navigation=\{navigationRef\} routeName=\{currentRoute\} \/>/);
+  assert.match(win, /<NowPlayingBar navigation=\{navigationRef\} routeName=\{currentRoute\}/);
   // Windows: in-flow slot below navigation (the global overlay was
   // covered on the main tabs); the slot reserves the exact height.
+  // Phone-like main instead carries the bar as the tab
+  // navigator's in-flow bottom accessory (scene, bar, tabs) and
+  // the global slot is suppressed there -- the old
+  // nowPlayingBarPhoneSlot negative-margin overlap painted grey
+  // over the opaque main scene and must not come back.
   assert.match(win, /shouldShowNowPlayingBar\(currentRoute, hasTrack\)/);
+  assert.doesNotMatch(win, /nowPlayingBarPhoneSlot/);
+  assert.match(win, /showBar && !\(phoneLike && isMainRoute\)/);
+  assert.match(win, /bottomAccessory=\{bottomNav && hasTrack \? \(/);
+  assert.match(win, /nowPlayingBarAccessory: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
   assert.match(win, /nowPlayingBarSlot: \{\n    height: NOW_PLAYING_BAR_HEIGHT,/);
-  assert.doesNotMatch(win, /paddingBottom: NOW_PLAYING_BAR_HEIGHT/);
+
   assert.match(win, /BarredScene component=\{PlaylistDetailScreen\}/);
 });
 

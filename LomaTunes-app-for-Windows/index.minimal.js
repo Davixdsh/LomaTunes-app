@@ -1,6 +1,6 @@
 /**
  * Controlled diagnostic root (white-screen isolation): no shared
- * imports, no Player/Firebase/search. Built only when the workflow is
+ * imports, no Player/search. Built only when the workflow is
  * dispatched with ui_variant=minimal; the shipped app uses index.js.
  */
 import React from 'react';

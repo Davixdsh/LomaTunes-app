@@ -117,7 +117,7 @@ test('installer skips the Python payload download when already current', () => {
   const iss = read('installer/install-prerequisites.ps1') + read('installer/LomaTunes.nsi');
   assert.match(iss, /\.payload-sha256/);
   assert.match(iss, /current/);
-  assert.match(iss, /Set-Content -Path \$marker/);
+  assert.match(iss, /Set-Content -Path \$pendingMarker/);
   // Disposable caches still cleared; user data still preserved.
   assert.match(iss, /audio_cache/);
   assert.doesNotMatch(iss, /RMDir \/r \"\$LOCALAPPDATA\\LomaTunes\\offline\"/);
@@ -151,6 +151,14 @@ test('distribution ships the updater and workflow publishes delta assets', () =>
   assert.match(workflow, /LomaTunes-Update-\$version\.zip/);
   assert.match(workflow, /update-manifest-\$version\.json/);
   assert.match(workflow, /gh release create \$tag @assets/);
+  // Delta generation is main-only (Testing never self-updates),
+  // and the publish step recomputes $setupName: PowerShell
+  // variables do not survive across workflow steps.
+  assert.match(workflow,
+    /Generate update manifest and delta package[\s\S]{0,400}inputs\.app_variant == 'main'/);
+  const publish = workflow.slice(
+    workflow.indexOf('Publish prerelease with installer'));
+  assert.match(publish, /\$setupName = "LomaTunes-Setup-\$version\.exe"/);
 });
 
 test('delta carries the new ffmpeg folder (manifest, zip, updater)', () => {
@@ -194,4 +202,70 @@ test('delta carries the new ffmpeg folder (manifest, zip, updater)', () => {
   // Updater applies nested new files (creates parent dirs).
   const ps1 = read('installer/LomaTunes-Update.ps1');
   assert.match(ps1, /New-Item -ItemType Directory -Force \(Split-Path \$dest -Parent\)/);
+});
+
+test('delta closes orphan ffmpeg, verifies before overwrite, rolls back Python', () => {
+  const ps1 = read('installer/LomaTunes-Update.ps1');
+  // Orphan ffmpeg from THIS install is closed (scoped by exact
+  // path, never a blanket kill) before files are replaced.
+  assert.match(ps1, /Stop-AppAndOrphanFFmpeg/);
+  assert.match(ps1, /Get-Process ffmpeg/);
+  assert.match(ps1, /Join-Path \$AppDir 'ffmpeg\\ffmpeg\.exe'/);
+  assert.doesNotMatch(ps1, /Stop-Process -Name ffmpeg|taskkill.*ffmpeg/);
+  // Every delta file hash-verified against the manifest BEFORE
+  // closing the app / overwriting (ffmpeg.exe included).
+  assert.ok(ps1.indexOf('does not match the manifest hash') <
+            ps1.indexOf('Stop-AppAndOrphanFFmpeg $AppDir'),
+    'delta hashes must verify before closing/overwriting');
+  assert.ok(ps1.indexOf('Stop-AppAndOrphanFFmpeg $AppDir') <
+            ps1.indexOf('Copy-Item $src $dest -Force'),
+    'app + orphan ffmpeg must close before applying');
+  // Python payload is inside the rollback: tree renamed aside,
+  // marker and root DLLs restored on failure, marker written
+  // only after whole-tree verification passes.
+  assert.match(ps1, /Move-Item \$pythonDir \$pythonBackup/);
+  assert.match(ps1, /Move-Item \$pythonBackup \$pythonDir/);
+  assert.match(ps1, /markerBackup/);
+  assert.ok(ps1.indexOf('Verification failed for') <
+            ps1.indexOf('Set-Content -LiteralPath $payloadMarker'),
+    'payload marker must be written after verification');
+  // Legacy third-party packages cannot return through a delta.
+  assert.match(ps1, /'yt_dlp', 'ytmusicapi'/);
+  // Installer prerequisites: download/hash/extract verified
+  // before the installed Python tree is touched, with rollback.
+  const prereq = read('installer/install-prerequisites.ps1');
+  assert.ok(prereq.indexOf('Python payload SHA-256 mismatch') <
+            prereq.indexOf('Move-Item $pythonDir $pythonBackup'),
+    'hash must verify before replacing the Python tree');
+  assert.match(prereq, /Move-Item \$pythonBackup \$pythonDir/);
+});
+
+test('infra: delta excludes distribution manifest, updater guards', () => {
+  const dir = makeDist({
+    'LomaTunes.exe': 'exe-v1',
+    'distribution-manifest.json': '{"stale":true}',
+    'update-manifest.json': '{"stale":true}',
+  });
+  const manifest = delta.buildManifest(dir, '0.7.3', null);
+  assert.deepEqual(manifest.files.map((f) => f.path), ['LomaTunes.exe']);
+  const ps1 = read('installer/LomaTunes-Update.ps1');
+  // Exact instance only, never any LomaTunes process.
+  assert.match(ps1, /\$appExe = Join-Path \$AppDir 'LomaTunes\.exe'/);
+  assert.match(ps1, /Where-Object \{ \$_\.Path -eq \$appExe \}/);
+  // Prerequisite revalidation with full-setup fallback.
+  assert.match(ps1, /Test-PrerequisitesHealthy/);
+  assert.ok(ps1.indexOf('Test-PrerequisitesHealthy') <
+            ps1.indexOf('Stop-AppAndOrphanFFmpeg $AppDir') ||
+            ps1.indexOf('prerequisites not healthy') <
+            ps1.indexOf('Stop-AppAndOrphanFFmpeg $AppDir'),
+    'prereq revalidation before closing/applying');
+  // Setup hash sidecar required, manifest paths cannot escape.
+  assert.match(ps1, /not running an unverified setup/);
+  assert.match(ps1, /Test-SafeRelativePath/);
+  assert.match(ps1, /unsafe file entry/);
+  // Python replace verified beyond python312.dll; rollback
+  // verified; distribution manifest regenerated after apply.
+  assert.ok(ps1.includes('Lib\\encodings\\__init__.py'));
+  assert.match(ps1, /Python rollback did not restore/);
+  assert.match(ps1, /distribution-manifest\.json/);
 });

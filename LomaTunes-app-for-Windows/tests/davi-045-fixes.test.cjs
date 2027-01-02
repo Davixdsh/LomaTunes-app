@@ -18,8 +18,10 @@ test('queue accepts all 50 account tracks, grid is account, no local fill', () =
   // Never request 50 and slice to 10 again.
   assert.doesNotMatch(service, /youtubeRadio\(\s*seedVideoId, 50, reset\)/);
   assert.match(service, /Math\.min\(50, wanted/);
-  // Connected account: no local related selection in build/extend.
-  assert.match(service, /radio\.tracks\.length >= maxResults \|\| radio\.accountState/);
+  // Proven account queue: no local fill (exact order). An expired
+  // stored session no longer blocks the local fill either.
+  assert.match(service, /!shouldFillLocalQueue\(radio, maxResults\)/);
+  assert.doesNotMatch(service, /maxResults \|\| radio\.accountState/);
   assert.match(service, /gridSourceOf\(radio\)/);
   assert.match(service, /source: 'local'/);
   assert.match(service, /isAccountQueueSource\(queueSource\)/);
@@ -32,7 +34,8 @@ test('queue accepts all 50 account tracks, grid is account, no local fill', () =
 
 test('videoclip failure: native stage in diagnostics, audio restored, no advance', () => {
   const gate = read(A + 'src/utils/videoLoadGate.js');
-  assert.match(gate, /timeoutMs = 50000/);
+  assert.match(gate, /VIDEO_LOAD_TIMEOUT_MS = 50000/);
+  assert.match(gate, /VIDEO_FIRST_FRAME_TIMEOUT_MS = 20000/);
   const playback = read(A + 'src/screens/player/usePlayerPlayback.js');
   assert.match(playback, /nativeLog: String\(err\.nativeLog/);
   assert.match(playback, /video-failed-audio-restored/);
@@ -45,13 +48,13 @@ test('videoclip failure: native stage in diagnostics, audio restored, no advance
   const log = read(W + 'native/LomaTunesPlayer/PlayerLog.h');
   assert.match(log, /RecentLines/);
   const view = read(W + 'native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.match(view, /video-surface element loaded size=/);
-  // Clip failure stages come from the WebView2 engine now.
-  const web = read(W + 'native/LomaTunesPlayer/WebVideoEngine.cpp');
-  assert.match(web, /webvideo load error code=/);
-  assert.match(web, /webvideo loaded natural=/);
+  assert.match(view, /nativeclip element loaded size=/);
+  // Clip failure stages come from the native clip engine.
+  const web = read(W + 'native/LomaTunesPlayer/NativeClipEngine.cpp');
+  assert.match(web, /nativeclip/);
   const adapter = read(W + 'src/adapters/expo-av.windows.js');
-  assert.match(adapter, /nativeLog: status\.nativeLog/);
+  // Error payload (nativeLog included) is built once in playerLogic.
+  assert.match(adapter, /videoErrorPayload\(error\)/);
 });
 
 test('fullscreen: explicit backdrop geometry and late bounce resize', () => {
@@ -90,14 +93,19 @@ test('miniplayer line transition, persistence and profile close', () => {
   assert.match(app, /snapshot\.activeId !== knownActiveId/);
 });
 
-test('narrow cover square without bands and play centered', () => {
+test('rectangular cover whole in Player and play centered', () => {
   const player = read(A + 'src/screens/Player.js');
   assert.match(player, /const narrowArtwork = screenWidth < 900;/);
-  assert.match(player, /height: narrowArtwork \? artworkDisplayWidth/);
-  assert.match(player, /setArtworkRatio\(1\)/);
+  // Davi 0.1.6Testing: rectangular cover whole in Player, never
+  // center-cropped square -- frame height follows the real ratio.
+  assert.match(player, /height: artworkDisplayWidth \/ Math\.max\(0\.4, artworkRatio\)/);
+  assert.doesNotMatch(player, /height: narrowArtwork \?/);
+  // Ratio no longer resets square on track change (LomaMix fade
+  // frame must hold still); incoming art reports its real aspect.
+  assert.doesNotMatch(player, /setArtworkRatio\(1\)/);
   for (const view of [A + 'src/screens/player/PlayerAudioView.js',
     W + 'src/adapters/PlayerAudioView.windows.js']) {
-    assert.match(read(view), /adaptiveLayout\?\.width < 900 \? 'cover' : 'contain'/);
+    assert.match(read(view), /resizeMode="contain"/);
     assert.match(read(view), /narrow=\{adaptiveLayout\?\.width < 900\}/);
   }
   const controls = read(A + 'src/components/PlayerControls.js');

@@ -20,7 +20,9 @@ import styles from './Player.styles';
  * removed only by the first-frame signal, never by a timer, and it
  * does not intercept touches (the HUD above it stays usable).
  */
-export default function PlayerVideoLoadingOverlay({ currentTrack, autoLyrics }) {
+export default function PlayerVideoLoadingOverlay({
+  currentTrack, autoLyrics, progressPercent = null, buffering = false,
+}) {
   return (
     <View pointerEvents="none" style={overlayStyles.root}>
       {currentTrack && (
@@ -57,7 +59,12 @@ export default function PlayerVideoLoadingOverlay({ currentTrack, autoLyrics }) 
           {currentTrack?.artist || 'Desconhecido'}
         </Text>
         <ActivityIndicator size="large" color="#1DB954" style={overlayStyles.spinner} />
-        <Text style={overlayStyles.loadingText}>Carregando videoclipe…</Text>
+        <Text style={overlayStyles.loadingText}>
+          {buffering ? 'Carregando…' : 'Carregando videoclipe…'}
+          {Number.isFinite(progressPercent)
+            ? ` ${Math.max(0, Math.min(100, Math.round(progressPercent)))}%`
+            : ''}
+        </Text>
         {!!autoLyrics && (
           <View style={overlayStyles.lyrics}>{autoLyrics}</View>
         )}
@@ -71,7 +78,8 @@ const overlayStyles = StyleSheet.create({
     ...StyleSheet.absoluteFillObject,
     backgroundColor: '#121212',
     overflow: 'hidden',
-    zIndex: 1,
+    // Above the video surface (zIndex 1 on Windows), below HUD (3).
+    zIndex: 2,
   },
   content: {
     flex: 1,

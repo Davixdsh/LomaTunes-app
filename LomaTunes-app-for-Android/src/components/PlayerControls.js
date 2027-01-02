@@ -62,6 +62,10 @@ export default function PlayerControls({
   // False only when the track is known to have no videoclip;
   // back-to-audio (mediaType video) always shows.
   showMediaToggle = true,
+  // Windows clip HUD: the native island captures clicks
+  // over the videoclip, so JS hit-tests press coordinates
+  // against these window rects and dispatches the action.
+  onControlLayout,
 }) {
   // The loading state does NOT remove the controls from the focus tree or
   // disable the actions: each callback handles internally the case where the
@@ -72,7 +76,7 @@ export default function PlayerControls({
 
   const controls = [
     { id: 'player-back', order: 0, action: onBack, style: styles.button, compactStyle: styles.buttonCompact, content: <BackIcon /> },
-    { id: 'player-previous', order: 1, action: onPrevious, style: styles.button, compactStyle: styles.buttonCompact, content: <PreviousIcon /> },
+    { id: 'player-previous', order: 1, label: 'Música anterior', action: onPrevious, style: styles.button, compactStyle: styles.buttonCompact, content: <PreviousIcon /> },
     {
       id: 'player-play-pause',
       order: 2,
@@ -92,7 +96,7 @@ export default function PlayerControls({
         </View>
       ),
     },
-    { id: 'player-next', order: 3, action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
+    { id: 'player-next', order: 3, label: 'Próxima música', action: onNext, style: styles.button, compactStyle: styles.buttonCompact, content: <NextIcon /> },
   ];
 
   if (onMediaTypeChange && (showMediaToggle || mediaType === 'video')) {
@@ -129,12 +133,20 @@ export default function PlayerControls({
           }}
         >
           <TouchableOpacity
+            ref={(node) => { control.node = node; }}
+            onLayout={() => {
+              if (!onControlLayout || !control.node?.measureInWindow) return;
+              control.node.measureInWindow((x, y, width, height) => {
+                onControlLayout(control.id, {x, y, width, height});
+              });
+            }}
             style={[control.style, compact && control.compactStyle, disabled && styles.buttonDisabled]}
             onPress={() => {
               onInteraction?.();
               handlePress(control.action);
             }}
             disabled={disabled}
+            accessibilityLabel={control.label}
             focusable={false}
             activeOpacity={0.7}
           >
@@ -182,6 +194,10 @@ const styles = StyleSheet.create({
   button: {
     width: 64,
     height: 64,
+    // Transparent transport buttons: the focus ring copies these
+    // corners, so a circle hugs the icon instead of a square box
+    // floating around it (Davi, TiVo 2027-01-01).
+    borderRadius: 32,
     justifyContent: 'center',
     alignItems: 'center',
   },

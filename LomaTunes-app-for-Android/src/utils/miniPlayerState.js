@@ -9,6 +9,7 @@
  * these helpers stay platform-free so they are unit-testable in Node.
  */
 import { cleanArtistName } from '../services/artistService';
+import { pickLargestArtworkUrl, upgradeArtworkUrl } from './artworkUrl';
 
 export const MINI_PLAYER_ACTIONS = [
   'toggle',
@@ -81,12 +82,20 @@ export function buildMiniPlayerState({
     // fallback the native side tries second. A local offline cover file
     // wins over both (it works with no internet), except WebP, which
     // GDI+ cannot decode.
-    coverUrl: String(
-      (/^file:\/\//i.test(track?.artworkUrl || '')
-        && !/\.webp(\?|$)/i.test(track?.artworkUrl || ''))
-        ? track.artworkUrl
-        : (track?.artworkFallbackUrl || track?.artworkUrl || '')),
-    coverFallbackUrl: String(track?.artworkUrl || ''),
+    // High quality first (Davi 2026-12-26: miniplayer cover was
+    // sometimes low quality): Google artwork upgraded to 1080 and
+    // sized covers requested at 1080, originals kept as fallback.
+    coverUrl: String((() => {
+      const local = /^file:\/\//i.test(track?.artworkUrl || '')
+        && !/\.webp(\?|$)/i.test(track?.artworkUrl || '');
+      if (local) return track.artworkUrl;
+      const chosen = pickLargestArtworkUrl(track) || track?.artworkFallbackUrl || track?.artworkUrl || '';
+      return upgradeArtworkUrl(chosen, 1080)
+        || String(chosen).replace(/([?&]size=)\d+/, '$11080')
+          .replace(/\/(?:hqdefault|mqdefault|default)\.jpg(?=[?#]|$)/i,
+            '/maxresdefault.jpg');
+    })()),
+    coverFallbackUrl: String(track?.artworkFallbackUrl || track?.artworkUrl || ''),
     isPlaying: isPlaying === true,
     positionMs: Math.max(0, Math.round(Number(positionMs) || 0)),
     durationMs: Math.max(0, Math.round(Number(durationMs) || 0)),

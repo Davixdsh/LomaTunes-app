@@ -143,8 +143,8 @@ test('route gate, Home registration and Android no-op are wired', () => {
   assert.match(app, /setHomeActive\?\.\(currentRoute === 'Home'\)/);
   assert.match(app, /__lomaHomeScrollKey/);
   assert.match(app, /PageUp.*PageDown.*Home.*End/s);
-  const metro = read('metro.config.js');
-  assert.match(metro, /utils\\\/homeScroll/);
+  const metro = read('metro-resolver.cjs');
+  assert.match(metro, /src\/utils\/homeScroll\.js/);
   assert.match(metro, /homeScroll\.windows\.js/);
   const adapter = read('src/adapters/homeScroll.windows.js');
   assert.match(adapter, /onHomeWheel/);

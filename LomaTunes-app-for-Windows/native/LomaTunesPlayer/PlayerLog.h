@@ -3,9 +3,17 @@
 // the app shell writes (%LOCALAPPDATA%\LomaTunes\logs\startup.log).
 // Callers pass only stage/status/size/mime/protocol/timing fields: never
 // signed URLs, header values, cookies or tokens.
+//
+// Bounded by construction: one rotated generation (startup.log.1)
+// at 2 MiB, each line sanitized to a single bounded line, and
+// Write is noexcept -- a logging failure (full disk, long path,
+// allocation) must never crash the player it is diagnosing.
 #include <windows.h>
+#include "AppIdentity.h"
+#include "NativeClipPolicy.h"
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <deque>
 #include <mutex>
@@ -27,13 +35,36 @@ inline std::mutex& FileMutex() {
 }
 
 inline std::wstring LogPath() {
-  wchar_t local[MAX_PATH] = {};
-  DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
-  if (length == 0 || length >= MAX_PATH) return L"";
-  std::wstring dir = std::wstring(local) + L"\\LomaTunes\\logs";
-  CreateDirectoryW((std::wstring(local) + L"\\LomaTunes").c_str(), nullptr);
+  std::wstring base = lomatunes_identity::DataDir();
+  if (base.empty()) return L"";
+  CreateDirectoryW(base.c_str(), nullptr);
+  std::wstring dir = base + L"\\logs";
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir + L"\\startup.log";
+}
+
+// Bytes appended since the last size check, so rotation does not
+// stat the file on every line. Guarded by FileMutex.
+inline uint64_t& BytesSinceCheck() {
+  static uint64_t bytes = 0;
+  return bytes;
+}
+
+inline void RotateIfNeeded(std::wstring const& path) {
+  // Caller holds FileMutex.
+  WIN32_FILE_ATTRIBUTE_DATA data{};
+  if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard,
+                            &data)) {
+    return;
+  }
+  uint64_t size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) |
+                  data.nFileSizeLow;
+  if (!native_clip::ShouldRotateLog(size)) return;
+  // One previous generation is kept; replace it atomically-ish.
+  // If the move fails (another instance holds the file), keep
+  // appending rather than losing the log or crashing.
+  MoveFileExW(path.c_str(), (path + L".1").c_str(),
+              MOVEFILE_REPLACE_EXISTING);
 }
 
 inline int64_t NowMs() {
@@ -64,31 +95,40 @@ inline std::deque<std::string>& Recent() {
   return recent;
 }
 
-inline void Write(std::string const& line) {
-  // Timestamped ring buffer: the last native stages ride back to JS
-  // in the status JSON (error/video) so Diagnóstico e Logs shows
-  // video-surface/adaptive/mediaFailed stages, not only startup.log
-  // (Davi's 0.4.5 log had no video-surface lines at all). Callers
-  // pass only stage/status/size/code fields -- never URLs, headers,
-  // cookies or tokens.
-  std::string stamped = std::to_string(NowMs()) + " " + line;
-  {
-    std::lock_guard lock(Mutex());
-    auto& recent = Recent();
-    recent.push_back(stamped);
-    while (recent.size() > 80) recent.pop_front();
+inline void Write(std::string const& line) noexcept {
+  try {
+    // Timestamped ring buffer: the last native stages ride back to JS
+    // in the status JSON (error/video) so Diagnostico e Logs shows
+    // video-surface stages, not only startup.log. Callers pass only
+    // stage/status/size/code fields -- never URLs, headers, cookies
+    // or tokens. Sanitized: one bounded line, no forged lines.
+    std::string stamped = native_clip::SanitizeLogLine(
+        std::to_string(NowMs()) + " " + line);
+    {
+      std::lock_guard lock(Mutex());
+      auto& recent = Recent();
+      recent.push_back(stamped);
+      while (recent.size() > 80) recent.pop_front();
+    }
+    // File append outside the ring mutex: fopen/fprintf/fclose on a
+    // busy disk must not stall StatusJson/RecentLines or the media
+    // threads. FileMutex only keeps concurrent appends from
+    // interleaving partial lines.
+    std::wstring path = LogPath();
+    if (path.empty()) return;
+    std::lock_guard fileLock(FileMutex());
+    if (BytesSinceCheck() > 256 * 1024) {
+      BytesSinceCheck() = 0;
+      RotateIfNeeded(path);
+    }
+    FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"a") != 0 || !file) return;
+    int written = std::fprintf(file, "[player] %s\n", stamped.c_str());
+    if (written > 0) BytesSinceCheck() += static_cast<uint64_t>(written);
+    std::fclose(file);
+  } catch (...) {
+    // Diagnostics never take the player down.
   }
-  // File append outside the ring mutex: fopen/fprintf/fclose on a
-  // busy disk must not stall StatusJson/RecentLines or the media
-  // threads. FileMutex only keeps concurrent appends from
-  // interleaving partial lines.
-  std::wstring path = LogPath();
-  if (path.empty()) return;
-  std::lock_guard fileLock(FileMutex());
-  FILE* file = nullptr;
-  if (_wfopen_s(&file, path.c_str(), L"a") != 0 || !file) return;
-  std::fprintf(file, "[player] %s\n", stamped.c_str());
-  std::fclose(file);
 }
 
 inline std::string RecentLines() {

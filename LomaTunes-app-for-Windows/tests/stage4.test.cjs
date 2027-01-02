@@ -92,8 +92,8 @@ test('app reuses shared Player/search and metro redirects python bridge', () => 
   // Windows-only search shell calling searchTracks directly.
   assert.match(app, /LomaTunes-app-for-Android\/src\/screens\/Search/);
   assert.match(app, /accessibilityLabel/);
-  const metro = read('metro.config.js');
-  assert.match(metro, /native\\\/YtDlpBridge/);
+  const metro = read('metro-resolver.cjs');
+  assert.match(metro, /src\/native\/YtDlpBridge\.js/);
   assert.match(metro, /YtDlpBridge\.windows\.js/);
 });
 

@@ -6,13 +6,15 @@
 
 import {
   parseTtml, parseLyricsPlus, parseLiriQo, webpDimensions, isValidIsrc,
+  isQqOrigin,
 } from './lyricsEngine';
 import { textSimilarity, candidateMatches } from './lyricsMatching';
 import { USER_AGENT } from './lyricsLrclib';
 
 // ---------------------------------------------------------------------------
-// Multi-provider Lyrics Engine: LRC.RED > LyricsPlus > Better
-// Lyrics > LRCLIB, ranked by real sync granularity first. Unison is never
+// Multi-provider Lyrics Engine: LyricsPlus > LRC.RED > Better
+// Lyrics > LiriQo > LRCLIB, ranked by real sync granularity first
+// (syllable > word > line; LRCLIB last, Davi 2026-12-29). Unison is never
 // contacted (its servers do not work). No endpoint is invented: every URL
 // below is the provider's documented/public contract from the brief.
 // ---------------------------------------------------------------------------
@@ -46,6 +48,24 @@ async function fetchProvider(url, { timeoutMs = PROVIDER_TIMEOUT_MS, headers = {
 
 export function finalizeCandidate(candidate, query) {
   if (!candidate || !candidateMatches(candidate, query)) return null;
+  if (isQqOrigin(candidate)) {
+    // Diagnostic only (provider + declared origin, no secrets):
+    // QQ-origin lyrics are refused by Davi's rule, next provider wins.
+    console.log(`[LYRICS] QQ-origin candidate refused provider=${candidate.provider || ''} sync=${candidate.syncLevel || ''}`);
+    return null;
+  }
+  // Synced is a fact about the lines, not a label a provider may
+  // forget: timed lines always display synced (Davi: synced source
+  // shown as plain lines with no highlight).
+  const timedLines = (candidate.lines || []).filter(
+    (line) => line && Number.isFinite(line.time) && line.time >= 0 && line.text);
+  if (timedLines.length > 1) {
+    candidate.synced = true;
+    if (!candidate.syncLevel || candidate.syncLevel === 'plain') {
+      candidate.syncLevel = timedLines.some((line) => line.segments?.length)
+        ? 'word' : 'line';
+    }
+  }
   const originKey = String(candidate.origin || candidate.upstreamProvider || candidate.provider || '').toLowerCase();
   candidate.originName = ORIGIN_NAMES[originKey] || candidate.origin || candidate.upstreamProvider || ORIGIN_NAMES[candidate.provider] || candidate.provider;
   candidate.attribution = {

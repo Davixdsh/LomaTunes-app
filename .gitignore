@@ -126,10 +126,6 @@ temp/
 *.webm
 *.ogg
 
-# ==================== Firebase ====================
-google-services.json
-firebase-debug.log
-
 # ==================== EAS Build ====================
 eas.json
 
@@ -141,3 +137,7 @@ LomaTunes-app-for-Windows/windows/**/AppPackages/
 
 # Google OAuth TV client credentials (generated at build time)
 oauth-client.json
+
+!LomaTunes-app-for-Windows/scripts/ci-synthetic/clip-video.mp4
+!LomaTunes-app-for-Windows/scripts/ci-synthetic/clip-audio.m4a
+!LomaTunes-app-for-Windows/scripts/ci-synthetic/clip-frag.mp4

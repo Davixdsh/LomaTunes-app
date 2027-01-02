@@ -63,11 +63,15 @@ test('chrome is re-applied on show and presenter change; F11 preserved', () => {
   // F11 toggles full screen and back to maximized, re-pinning chrome,
   // with the native caption buttons untouched in windowed mode.
   assert.match(src, /wParam == VK_F11/);
-  // Global hook must ignore F11 when LomaTunes is minimized/background:
-  // only our foreground, visible, non-minimized window reacts.
+  // Own-window paths must ignore F11 when LomaTunes is
+  // minimized/background: only our foreground, visible,
+  // non-minimized window reacts. The one hook installed is
+  // WH_GETMESSAGE on the app's own UI thread, never global.
   assert.match(src, /GetForegroundWindow\(\) == root/);
   assert.match(src, /!IsIconic\(root\)/);
-  assert.match(src, /wParam == VK_F11/); assert.doesNotMatch(src, /SetWindowsHookExW/);
+  assert.match(src, /wParam == VK_F11/);
+  assert.match(src, /SetWindowsHookExW\(WH_GETMESSAGE, GetMessageHookProc,\s+nullptr, GetCurrentThreadId\(\)\)/);
+  assert.doesNotMatch(src, /SetWindowsHookExW\(WH_KEYBOARD/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::FullScreen\)/);
   assert.match(src, /SetPresenter\(AppWindowPresenterKind::Overlapped\)/);
   assert.match(src, /overlapped\.Maximize\(\)/);
@@ -115,10 +119,19 @@ test('fullscreen geometry: DPI first, settle observer + bounce, logged rects', (
   assert.match(src, /\+\+g_fullscreenSettleTicks >= 5/);
   assert.match(src, /timer\.Stop\(\)/);
   assert.match(src, /FullscreenLateResize\(g_fullscreenSettleSeq\)/);
-  // Three bounded sites only (Davi 0.6.5 grey bands): correction
-  // when the settled rect is short of the monitor, else the
-  // height-1 surface bounce and its restore on a separate turn.
-  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 3);
+  // Four bounded sites only: the three settled late-resize
+  // sites (Davi 0.6.5 grey bands: correction when the settled
+  // rect is short of the monitor, else the height-1 surface
+  // bounce and its restore on a separate turn) plus the
+  // windowed WM_DPICHANGED suggested rect (deferred, coalesced,
+  // latest rect wins over a stale queued one).
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 5); // + pre-F11 rect restore
+  const lateResize = src.slice(src.indexOf('void FullscreenLateResize'),
+    src.indexOf('// Settle observer:'));
+  assert.equal(lateResize.match(/g_appWindow\.MoveAndResize/g).length, 3);
+  assert.match(src, /message == WM_DPICHANGED && hwnd == g_mainHwnd/);
+  assert.match(src, /g_dpiSuggestedRect = suggested/);
+  assert.match(src, /suggested = g_dpiSuggestedRect/);
   assert.match(src, /bounce\.Height -= 1/);
   assert.match(src, /fullscreen surface bounce restored/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);

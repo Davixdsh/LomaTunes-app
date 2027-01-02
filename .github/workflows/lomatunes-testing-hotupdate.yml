@@ -1,0 +1,176 @@
+name: LomaTunes Testing hot update payload
+
+# Davi's rule: silly errors (log collection, diagnostics,
+# file-in-use) never break the build or block publishing --
+# continue-on-error applies ONLY to diagnostic/collection
+# steps. Real errors break: syntax, malformed package,
+# missing dependency, failing behaviour tests (Tests,
+# Bundle, Assemble and Publish stay hard gates).
+
+# Publishes the JS bundle + shared Python payload that the LomaTunes
+# Testing "Pegar arquivos do GitHub" button downloads (anonymous HTTPS
+# reads from the public repo; no credentials in the app). Testing ONLY:
+# the main app has no hot update. Native/dependency/installer changes
+# change the manifest fingerprint and the app asks for a new build.
+# Windows runner: npm ci needs the same download cache as the installer
+# build (a lockfile tarball is no longer in the npm registry).
+on:
+  push:
+    branches: [feature/lomamix-visual-transition]
+    paths:
+      - 'LomaTunes-app-for-Android/src/**'
+      - 'LomaTunes-app-for-Windows/src/**'
+      - 'LomaTunes-app-for-Windows/index.js'
+      - 'LomaTunes-app-for-Windows/hotupdate.json'
+      # Everything that shapes the bundle or the fingerprint
+      # must republish: a metro/babel/package/patches change
+      # that never triggered left the app reporting "updated"
+      # over a bundle built with the old configuration, and a
+      # native/spec change must publish a manifest whose
+      # fingerprint mismatch honestly says "needs a new build".
+      - 'LomaTunes-app-for-Windows/metro.config.js'
+      - 'LomaTunes-app-for-Windows/metro-resolver.cjs'
+      - 'LomaTunes-app-for-Windows/babel.config.js'
+      - 'LomaTunes-app-for-Windows/package.json'
+      - 'LomaTunes-app-for-Windows/package-lock.json'
+      - 'LomaTunes-app-for-Windows/patches/**'
+      - 'LomaTunes-app-for-Windows/app.json'
+      - 'LomaTunes-app-for-Windows/react-native.config.js'
+      - 'LomaTunes-app-for-Windows/NuGet.config'
+      - 'LomaTunes-app-for-Windows/native/**'
+      - 'LomaTunes-app-for-Windows/windows/**'
+      - 'LomaTunes-app-for-Windows/installer/**'
+      - 'LomaTunes-app-for-Windows/scripts/**'
+      - 'LomaTunes-app-for-Windows/tools/**'
+      - 'shared/python/**'
+      - 'shared/native/**'
+      - '.github/workflows/lomatunes-testing-hotupdate.yml'
+      - '.github/workflows/lomatunes-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Credit guard: new push cancels the previous publish run;
+# job hard-stops at 15 minutes (recent runs finish in ~2).
+concurrency:
+  group: lomatunes-testing-hotupdate
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: LomaTunes-app-for-Windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          # Full history: displayed version patch counts commits
+          # since the installer base commit.
+          fetch-depth: 0
+
+      - name: Pin npm cache path
+        run: |
+          "NPM_CONFIG_CACHE=$env:RUNNER_TEMP\lomatunes-npm-cache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Compute dependency cache key
+        id: dep_key
+        run: |
+          $lock = Get-Content package-lock.json -Raw
+          $material = [regex]::Replace($lock, '"version": "[^"]*"', '"version": ""', 2)
+          foreach ($f in (Get-ChildItem windows -Recurse -Filter *.vcxproj | Sort-Object FullName)) {
+            $material += Get-Content $f.FullName -Raw
+          }
+          if (Test-Path NuGet.config) { $material += Get-Content NuGet.config -Raw }
+          $bytes = [Text.Encoding]::UTF8.GetBytes($material)
+          $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+          "key=$hash" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Cache npm downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}\lomatunes-npm-cache
+          key: windows-x64-npm-v2-${{ steps.dep_key.outputs.key }}
+          restore-keys: |
+            windows-x64-npm-v2-
+            node-cache-Windows-x64-npm-
+
+      - name: Install JS dependencies
+        run: npm ci --ignore-scripts
+
+      # postinstall is patch-package, and --ignore-scripts skips
+      # it: the hot bundle was built from an unpatched tree while
+      # the installer bundle (plain npm ci) was patched, so two
+      # bundles "from the same commit" differed. Apply the
+      # patches explicitly and verify one landed; never run
+      # arbitrary dependency install scripts to get there.
+      - name: Apply patches (postinstall equivalent)
+        run: |
+          $patchBin = 'node_modules\.bin\patch-package.cmd'
+          if (-not (Test-Path $patchBin)) { throw 'patch-package missing after npm ci' }
+          & $patchBin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $patched = 'node_modules\@react-native-async-storage\async-storage\windows\ReactNativeAsyncStorage\ReactNativeAsyncStorage.vcxproj'
+          if ((Test-Path 'patches\@react-native-async-storage+async-storage+3.1.1.patch') -and
+              -not (Select-String -LiteralPath $patched -Pattern 'WindowsAppSDKVerifyTransitiveDependencies' -Quiet)) {
+            throw 'async-storage patch did not apply'
+          }
+          Write-Host 'Patches applied and verified'
+
+      - name: Tests
+        run: npm test
+
+      - name: Bundle (Testing identity)
+        run: |
+          $hotVersion = (node scripts/hotupdate-manifest.mjs version).Trim()
+          $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
+          $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
+          $identity = @{ testing = $true; versionDisplay = $hotVersion; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; nativeFingerprint = $fingerprint; sourceCommit = $env:GITHUB_SHA } | ConvertTo-Json -Compress
+          Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
+          Write-Host "Testing identity: $hotVersion fingerprint $($fingerprint.Substring(0,12))"
+          npm run bundle:windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Assemble payload + manifest
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'hotupdate-dist'
+          if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+          node scripts/hotupdate-manifest.mjs build $dist $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # The builder already self-validates against the app's
+          # limits/allowlist; prove every manifest file is in the
+          # payload folder with the recorded hash before pushing.
+          $manifest = Get-Content (Join-Path $dist 'manifest.json') -Raw | ConvertFrom-Json
+          foreach ($file in $manifest.files) {
+            $full = Join-Path $dist ($file.path -replace '/', '\')
+            if (-not (Test-Path $full)) { throw "Payload missing $($file.path)" }
+            $hash = (Get-FileHash $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($hash -ne $file.sha256) { throw "Payload hash mismatch: $($file.path)" }
+          }
+          Write-Host "Payload verified: $($manifest.files.Count) files, $($manifest.totalBytes) bytes, version $($manifest.versionDisplay)"
+          try { Get-Content (Join-Path $dist 'manifest.json') }
+          catch { Write-Host "diagnostic: manifest print failed: $($_.Exception.Message)" }
+
+      - name: Publish payload branch (single commit, force)
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dist = Join-Path $env:RUNNER_TEMP 'hotupdate-dist'
+          Set-Location $dist
+          git init -q -b hotupdate-testing
+          git config core.autocrlf false
+          git config user.name "Davixdsh"
+          git config user.email "232292695+Davixdsh@users.noreply.github.com"
+          git add -A
+          git commit -q -m "hotupdate payload $($env:GITHUB_SHA.Substring(0,7)) [skip ci]"
+          git push -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" hotupdate-testing
+          Write-Host "Published hotupdate-testing payload for $($env:GITHUB_SHA.Substring(0,7))"

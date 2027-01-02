@@ -97,6 +97,31 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     @ReactMethod
     fun youtubeAuthStatus(promise: Promise) = request("youtube_auth_status", emptyMap(), promise)
 
+    // Clip route per profile (Davi 2026-12-29): logged in -> the
+    // person's own account, never an anonymous token; logged out ->
+    // its own isolated anonymous token. The token value crosses
+    // only into Python storage and is never logged here.
+    @ReactMethod
+    fun clipRouteStatus(promise: Promise) = request("clip_route_status", emptyMap(), promise)
+
+    @ReactMethod
+    fun poTokenMintAllowed(promise: Promise) = request("po_token_mint_allowed", emptyMap(), promise)
+
+    @ReactMethod
+    fun poTokenStore(profileId: String, videoId: String, token: String, visitor: String, promise: Promise) =
+        request(
+            "po_token_store",
+            mapOf(
+                "profileId" to profileId, "videoId" to videoId,
+                "token" to token, "visitor" to visitor
+            ),
+            promise
+        )
+
+    @ReactMethod
+    fun poTokenForgetProfile(profileId: String, promise: Promise) =
+        request("po_token_forget_profile", mapOf("profileId" to profileId), promise)
+
     @ReactMethod
     fun youtubeAuthStart(promise: Promise) = request("youtube_auth_start", emptyMap(), promise)
 
@@ -196,6 +221,14 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
         request("youtube_playlists", mapOf("limit" to limit), promise)
 
     @ReactMethod
+    fun youtubeArtist(name: String, browseId: String, promise: Promise) =
+        request("youtube_artist", mapOf("name" to name, "browseId" to browseId), promise)
+
+    @ReactMethod
+    fun youtubeArtistSubscribe(browseId: String, subscribe: Boolean, promise: Promise) =
+        request("youtube_artist_subscribe", mapOf("browseId" to browseId, "subscribe" to subscribe), promise)
+
+    @ReactMethod
     fun youtubePlaylist(id: String, promise: Promise) =
         request("youtube_playlist", mapOf("id" to id), promise)
 
@@ -232,6 +265,36 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     @ReactMethod
     fun getVideoStream(url: String, quality: String, promise: Promise) = request(
         "video_stream", mapOf("url" to url, "quality" to quality), promise
+    )
+
+    // purpose="prefetch" is anonymous-only in Python (no account
+    // reserve, no second anonymous pass); anything else is playback.
+    @ReactMethod
+    fun getAudioStreamWithPurpose(
+        url: String, quality: String, alternateClient: Boolean,
+        purpose: String, promise: Promise
+    ) = request(
+        "audio_stream",
+        mapOf(
+            "url" to url, "quality" to quality,
+            "alternateClient" to alternateClient,
+            "purpose" to if (purpose == "prefetch") "prefetch" else "playback"
+        ),
+        promise
+    )
+
+    @ReactMethod
+    fun getVideoStreamWithPurpose(
+        url: String, quality: String, alternateClient: Boolean,
+        purpose: String, promise: Promise
+    ) = request(
+        "video_stream",
+        mapOf(
+            "url" to url, "quality" to quality,
+            "alternateClient" to alternateClient,
+            "purpose" to if (purpose == "prefetch") "prefetch" else "playback"
+        ),
+        promise
     )
 
     // Text work never cancels or occupies the yt-dlp extraction queue.
@@ -476,7 +539,7 @@ class YtDlpModule(private val context: ReactApplicationContext) : ReactContextBa
     private fun logPythonResult(action: String, raw: String) {
         try {
             val result = JSONObject(raw)
-            val stage = result.optString("stage", if (action == "search") "SEARCH" else "YTDLP_EXTRACTION")
+            val stage = result.optString("stage", if (action == "search") "SEARCH" else "INNERTUBE_EXTRACTION")
             val success = result.optBoolean("success", false)
             val code = result.optString("code", "")
             val format = result.optString("ext", result.optString("format", ""))

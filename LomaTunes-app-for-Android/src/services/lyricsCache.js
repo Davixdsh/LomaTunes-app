@@ -1,14 +1,20 @@
 /**
- * Local lyrics cache (AsyncStorage). Split from lyricsService; the
- * storage key, TTLs, alias migration and stale-entry revalidation are
- * unchanged. The cache is disposable and shared between profiles.
+ * Local lyrics cache (AsyncStorage). Split from lyricsService; TTLs,
+ * alias migration and stale-entry revalidation are unchanged, and the
+ * storage key is versioned when the provider hierarchy changes. The
+ * cache is disposable and shared between profiles.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { cleanArtistName, cleanNormalizedArtistKey } from './artistService';
-import { parseTtmlTime } from './lyricsEngine';
+import { parseTtmlTime, isQqOrigin } from './lyricsEngine';
 
-const STORAGE_KEY = '@loma_lyrics_cache_v2';
+// v4: provider hierarchy corrected (Davi, 2026-12-29: LyricsPlus >
+// LRC.RED > Better Lyrics > LiriQo > LRCLIB, granularity first);
+// entries cached under the old LRCLIB-before-LiriQo order would keep
+// serving the previous winner for the 30-day TTL. The cache is
+// disposable; approved lyrics live elsewhere.
+const STORAGE_KEY = '@loma_lyrics_cache_v4';
 const CACHE_MAX_ENTRIES = 400;
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 // 1. Negative cache reduced to 15 minutes (it was too long before)
@@ -88,6 +94,13 @@ export function readCache(key) {
   // Pre-engine entries lack provider/syncLevel/attribution and hid both the
   // source credit and karaoke segments; treat them as a miss.
   const v = entry.value;
+  // QQ-origin lyrics cached before Davi's refusal rule (2026-12-29)
+  // are invalidated and refetched from the next provider.
+  if (v && isQqOrigin(v)) {
+    console.log(`[LYRICS] QQ-origin cache entry invalidated provider=${v.provider || ''}`);
+    delete memoryCache[key];
+    return null;
+  }
   if (!v || !v.provider || !v.syncLevel || !v.attribution?.name) {
     delete memoryCache[key];
     return null;
@@ -123,7 +136,8 @@ export function readCache(key) {
   // the survivor of a transient LRC.RED failure; revalidate instead of
   // serving it for 30 days when a word/syllable lyric may exist.
   if ((v.syncLevel === 'line' || v.syncLevel === 'plain') &&
-      v.provider !== 'lrc.red' && (v.isrc || v.coverUrl)) {
+      v.provider !== 'lrc.red' && v.provider !== 'lyricsplus' &&
+      (v.isrc || v.coverUrl)) {
     delete memoryCache[key];
     return null;
   }
@@ -134,6 +148,8 @@ export async function clearLyricsCacheEntries() {
   memoryCache = {};
   await AsyncStorage.removeItem(STORAGE_KEY);
   await AsyncStorage.removeItem('@loma_lyrics_cache_v1');
+  await AsyncStorage.removeItem('@loma_lyrics_cache_v2');
+  await AsyncStorage.removeItem('@loma_lyrics_cache_v3');
   return { success: true };
 }
 

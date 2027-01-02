@@ -1,10 +1,11 @@
 #pragma once
 // Single native playback contract shared by the TurboModule and
-// the Fabric video component. Audio runs on one MediaPlayer;
-// the videoclip runs on WebVideoEngine (WebView2/Chromium,
-// isolated processes, progressive MP4 only) because Media
-// Foundation rejected the clip stream even as H.264 720p
-// (0.5.7) after the 0.5.6 shell collapse. Queue/position survive the flip through the aligned
+// the Fabric video component. Music audio runs on
+// LomaAudioEngine (Testing) / MediaPlayer (main); the
+// videoclip runs on NativeClipEngine (Davi 2026-12-30:
+// MediaPlayerElement image only, muted, + LomaAudioEngine
+// audio, synchronised with drift correction). Queue/position
+// survive the flip through the aligned
 // position computed by shared JS (utils/playbackAlignment) and
 // this one status/SMTC surface, whichever engine is active.
 #include <winrt/Microsoft.UI.Composition.h>
@@ -31,23 +32,45 @@ class PlayerEngine {
   // Callbacks receive status/button JSON. Set by the TurboModule; invoked
   // from MediaPlayer threads, so the module marshals to the JS dispatcher.
   void SetCallbacks(std::function<void(std::string)> onStatus,
-                    std::function<void(std::string)> onMediaButton);
+                    std::function<void(std::string)> onMediaButton,
+                    std::function<void(std::string)> onTransition = nullptr);
 
   // requestJson: {uri, headers{}, mediaType, mimeType, protocol, ext,
   //   shouldPlay, positionMs, volume, rate, muted,
   //   title, artist, album, artworkUrl}
   // Resolves with status JSON once opened, or status JSON with error set.
+  // Next load/unload op sequence. The counter lives on this
+  // singleton, next to m_latestOpSequence: a per-module counter
+  // restarted at 0 on every TurboModule re-Initialize (JS
+  // reload) while m_latestOpSequence persisted, so every fresh
+  // load/unload after a reload read as stale and was rejected.
+  uint64_t NextOpSequence() { return ++m_opSequence; }
+  // opSequence: claimed via NextOpSequence at JS call time
+  // (load/unload share one sequence) so detached worker
+  // threads cannot reorder a load after the unload that
+  // followed it. 0 = no sequence (internal callers).
   winrt::Windows::Foundation::IAsyncOperation<winrt::hstring> LoadAsync(
-      std::string requestJson);
+      std::string requestJson, uint64_t opSequence = 0);
   std::string Play();
   std::string Pause();
   std::string Stop();
-  std::string Unload();
+  std::string Unload(uint64_t opSequence = 0);
   std::string SeekTo(double positionMs);
   std::string SetVolume(double volume);
   std::string SetMuted(bool muted);
   std::string SetRate(double rate);
   std::string SetMetadata(std::string metadataJson);
+  // Transition bridge (LomaAudioEngine audio only; never
+  // MediaPlayer/NativeClipEngine). All resolve with status JSON
+  // carrying the "transition" object; events also stream via
+  // onTransition. prepareNext trackJson: {id|trackId, uri,
+  // headers{}, durationMs, generation, title, artist, album,
+  // artworkUrl}.
+  std::string SetTransitionMode(std::string mode, double crossfadeMs,
+                                std::string transitionId = {});
+  std::string PrepareNext(std::string trackJson);
+  std::string CancelPrepareNext();
+  std::string SkipToNext();
   std::string StatusJson(bool didJustFinish = false);
 
   // The one MediaPlayer, for the Fabric video view's MediaPlayerElement
@@ -63,10 +86,14 @@ class PlayerEngine {
                      std::wstring const& album, std::wstring const& artworkUrl);
   void UpdateTransportControls();
   void EmitStatus(bool didJustFinish = false);
-  // WebVideoEngine (clip) state changed: SMTC + status emit.
-  void OnWebVideoStatus(bool ended);
-  std::string WebStatusJson(bool didJustFinish = false);
-  bool WebActive();
+  // NativeClipEngine (clip) state changed: SMTC + status emit.
+  void OnClipStatus(bool ended);
+  std::string ClipStatusJson(bool didJustFinish = false);
+  bool ClipActive();
+  // LomaAudioEngine (Testing opt-in audio) status/SMTC surface.
+  std::string EngineStatusJson(bool didJustFinish = false);
+  bool AudioEngineActive();
+  std::string EngineNotLoadedJson();
   void Fail(std::string code, std::string message, int httpStatus = 0,
             uint64_t generation = 0);
 
@@ -84,6 +111,14 @@ class PlayerEngine {
   winrt::Windows::Media::Core::MediaSource m_loadedSource{nullptr};
   std::function<void(std::string)> m_onStatus;
   std::function<void(std::string)> m_onMediaButton;
+  std::function<void(std::string)> m_onTransition;
+  // SMTC metadata for the prepared next track, applied when a
+  // transition completes so transport controls name the track
+  // that is actually playing.
+  std::wstring m_nextTitle;
+  std::wstring m_nextArtist;
+  std::wstring m_nextAlbum;
+  std::wstring m_nextArtworkUrl;
   std::string m_uri;
   std::string m_mediaType = "audio";
   std::string m_error;
@@ -101,13 +136,17 @@ class PlayerEngine {
   // failure stages stay attached to the error status JS receives.
   std::string m_lastFailureLog;
   bool m_loaded = false;
-  bool m_webVideoActive = false;
+  bool m_clipActive = false;
+  bool m_audioEngineActive = false;
   bool m_shouldPlay = false;
   double m_pendingPositionMs = -1;
   uint64_t m_generation = 0;
   uint64_t m_pendingGeneration = 0;
   uint64_t m_loadedGeneration = 0;
   uint64_t m_clientGeneration = 0;
+  uint64_t m_latestOpSequence = 0;
+  // Monotonic for the process lifetime (see NextOpSequence).
+  std::atomic<uint64_t> m_opSequence{0};
   std::string m_lastEmittedStatus;
   int64_t m_lastEmitMs = 0;
   int64_t m_lastTransportMs = 0;

@@ -2,7 +2,7 @@
  * App.js - LomaTunes Windows
  *
  * Same structure as LomaTunes-app-for-Android/App.js (the official
- * interface reference): Firebase init, dark theme, MainTabs with the
+ * interface reference): dark theme, MainTabs with the
  * original TopTabBar over Home/Search/Library/Profile, and Player/Auth
  * presented as modals over Main. Every screen/component/hook/style is
  * imported directly from the Android src through Metro watchFolders —
@@ -19,7 +19,8 @@
  * Profile buttons for them stay hidden (ProfileActions checks
  * NativeModules). Their absence never blocks the other screens.
  */
-import React, {useCallback, useEffect, useRef, useState} from 'react';
+import React, {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react';
+import {Animated} from 'react-native';
 import {
   Dimensions,
   PixelRatio,
@@ -27,27 +28,37 @@ import {
   StatusBar,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {
   DarkTheme,
   NavigationContainer,
+  useFocusEffect,
   useNavigationContainerRef,
 } from '@react-navigation/native';
 import {SafeAreaProvider} from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-import {initializeFirebase} from '../../LomaTunes-app-for-Android/src/config/firebase';
 import {startupCacheCheck} from '../../LomaTunes-app-for-Android/src/services/cacheMaintenanceService';
 import {refreshImportedPlaylists} from '../../LomaTunes-app-for-Android/src/services/playlistImport';
 import {loadProfiles, onProfileChange} from '../../LomaTunes-app-for-Android/src/services/profileService';
 import {notifyYouTubeAccountChanged} from '../../LomaTunes-app-for-Android/src/services/youtubeAccountService';
 import {getNowPlayingTrack, onPlaybackStatusChange, stopAudio} from '../../LomaTunes-app-for-Android/src/services/mediaService';
-import {logEvent} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
+import {logEvent, setDiagnosticsAppInfo} from '../../LomaTunes-app-for-Android/src/services/diagnosticsService';
 import {hideMiniPlayer, clearPlayerSession} from '../../LomaTunes-app-for-Android/src/services/miniPlayerService';
 import ProfilePickerScreen from '../../LomaTunes-app-for-Android/src/screens/ProfilePicker';
-import {clearCacheAfterInstall} from './services/updateCacheClear.cjs';
+import {clearCacheAfterInstall, installerBaseVersion} from './services/updateCacheClear.cjs';
+import {ackHotUpdateBoot, restartForHotUpdate} from './adapters/hotUpdate.windows';
+import appIdentity from './appIdentity.json';
 import {version as appVersion} from '../package.json';
+
+setDiagnosticsAppInfo({
+  version: appIdentity?.testing && appIdentity?.versionDisplay
+    ? appIdentity.versionDisplay : appVersion,
+  variant: appIdentity?.testing ? 'Testing' : 'principal',
+  platform: 'Windows',
+});
 
 // Screens (shared Android implementation, imported directly)
 import AuthScreen from '../../LomaTunes-app-for-Android/src/screens/AuthScreen';
@@ -56,6 +67,8 @@ import SearchScreen from '../../LomaTunes-app-for-Android/src/screens/Search';
 import PlayerScreen from '../../LomaTunes-app-for-Android/src/screens/Player';
 import LibraryScreen from '../../LomaTunes-app-for-Android/src/screens/Library';
 import PlaylistDetailScreen from '../../LomaTunes-app-for-Android/src/screens/PlaylistDetail';
+import ArtistScreen from '../../LomaTunes-app-for-Android/src/screens/Artist';
+import ArtistSectionScreen from '../../LomaTunes-app-for-Android/src/screens/ArtistSection';
 import ProfileScreen from '../../LomaTunes-app-for-Android/src/screens/Profile';
 import DataManagementScreen from '../../LomaTunes-app-for-Android/src/screens/DataManagement';
 import LogsScreen from '../../LomaTunes-app-for-Android/src/screens/Logs';
@@ -68,6 +81,8 @@ import NowPlayingBar, {
   NOW_PLAYING_BAR_HEIGHT,
 } from '../../LomaTunes-app-for-Android/src/components/NowPlayingBar';
 import FocusManager from '../../LomaTunes-app-for-Android/src/native/FocusManager';
+import {getAdaptiveLayout} from '../../LomaTunes-app-for-Android/src/utils/adaptiveLayout';
+import useMeasuredDimensions from '../../LomaTunes-app-for-Android/src/components/useMeasuredDimensions';
 
 import {
   createWindowsStackNavigator,
@@ -77,12 +92,17 @@ import {shouldShowNowPlayingBar} from './navigation/nowPlayingBarLayout.cjs';
 import NativeLomaTunesHomeScroll from './specs/NativeLomaTunesHomeScroll';
 import {getPythonStatus, youtubeAuthSetProfile} from './adapters/YtDlpBridge.windows';
 import {
+  isUpdatePromptOpen, onUpdatePromptOpenChange,
+} from '../../LomaTunes-app-for-Android/src/services/updatePromptPolicy';
+import {
   getPlayerSession,
   onMediaButton,
   setPlayerVolume,
   togglePlayerMute,
 } from './adapters/expo-av.windows';
+import PlayerVideoView from './adapters/PlayerVideoView.windows';
 
+const RootLayoutContext = createContext(null);
 const Tab = createWindowsTabNavigator();
 const Stack = createWindowsStackNavigator();
 
@@ -129,22 +149,73 @@ function PlayerRoute({navigation, route}) {
 }
 
 // Main Tab Navigator with a top bar (same structure as Android)
-function MainTabs() {
+function MainTabs({navigation}) {
+  const windowDimensions = useWindowDimensions();
+  const measured = useMeasuredDimensions();
+  const width = measured.width > 0 ? measured.width : windowDimensions.width;
+  const height = measured.height > 0 ? measured.height : windowDimensions.height;
+  const rootLayout = useContext(RootLayoutContext);
+  const layout = rootLayout || getAdaptiveLayout(width, height, {platformOS: 'windows'});
+  const bottomNav = layout.navPosition === 'bottom';
+  const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
+  const hasTrackRef = useRef(hasTrack);
+  const syncHasTrack = useCallback(() => {
+    const next = !!getNowPlayingTrack();
+    if (next !== hasTrackRef.current) {
+      hasTrackRef.current = next;
+      setHasTrack(next);
+    }
+  }, []);
+  useEffect(() => onPlaybackStatusChange(syncHasTrack), [syncHasTrack]);
+  // Update pop-up is modal over Home; the tab bar is a scene
+  // sibling, so it disables itself while the pop-up is open.
+  const [promptOpen, setPromptOpen] = useState(isUpdatePromptOpen());
+  useEffect(() => onUpdatePromptOpenChange(setPromptOpen), []);
+  useFocusEffect(useCallback(() => {
+    syncHasTrack();
+  }, [syncHasTrack]));
   return (
+    <View style={styles.root} onLayout={measured.onLayout}>
     <Tab.Navigator
-      tabBar={props => <TopTabBar {...props} />}
+      tabBar={props => (
+        <View pointerEvents={promptOpen ? 'none' : 'box-none'}
+          style={styles.tabBarGate}>
+          <TopTabBar {...props} bottomNavOverride={bottomNav} />
+        </View>
+      )}
+      // Phone-like: true in-flow column inside the tab navigator
+      // (scene, now-playing accessory, tab strip wrapper). The
+      // 0.4.29 negative-margin overlay slot painted grey with no
+      // cover/title/artist over the opaque main scene; in flow
+      // the bar cannot be covered and the tabs stay clickable
+      // inside their ancestors. Wide: no accessory, no wrapper,
+      // the global slot below navigation keeps the bar.
+      bottomAccessory={bottomNav && hasTrack ? (
+        <View style={styles.nowPlayingBarAccessory}
+          pointerEvents={promptOpen ? 'none' : 'auto'}>
+          <NowPlayingBar navigation={navigation} routeName="Main" />
+        </View>
+      ) : null}
+      bottomBarHeight={bottomNav ? layout.navHeight : 0}
       screenOptions={{
         headerShown: false,
         // The default bottom-tabs slot becomes a transparent full-screen
         // layer; TopTabBar draws the menu at the top.
         tabBarStyle: styles.tabBarSlot,
       }}
-      sceneContainerStyle={styles.mainScene}>
+      sceneContainerStyle={[
+        styles.mainScene,
+        // Phone-like has no top bar to reserve padding for; the
+        // in-flow column below the scene reserves bar + tabs, so
+        // the scene itself reserves nothing at the bottom.
+        bottomNav ? {paddingTop: 0} : null,
+      ]}>
       <Tab.Screen name="Home" component={HomeScreen} />
       <Tab.Screen name="Search" component={SearchScreen} />
       <Tab.Screen name="Library" component={LibraryScreen} />
       <Tab.Screen name="Profile" component={ProfileScreen} />
     </Tab.Navigator>
+    </View>
   );
 }
 
@@ -155,6 +226,115 @@ function BarredScene({component: Component, ...props}) {
   return (
     <View style={styles.root}>
       <Component {...props} />
+    </View>
+  );
+}
+
+// CI synthetic-clip harness (Testing only, F8): a local
+// generated clip (moving colour video leg + tone audio leg
+// under the app data dir ci-synthetic\) through the REAL
+// modal scene + PlayerVideoView + native clip route, so CI
+// can prove pixels, motion, click-wakes-HUD and measured
+// A/V drift without YouTube antibot. No visible button.
+function CiVideoHarness({navigation}) {
+  const videoRef = useRef(null);
+  const pendingRef = useRef(null);
+  const generationRef = useRef(1);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const controlsVisibleRef = useRef(true);
+  const hudOpacity = useRef(new Animated.Value(1)).current;
+  const hideTimer = useRef(null);
+  const statusHandlerRef = useRef(() => {});
+  const ciStartedRef = useRef(false);
+  statusHandlerRef.current = status => {
+    if (!ciStartedRef.current && status?.isLoaded &&
+        status?.firstFrameReady && status?.surfaceVisible) {
+      ciStartedRef.current = true;
+      videoRef.current?.playAsync?.().catch(() => {});
+    }
+    console.log(
+      `ci-clip status route=${status?.clipRoute || ''} ` +
+      `firstFrame=${status?.firstFrameReady === true} ` +
+      `surface=${status?.surfaceVisible === true} ` +
+      `frames=${status?.presentedFrames} ` +
+      `driftMs=${status?.driftMs} pos=${status?.positionMillis} ` +
+      `playing=${status?.isPlaying === true} ` +
+      `audioUnavailable=${status?.audioUnavailable === true}`);
+  };
+  const armHide = useCallback(() => {
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      controlsVisibleRef.current = false;
+      setControlsVisible(false);
+      console.log('ci-clip hud hidden');
+    }, 3500);
+  }, []);
+  const showControls = useCallback(() => {
+    controlsVisibleRef.current = true;
+    setControlsVisible(true);
+    console.log('ci-clip hud shown');
+    armHide();
+  }, [armHide]);
+  useEffect(() => { armHide(); }, [armHide]);
+  const {height} = useWindowDimensions();
+  const source = {
+    uri: 'loma-ci:clip-video.mp4',
+    dashManifest: 'ci-synthetic',
+    // Image leg goes through the REAL remote route (probe +
+    // HttpRangeStream + CreateFromStream) against the CI
+    // range server serving a fragmented MP4 shaped like a
+    // DASH 137 leg. The local-file route masked the
+    // E_NOINTERFACE open failure on Davi's machine.
+    dashVideoUrl: 'http://127.0.0.1:18765/clip-frag.mp4',
+    dashAudioUrl: 'loma-ci:clip-audio.m4a',
+    dashVideoHeaders: {'User-Agent': 'LomaTunes-CI'},
+    dashAudioHeaders: {},
+    mediaType: 'video',
+    ext: 'mp4',
+    loadGeneration: 1,
+    initialPositionMillis: 0,
+    trackId: 'ci-synthetic',
+    title: 'CI synthetic clip',
+  };
+  return (
+    <View style={styles.root}>
+      <PlayerVideoView
+        videoSource={source}
+        videoRef={videoRef}
+        pendingVideoLoadRef={pendingRef}
+        loadGenerationRef={generationRef}
+        statusHandlerRef={statusHandlerRef}
+        controlsVisible={controlsVisible}
+        controlsVisibleRef={controlsVisibleRef}
+        showControls={showControls}
+        hudOpacity={hudOpacity}
+        videoHudMaxHeight={Math.max(0, height - 52)}
+        screenHeight={height}
+        currentTrack={{title: 'CI HUD synthetic clip',
+          artist: 'LomaTunes CI', artworkUrl: null}}
+        playbackErrorPanel={null}
+        upcomingQueue={[]}
+        videoQueueList={null}
+        readiness={null}
+        progressBar={<View />}
+        isPlaying
+        togglePlayPause={() => console.log('ci-clip hud button')}
+        next={() => console.log('ci-clip hud button')}
+        previous={() => {}}
+        handleMediaTypeChange={() => {}}
+        showMediaToggle={false}
+        mediaType="video"
+        isLoading={false}
+        touchVisibleControls={showControls}
+        addToPlaylistControl={null}
+        musicPreferencesControl={null}
+        preferencesModal={null}
+        playerSettingsMenu={null}
+        showAddToPlaylist={false}
+        closeAddToPlaylist={() => {}}
+        autoLyrics={null}
+        navigation={navigation}
+      />
     </View>
   );
 }
@@ -170,6 +350,7 @@ function AppNavigator() {
   const onRootLayout = useCallback(event => {
     const {width, height} = event?.nativeEvent?.layout || {};
     if (!width || !height) return;
+    setRootSize(previous => (previous.width === width && previous.height === height ? previous : {width, height}));
     const line =
       `root layout dip=${Math.round(width)}x${Math.round(height)} ` +
       `scale=${PixelRatio.get()}`;
@@ -197,15 +378,24 @@ function AppNavigator() {
     }
   }, []);
   const [currentRoute, setCurrentRoute] = useState(null);
+  const [rootSize, setRootSize] = useState({width: 0, height: 0});
   const [hasTrack, setHasTrack] = useState(() => !!getNowPlayingTrack());
   const routeRef = useRef(null);
 
   // Boolean identity only: status samples can arrive every 50ms for
   // karaoke, but this state changes only when a track appears or is
   // explicitly stopped, so the shell does not re-render while playing.
+  const hasTrackRef = useRef(hasTrack);
+  const syncHasTrack = useCallback(() => {
+    const next = !!getNowPlayingTrack();
+    if (next !== hasTrackRef.current) {
+      hasTrackRef.current = next;
+      setHasTrack(next);
+    }
+  }, []);
   useEffect(
-    () => onPlaybackStatusChange(() => setHasTrack(!!getNowPlayingTrack())),
-    [],
+    () => onPlaybackStatusChange(syncHasTrack),
+    [syncHasTrack],
   );
 
   const updateCurrentRoute = useCallback(() => {
@@ -218,8 +408,8 @@ function AppNavigator() {
     // Leaving the Player may not emit a playback status (paused
     // track, video failure, remembered identity): sync the bar's
     // presence once from the live identity on every route change.
-    setHasTrack(!!getNowPlayingTrack());
-  }, [navigationRef]);
+    syncHasTrack();
+  }, [navigationRef, syncHasTrack]);
 
   // Native wheel forwarding is armed only on the Home route;
   // every other screen keeps the default wheel behavior.
@@ -258,6 +448,35 @@ function AppNavigator() {
       return false;
     };
     const editingText = global.__lomaTextInputFocused === true;
+    // CI fade proof (Testing only, no visible button): F9 reveals a
+    // synthetic cover through the real LomaMix lead layers so frame
+    // captures can prove the blend. Main builds ignore it entirely.
+    if (key === 'F9' && appIdentity?.testing === true) {
+      global.__lomamixStartProof?.();
+      return;
+    }
+    // CI restart proof (Testing only): F10 exercises the real native
+    // relaunch the updater performs by itself after applying.
+    if (key === 'F10' && appIdentity?.testing === true) {
+      restartForHotUpdate().catch(() => {});
+      return;
+    }
+    // CI synthetic clip harness (Testing only): F8 opens the
+    // modal harness screen; pixel/sync proof in check-ui.
+    if (key === 'F8' && appIdentity?.testing === true) {
+      navigationRef.navigate('CiVideoHarness');
+      return;
+    }
+    // CI tab proof (Testing only): after the clip island
+    // unmounts the runner UIA tree empties, so check-ui
+    // reaches Library/Profile by key instead of tab click.
+    if ((key === 'F6' || key === 'F7')
+        && appIdentity?.testing === true) {
+      navigationRef.navigate('Main', {
+        screen: key === 'F6' ? 'Library' : 'Profile',
+      });
+      return;
+    }
     const direction = {
       ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
     }[key];
@@ -314,6 +533,15 @@ function AppNavigator() {
     } else if (routeName === 'Player' && key.toLowerCase() === 'p') {
       revealIfHidden();
       controls?.previous?.();
+    } else if (routeName === 'Player' && !editingText
+        && key.toLowerCase() === 'v') {
+      // Flip audio<->videoclipe at any moment: the exit from
+      // clip mode must not depend on the HUD appearing
+      // (Davi 0.4.145: clip showed, click never woke the UI,
+      // no way out until the track ended). Esc closes the
+      // Player, N is next, V flips back to studio audio.
+      revealIfHidden();
+      controls?.flipMediaType?.();
     }
   }, [navigationRef]);
 
@@ -332,6 +560,12 @@ function AppNavigator() {
     }
   }, []);
 
+  const rootLayout = getAdaptiveLayout(rootSize.width, rootSize.height, {platformOS: 'windows'});
+  const phoneLike = rootLayout.navPosition === 'bottom';
+  const showBar = shouldShowNowPlayingBar(currentRoute, hasTrack);
+  const isMainRoute = ['Main', 'Home', 'Search', 'Library', 'Profile']
+    .includes(currentRoute);
+
   return (
     <View
       ref={rootRef}
@@ -346,10 +580,12 @@ function AppNavigator() {
         {code: 'MediaPlayPause'}, {code: 'MediaTrackNext'},
         {code: 'MediaTrackPrevious'}, {code: 'BrowserBack'},
         {code: 'KeyK'}, {code: 'KeyN'}, {code: 'KeyP'}, {code: 'KeyM'},
+        {code: 'KeyV'},
         {code: 'PageUp'}, {code: 'PageDown'}, {code: 'Home'}, {code: 'End'},
-        {code: 'Equal'}, {code: 'Minus'},
+        {code: 'Equal'}, {code: 'Minus'}, {code: 'F6'}, {code: 'F7'}, {code: 'F8'}, {code: 'F9'}, {code: 'F10'},
       ]}
       onPointerDown={handlePointerDown}>
+      <RootLayoutContext.Provider value={rootSize.width ? rootLayout : null}>
       <NavigationContainer
         ref={navigationRef}
         theme={darkTheme}
@@ -373,9 +609,23 @@ function AppNavigator() {
             <Stack.Screen name="PlaylistDetail">
               {props => <BarredScene component={PlaylistDetailScreen} {...props} />}
             </Stack.Screen>
+            <Stack.Screen name="Artist">
+              {props => <BarredScene component={ArtistScreen} {...props} />}
+            </Stack.Screen>
+            <Stack.Screen name="ArtistSection">
+              {props => <BarredScene component={ArtistSectionScreen} {...props} />}
+            </Stack.Screen>
             <Stack.Screen
               name="Player"
               component={PlayerRoute}
+              options={{
+                presentation: 'modal',
+                animation: 'slide_from_bottom',
+              }}
+            />
+            <Stack.Screen
+              name="CiVideoHarness"
+              component={CiVideoHarness}
               options={{
                 presentation: 'modal',
                 animation: 'slide_from_bottom',
@@ -393,32 +643,35 @@ function AppNavigator() {
         </View>
 
         {/* Bottom now-playing bar in flow below navigation, not an
-            absolute overlay over it. The global overlay painted on
-            playlist/logs/data (Main hidden) but not on the main
-            tabs, whose opaque scene/TopTabBar layers covered it in
-            Fabric/RNW despite zIndex. In flow it cannot be covered
-            and its slot is the exact space reservation. */}
-        {shouldShowNowPlayingBar(currentRoute, hasTrack) ? (
+            absolute overlay over it. Wide main and every secondary
+            route keep this global slot. Phone-like main is the
+            exception: its bar is the in-flow accessory inside the
+            tab navigator (scene, bar, tabs), so this slot must
+            not also render there -- the 0.4.29 negative-margin
+            overlap painted grey over the opaque main scene. */}
+        {showBar && !(phoneLike && isMainRoute) ? (
           <View style={styles.nowPlayingBarSlot}>
             <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
           </View>
         ) : null}
+        {/* Update pop-up over Home only, last inside the
+            NavigationContainer like the Android frame. Mounted
+            after/outside it (0.4.106Testing) the overlay took
+            every touch but painted under the navigation surface:
+            Davi 2026-12-30 got an invisible modal blocking the
+            whole screen and random clicks hit Atualizar agora. */}
       </NavigationContainer>
+      </RootLayoutContext.Provider>
     </View>
   );
 }
 
 export default function App() {
-  // Firebase is initialized synchronously on the first render, before
-  // any screen mounts and calls getCurrentUser(). The app is not blocked
-  // behind a login screen: Home is the first page shown. Without the
-  // EXPO_PUBLIC_* configuration in the Windows bundle, initializeFirebase
-  // degrades to guest mode and the screens show their real
-  // error/empty states — no screen is blocked by an unavailable backend.
-  const [firebaseReady] = useState(() => {
-    initializeFirebase();
-    return true;
-  });
+  // Hot update boot ack (Testing only): JS mounted successfully, so an
+  // applied update is good and must not auto-roll back next launch.
+  useEffect(() => { ackHotUpdateBoot(); }, []);
+  // The app is not blocked behind a login screen: Home is the first
+  // page shown, on local data; Google login is optional in Profile.
   const [updateCacheReady, setUpdateCacheReady] = useState(false);
   // Local profiles: with two or more, "Quem está ouvindo?" comes
   // before the main menu; with one, Home opens directly. Switching
@@ -463,13 +716,14 @@ export default function App() {
   }, []);
 
   // A newly installed version clears disposable cache before any screen
-  // can read it. This is an allowlist (lyrics/Home/identification/media
+  // can read it. This is an allowlist (lyrics/identification/media
   // registry); playlists, favorites, history, account, settings,
   // downloads and user-approved lyrics in AsyncStorage are preserved.
   // If clearing fails, open normally and retry on the next launch.
   useEffect(() => {
     let cancelled = false;
-    clearCacheAfterInstall(AsyncStorage, appVersion)
+    clearCacheAfterInstall(AsyncStorage,
+      installerBaseVersion(appIdentity, appVersion))
       .then(result => {
         console.log(
           `Update cache clear: version=${result.version} ` +
@@ -527,7 +781,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [updateCacheReady, profileGate.chosen, profileGate.activeId]);
 
-  if (!firebaseReady || !updateCacheReady || !profileGate.ready) {
+  if (!updateCacheReady || !profileGate.ready) {
     return <View style={styles.root} />;
   }
 
@@ -566,11 +820,22 @@ const darkTheme = {
 
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: '#121212'},
-  navigationArea: {flex: 1, backgroundColor: '#121212'},
+  // No background: ancestor of the Player modal/island; the
+  // root View paints #121212 (grey-clip composition audit).
+  navigationArea: {flex: 1},
   nowPlayingBarSlot: {
     height: NOW_PLAYING_BAR_HEIGHT,
     backgroundColor: '#1f1f1f',
   },
+  // Phone-like main accessory inside the tab navigator column:
+  // exactly the bar height, in flow between scene and tabs.
+  // No negative margins anywhere: every layer stays inside its
+  // ancestors' bounds, where Fabric paints and hit-tests it.
+  nowPlayingBarAccessory: {
+    height: NOW_PLAYING_BAR_HEIGHT,
+    backgroundColor: '#1f1f1f',
+  },
+  tabBarGate: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0},
   tabBarSlot: {
     position: 'absolute',
     height: 0,

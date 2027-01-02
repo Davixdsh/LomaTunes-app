@@ -119,6 +119,46 @@ fi
 echo "Versão atual: $CURRENT_VERSION"
 
 # ==========================================================
+# CHOOSE APK VARIANT
+# ==========================================================
+
+BUILD_VARIANT=""
+BUILD_VARIANT_LABEL=""
+GRADLE_ARGS=()
+
+while [ -z "$BUILD_VARIANT" ]; do
+    echo ""
+    echo "Qual APK você quer gerar?"
+    echo "  1) Normal"
+    echo "  2) Testing (LomaAudioEngine + Crossfade nativo)"
+    printf "Escolha 1 ou 2: "
+
+    if ! read -r BUILD_CHOICE; then
+        echo ""
+        echo "❌ Nenhuma variante escolhida. APK não gerado."
+        exit 1
+    fi
+
+    case "$BUILD_CHOICE" in
+        1|normal|Normal|NORMAL)
+            BUILD_VARIANT="normal"
+            BUILD_VARIANT_LABEL="Normal"
+            ;;
+        2|testing|Testing|TESTING)
+            BUILD_VARIANT="testing"
+            BUILD_VARIANT_LABEL="Testing"
+            GRADLE_ARGS=("-PlomaAudioEngineTesting=true")
+            ;;
+        *)
+            echo "Opção inválida. Digite 1 para Normal ou 2 para Testing."
+            ;;
+    esac
+done
+
+echo ""
+echo "✅ Variante escolhida: $BUILD_VARIANT_LABEL"
+
+# ==========================================================
 # UPDATE VERSION
 # ==========================================================
 
@@ -193,6 +233,7 @@ echo "🏗️ Iniciando compilação local do APK (Gradle)..."
 echo ""
 echo "Versão: $NEW_VERSION"
 echo "Version Code: $NEW_VERSION_CODE"
+echo "Variante: $BUILD_VARIANT_LABEL"
 echo ""
 
 # ==========================================================
@@ -397,8 +438,8 @@ echo "🚧 Parando daemons antigos do Gradle (para garantir o ambiente correto).
 (cd android && ./gradlew --stop >/dev/null 2>&1 || true)
 
 echo ""
-echo "🚧 Rodando: ./gradlew :app:assembleRelease"
-(cd android && ./gradlew :app:assembleRelease) || {
+echo "🚧 Rodando: ./gradlew :app:assembleRelease ${GRADLE_ARGS[*]}"
+(cd android && ./gradlew :app:assembleRelease "${GRADLE_ARGS[@]}") || {
     echo ""
     echo "❌ O build local falhou."
     exit 1
@@ -419,14 +460,101 @@ if [ ! -f "$LOCAL_APK" ]; then
     exit 1
 fi
 
-APK_FILE="$APK_DIR/LomaTunes-v$NEW_VERSION.apk"
+if [ "$BUILD_VARIANT" = "testing" ]; then
+    APK_FILE="$APK_DIR/LomaTunes-v$NEW_VERSION-Testing.apk"
+else
+    APK_FILE="$APK_DIR/LomaTunes-v$NEW_VERSION.apk"
+fi
 
 cp "$LOCAL_APK" "$APK_FILE"
+APK_BASENAME=$(basename "$APK_FILE")
 
 echo ""
 echo "✅ APK gerado:"
 echo "$APK_FILE"
 
+# ==========================================================
+# PUBLISH FOR ANDROID "VERIFICAR ATUALIZAÇÕES" (OPTIONAL)
+# ==========================================================
+# The app reads manifest-<variant>.json from the fixed apkupdate
+# branch on GitHub and downloads the APK next to it, hash
+# checked, before opening the system installer. Publishing
+# replaces that branch with a single commit holding the latest
+# APK of each variant, so history never accumulates old APKs.
+# Failure here never undoes the generated APK.
+
+publish_apk_update() {
+    local sha256 size manifest_name tmpdir remote_url
+    sha256=$(sha256sum "$APK_FILE" | awk '{print $1}')
+    size=$(stat -c%s "$APK_FILE")
+    manifest_name="manifest-$BUILD_VARIANT.json"
+    remote_url=$(git -C .. remote get-url origin 2>/dev/null || true)
+    if [ -z "$remote_url" ]; then
+        echo "⚠️  Sem remote git: atualização do Android não publicada."
+        return 1
+    fi
+    tmpdir=$(mktemp -d)
+    if git clone --quiet --depth 1 --branch apkupdate \
+            "$remote_url" "$tmpdir/repo" 2>/dev/null; then
+        echo "✅ Branch apkupdate encontrada; atualizando a variante $BUILD_VARIANT_LABEL."
+    else
+        echo "ℹ️  Branch apkupdate ainda não existe; criando."
+        mkdir -p "$tmpdir/repo"
+        git -C "$tmpdir/repo" init --quiet -b apkupdate
+        git -C "$tmpdir/repo" remote add origin "$remote_url"
+    fi
+    # Drop this variant's previous APK; the other variant stays.
+    if [ "$BUILD_VARIANT" = "testing" ]; then
+        rm -f "$tmpdir/repo"/LomaTunes-v*-Testing.apk
+    else
+        for old in "$tmpdir/repo"/LomaTunes-v*.apk; do
+            case "$old" in *-Testing.apk) ;; *) rm -f "$old" ;; esac
+        done
+    fi
+    cp "$APK_FILE" "$tmpdir/repo/$APK_BASENAME"
+    jq -n \
+        --arg variant "$BUILD_VARIANT" \
+        --arg version "$NEW_VERSION" \
+        --argjson versionCode "$NEW_VERSION_CODE" \
+        --arg file "$APK_BASENAME" \
+        --arg sha256 "$sha256" \
+        --argjson size "$size" \
+        '{format: 1, variant: $variant, version: $version,
+          versionCode: $versionCode, file: $file,
+          sha256: $sha256, size: $size}' \
+        > "$tmpdir/repo/$manifest_name"
+    git -C "$tmpdir/repo" add -A
+    git -C "$tmpdir/repo" \
+        -c user.name="$(git -C .. config user.name || echo Davixdsh)" \
+        -c user.email="$(git -C .. config user.email || echo 232292695+Davixdsh@users.noreply.github.com)" \
+        commit --quiet --amend -m "apkupdate: LomaTunes v$NEW_VERSION $BUILD_VARIANT_LABEL" \
+        2>/dev/null || git -C "$tmpdir/repo" \
+        -c user.name="$(git -C .. config user.name || echo Davixdsh)" \
+        -c user.email="$(git -C .. config user.email || echo 232292695+Davixdsh@users.noreply.github.com)" \
+        commit --quiet -m "apkupdate: LomaTunes v$NEW_VERSION $BUILD_VARIANT_LABEL"
+    if git -C "$tmpdir/repo" push --quiet --force origin HEAD:apkupdate; then
+        echo "✅ Publicado no GitHub (branch apkupdate): $APK_BASENAME + $manifest_name"
+        echo "   O Verificar atualizações do Android já enxerga a v$NEW_VERSION."
+    else
+        echo "⚠️  Não consegui publicar no GitHub; o APK gerado continua válido."
+        rm -rf "$tmpdir"
+        return 1
+    fi
+    rm -rf "$tmpdir"
+}
+
+echo ""
+printf "Publicar no GitHub para o Verificar atualizações do Android? (s/n): "
+if read -r PUBLISH_CHOICE; then
+    case "$PUBLISH_CHOICE" in
+        s|S|sim|Sim|SIM)
+            publish_apk_update || true
+            ;;
+        *)
+            echo "ℹ️  Não publicado; o aplicativo não verá esta versão como atualização."
+            ;;
+    esac
+fi
 
 # ==========================================================
 # Google OAuth + Google Drive + Gmail
@@ -1020,7 +1148,7 @@ UPLOAD_RESPONSE=$(curl -sS \
     -X POST \
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name" \
     -H "Authorization: Bearer $GOOGLE_ACCESS_TOKEN" \
-    -F "metadata={\"name\":\"LomaTunes-v${NEW_VERSION}.apk\",\"mimeType\":\"application/vnd.android.package-archive\"};type=application/json;charset=UTF-8" \
+    -F "metadata={\"name\":\"${APK_BASENAME}\",\"mimeType\":\"application/vnd.android.package-archive\"};type=application/json;charset=UTF-8" \
     -F "file=@$APK_FILE;type=application/vnd.android.package-archive"
 )
 
@@ -1051,7 +1179,7 @@ echo "✅ APK ENVIADO PARA O GOOGLE DRIVE!"
 echo "=========================================="
 
 echo ""
-echo "📦 Arquivo: LomaTunes-v${NEW_VERSION}.apk"
+echo "📦 Arquivo: $APK_BASENAME"
 echo "🆔 ID: $FILE_ID"
 
 # ==========================================================
@@ -1112,7 +1240,7 @@ EMAIL_TEMP=$(mktemp)
 cat > "$EMAIL_TEMP" <<EOF
 From: LomaTunes <$EMAIL_REMETENTE>
 To: $EMAIL_DESTINO
-Subject: LomaTunes v$NEW_VERSION - Novo APK
+Subject: LomaTunes v$NEW_VERSION $BUILD_VARIANT_LABEL - Novo APK
 MIME-Version: 1.0
 Content-Type: text/html; charset="UTF-8"
 
@@ -1122,13 +1250,15 @@ Content-Type: text/html; charset="UTF-8"
 
 <p><strong>Version Code:</strong> $NEW_VERSION_CODE</p>
 
+<p><strong>Variante:</strong> $BUILD_VARIANT_LABEL</p>
+
 <p>Uma nova versão do aplicativo LomaTunes foi gerada com sucesso.</p>
 
 <p>O APK está disponível para download através do Google Drive:</p>
 
 <p>
 <a href="$APK_LINK">
-📥 Baixar LomaTunes v$NEW_VERSION
+📥 Baixar LomaTunes v$NEW_VERSION $BUILD_VARIANT_LABEL
 </a>
 </p>
 

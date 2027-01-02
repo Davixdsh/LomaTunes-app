@@ -20,8 +20,33 @@ export interface Spec extends TurboModule {
   setRate(rate: number): Promise<string>;
   setMetadata(metadataJson: string): Promise<string>;
   getStatus(): Promise<string>;
+  // Transition bridge (LomaAudioEngine audio, Testing identity).
+  // mode: 'off' | 'crossfade'. prepareNext trackJson:
+  // {id|trackId, uri, headers{}, durationMs, generation, title,
+  // artist, album, artworkUrl}. All resolve with status JSON
+  // carrying a "transition" object; onTransition streams that
+  // same object per transition event (dedupe by eventSeq).
+  setTransitionMode(
+    mode: string,
+    crossfadeMs: number,
+    // Crossfade audit correlation id (diagnostic only).
+    transitionId: string,
+  ): Promise<string>;
+  prepareNext(trackJson: string): Promise<string>;
+  cancelPrepareNext(): Promise<string>;
+  skipToNext(): Promise<string>;
+  // Anonymous PO token (Davi 2026-12-29): requestJson
+  // {profileId, videoId, loggedIn}. Logged-in profiles are
+  // refused natively (account route, no token generated);
+  // logged-out profiles mint in an isolated hidden WebView2
+  // with a per-profile user-data folder. Resolves JSON
+  // {success, token?, visitor?, code?, error?}; the token is
+  // never logged.
+  mintPoToken(requestJson: string): Promise<string>;
+  forgetPoTokenProfile(profileId: string): Promise<string>;
   readonly onPlaybackStatus: EventEmitter<string>;
   readonly onMediaButton: EventEmitter<string>;
+  readonly onTransition: EventEmitter<string>;
 }
 
 export default TurboModuleRegistry.get<Spec>('LomaTunesPlayer');

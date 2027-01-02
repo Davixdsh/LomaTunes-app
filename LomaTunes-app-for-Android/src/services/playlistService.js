@@ -23,6 +23,7 @@ import { recordRecommendationSignal } from './recommendationProfileService';
 import {
   getLocalPlaylistTrackCount,
   hasTrackInLocalPlaylist,
+  removeTrackFromLocalPlaylist,
 } from './playlistStore';
 
 /** Same document key used by MusicService for tracks. */
@@ -83,11 +84,10 @@ export async function addTrackToPlaylist(userId, playlistId, trackData) {
   if (!playlistId || !trackData) {
     return { success: false, error: 'Playlist ou música inválida.' };
   }
-  const duplicated = await isTrackInPlaylist(userId, playlistId, trackData);
-  if (duplicated) {
-    return { success: true, duplicated: true, playlistId };
-  }
-
+  // No early duplicate return: the store dedupes AND merges
+  // the incoming clip identity into the existing entry, so
+  // saving the clip version of a song already in the playlist
+  // as audio updates what the entry reopens.
   const result = await addToPlaylist(userId, playlistId, trackData);
   if (!result.duplicated) recordRecommendationSignal({ type: 'playlist', track: trackData });
   if (!result.success) return result;
@@ -117,6 +117,11 @@ export async function createPlaylistAndAddTrack(userId, name, trackData) {
   };
 }
 
+export async function removeTrackFromPlaylist(userId, playlistId, trackData) {
+  if (!playlistId || !trackData) return { success: false, error: 'Playlist ou música inválida.' };
+  return removeTrackFromLocalPlaylist(userId, playlistId, trackData);
+}
+
 /** Return a playlist's total tracks (local index summary). */
 export async function getPlaylistTrackCount(userId, playlistId) {
   try {
@@ -134,4 +139,5 @@ export default {
   addTrackToPlaylist,
   createPlaylistAndAddTrack,
   getPlaylistTrackCount,
+  removeTrackFromPlaylist,
 };

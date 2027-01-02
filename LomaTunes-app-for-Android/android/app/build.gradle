@@ -52,9 +52,25 @@ def enableProguardInReleaseBuilds = (findProperty('android.enableProguardInRelea
 def jscFlavor = 'org.webkit:android-jsc:+'
 
 def lomaKiosk = providers.gradleProperty("lomaKiosk").orElse("false").get().toBoolean()
+// LomaAudioEngine (Testing opt-in): native build only when Davi
+// explicitly builds with -PlomaAudioEngineTesting=true, so the
+// default APK build never compiles the engine or needs the NDK
+// CMake path. The JS toggle also stays hidden without it.
+def lomaAudioEngineTesting = providers.gradleProperty("lomaAudioEngineTesting").orElse("false").get().toBoolean()
 def kioskSigningValue = { String property ->
     def value = findProperty(property)?.toString()
     if (!value) throw new GradleException("Defina " + property + " no gradle.properties privado para assinar o quiosque.")
+    return value
+}
+// GitHub Actions APK (manual, Davi only): the signing key arrives
+// only through environment variables fed by repository secrets;
+// nothing is stored in the repo and values are never printed.
+// Without them (Davi's local apk-generate.sh) release keeps the
+// local debug.keystore signing exactly as before.
+def ciKeystorePath = System.getenv("LOMATUNES_ANDROID_KEYSTORE_PATH")
+def ciSigningValue = { String name ->
+    def value = System.getenv(name)
+    if (!value) throw new GradleException("Secret ausente para assinar o APK no Actions: " + name)
     return value
 }
 
@@ -75,6 +91,7 @@ android {
         applicationId (lomaKiosk ? 'com.lomatunes.app.box' : 'com.lomatunes.app')
         minSdkVersion (lomaKiosk ? 30 : rootProject.ext.minSdkVersion)
         buildConfigField "boolean", "LOMA_KIOSK", lomaKiosk.toString()
+        buildConfigField "boolean", "LOMA_AUDIO_ENGINE_TESTING", lomaAudioEngineTesting.toString()
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 67
         versionName "1.0.65"
@@ -99,24 +116,99 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        if (ciKeystorePath) {
+            releaseCi {
+                storeFile file(ciKeystorePath)
+                storePassword ciSigningValue("LOMATUNES_ANDROID_KEYSTORE_PASSWORD")
+                keyAlias ciSigningValue("LOMATUNES_ANDROID_KEY_ALIAS")
+                keyPassword ciSigningValue("LOMATUNES_ANDROID_KEY_PASSWORD")
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            signingConfig (lomaKiosk ? signingConfigs.kiosk : signingConfigs.debug)
+            signingConfig (lomaKiosk ? signingConfigs.kiosk
+                : ciKeystorePath ? signingConfigs.releaseCi
+                : signingConfigs.debug)
             shrinkResources (findProperty('android.enableShrinkResourcesInReleaseBuilds')?.toBoolean() ?: false)
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
             crunchPngs (findProperty('android.enablePngCrunchInReleaseBuilds')?.toBoolean() ?: true)
         }
     }
-    packagingOptions {
-        jniLibs {
-            useLegacyPackaging (findProperty('expo.useLegacyPackaging')?.toBoolean() ?: false)
+    if (lomaAudioEngineTesting) {
+        externalNativeBuild {
+            cmake {
+                path "src/main/cpp/CMakeLists.txt"
+                version "3.22.1"
+            }
+        }
+        defaultConfig {
+            externalNativeBuild {
+                cmake {
+                    cppFlags "-std=c++20"
+                    // The engine is C++20; without an explicit STL the
+                    // JNI library links against the system STL and
+                    // fails to load. Static avoids a second
+                    // libc++_shared.so beside React Native's.
+                    arguments "-DANDROID_STL=c++_static"
+                }
+            }
+        }
+        sourceSets {
+            main {
+                // Staged FFmpeg payload (libffmpeg.so launcher +
+                // libffmpegreal.so per ABI, tools/build-ffmpeg-
+                // android.sh). Testing only: the normal APK must
+                // not carry or extract it.
+                jniLibs.srcDirs += ['src/testing/jniLibs']
+                // FFmpeg license/notice and third-party notices
+                // ship inside the Testing APK.
+                assets.srcDirs += ['src/testing/assets']
+            }
         }
     }
+    packagingOptions {
+        jniLibs {
+            // Testing must extract native libraries to
+            // nativeLibraryDir: the engine execs libffmpeg.so from
+            // there, which is impossible when libraries stay
+            // mapped inside the APK (useLegacyPackaging=false).
+            useLegacyPackaging lomaAudioEngineTesting ||
+                (findProperty('expo.useLegacyPackaging')?.toBoolean() ?: false)
+        }
+    }
+}
+
+if (lomaAudioEngineTesting) {
+    // Fail the Testing build early, with the reason, instead of
+    // shipping an APK whose only audio mechanism has no decoder.
+    def checkLomaAudioEnginePayload = tasks.register('checkLomaAudioEnginePayload') {
+        doLast {
+            ['FFMPEG-LICENSE.txt', 'FFMPEG-NOTICE.txt',
+             'THIRD-PARTY-NOTICES.txt'].each { asset ->
+                def notice = file("src/testing/assets/${asset}")
+                if (!notice.exists() || notice.length() == 0) {
+                    throw new GradleException(
+                        "LomaAudioEngine Testing notice missing: ${notice}")
+                }
+            }
+            ['armeabi-v7a', 'arm64-v8a'].each { abi ->
+                ['libffmpeg.so', 'libffmpegreal.so'].each { lib ->
+                    def payload = file("src/testing/jniLibs/${abi}/${lib}")
+                    if (!payload.exists() || payload.length() == 0) {
+                        throw new GradleException(
+                            "LomaAudioEngine Testing payload missing: ${payload} " +
+                            "(stage it with tools/build-ffmpeg-android.sh)")
+                    }
+                }
+            }
+        }
+    }
+    tasks.named('preBuild').configure { dependsOn checkLomaAudioEnginePayload }
 }
 
 chaquopy {
@@ -149,6 +241,9 @@ chaquopy {
 
 dependencies {
     implementation("com.facebook.react:react-android")
+    // FileProvider for the Android Verificar atualizações
+    // installer handoff (LomaApkUpdateModule).
+    implementation("androidx.core:core:1.13.1")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";

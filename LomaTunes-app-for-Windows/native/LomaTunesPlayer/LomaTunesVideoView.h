@@ -1,14 +1,10 @@
 #pragma once
-// Fabric native component hosting the video surface.
-//
-// The clip renders in a WinUI WebView2 control inside a XamlIsland
-// (ContentIslandComponentView): Chromium decodes the progressive
-// MP4 that Media Foundation rejected even as H.264 720p (0.5.7),
-// and its renderer/GPU processes are isolated, so a clip failure
-// returns an error and JS restores audio instead of collapsing
-// the Windows shell (0.5.6). Audio keeps PlayerEngine's single
-// MediaPlayer; WebVideoEngine sits behind the same status
-// contract, and the HUD stays an RN sibling painted above.
+// Fabric native component hosting the videoclip image:
+// a WinUI MediaPlayerElement (video only, muted) inside a
+// XamlIsland connected to the Fabric tree. Audio is
+// LomaAudioEngine; NativeClipEngine synchronises the legs.
+// The WebView2/Shaka clip surface was removed whole
+// (2026-12-30): it acked visible while presenting grey.
 // JS spec: src/specs/LomaTunesVideoViewNativeComponent.ts.
 #include "pch.h"
 
@@ -17,6 +13,7 @@
 #include <winrt/Microsoft.ReactNative.Composition.h>
 #include <winrt/Microsoft.UI.Dispatching.h>
 #include <winrt/Microsoft.UI.Xaml.Controls.h>
+#include <winrt/Microsoft.UI.Xaml.Input.h>
 #include <winrt/Microsoft.UI.Xaml.h>
 
 #include <cstdint>
@@ -26,64 +23,89 @@
 namespace winrt::LomaTunesWindows::implementation {
 
 void RegisterLomaTunesVideoViewNativeComponent(
-    winrt::Microsoft::ReactNative::IReactPackageBuilder const& packageBuilder) noexcept;
+    winrt::Microsoft::ReactNative::IReactPackageBuilder const&
+        packageBuilder) noexcept;
 
 #ifdef RNW_NEW_ARCH
 struct LomaTunesVideoViewComponentView
-    : winrt::implements<LomaTunesVideoViewComponentView, winrt::IInspectable>,
-      ::LomaTunesWindows::BaseLomaTunesVideoView<LomaTunesVideoViewComponentView> {
+    : winrt::implements<LomaTunesVideoViewComponentView,
+                        winrt::IInspectable>,
+      ::LomaTunesWindows::BaseLomaTunesVideoView<
+          LomaTunesVideoViewComponentView> {
   void Initialize(
-      winrt::Microsoft::ReactNative::ComponentView const& view) noexcept override;
+      winrt::Microsoft::ReactNative::ComponentView const& view) noexcept
+      override;
   void UpdateProps(
       winrt::Microsoft::ReactNative::ComponentView const& view,
-      winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& newProps,
-      winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const& oldProps) noexcept override;
-  // Fabric layout frame (DIP): the real size the island must occupy.
-  // Davi's 0.5.1 log had the element Loaded at 1366x0 -- as the island
-  // root, a MediaPlayerElement with no opened media measures with
-  // height 0, so nothing ever painted. The frame size is applied
-  // explicitly to the root Grid and the element (see .cpp).
+      winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const&
+          newProps,
+      winrt::com_ptr<::LomaTunesWindows::LomaTunesVideoViewProps> const&
+          oldProps) noexcept override;
   void UpdateLayoutMetrics(
       winrt::Microsoft::ReactNative::ComponentView const& view,
-      winrt::Microsoft::ReactNative::LayoutMetrics const& newLayoutMetrics,
-      winrt::Microsoft::ReactNative::LayoutMetrics const& oldLayoutMetrics) noexcept override;
+      winrt::Microsoft::ReactNative::LayoutMetrics const&
+          newLayoutMetrics,
+      winrt::Microsoft::ReactNative::LayoutMetrics const&
+          oldLayoutMetrics) noexcept override;
 
  private:
   void ApplyProps();
-  void ApplyFrameSize();
-  // Shared by the codegen UpdateLayoutMetrics handler and the
-  // ComponentView.LayoutMetricsChanged event subscription: Davi's
-  // 0.5.3 log had element/root/island at 1366x0 with frame=0x0, so
-  // the codegen handler alone never delivered a usable frame (the
-  // custom ContentIsland initializer replaces the codegen view
-  // initializer). Subscribing to the event as well covers both
-  // delivery paths; the raw frame is logged before any early
-  // return and width/height are applied independently, so a
-  // 1366x0 frame still pins the width instead of being dropped.
+  // Rebuild the 3x3 hit grid around the HUD rectangle JS
+  // reported: every cell except the HUD cell is a
+  // transparent hit border whose press wakes the HUD; the
+  // HUD cell has no border, so its clicks fall through the
+  // island to the RN buttons above the clip.
+  void ApplyHudRect();
+  // ChildSiteLink is null until mounted, so pass-through
+  // is (re)tried from layout until it sticks.
+  void ApplyInputPassthrough() noexcept;
+  // Ack: element + island sized within tolerance of the
+  // Fabric frame and in the XAML tree. Layout alone at a
+  // wrong size never acks.
+  bool ApplyVisibility(bool visible);
+  void Teardown() noexcept;
+  void TeardownOnUi() noexcept;
   void ApplyLayoutMetrics(
       winrt::Microsoft::ReactNative::LayoutMetrics const& metrics,
       const char* source) noexcept;
-  void Teardown() noexcept;
-  winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{nullptr};
+
+  winrt::Microsoft::UI::Dispatching::DispatcherQueue m_dispatcher{
+      nullptr};
   winrt::Microsoft::UI::Xaml::XamlIsland m_island{nullptr};
-  // Root panel filling the island; the element stretches inside it
-  // instead of being the island root that measured 1366x0.
   winrt::Microsoft::UI::Xaml::Controls::Grid m_root{nullptr};
-  winrt::Microsoft::UI::Xaml::Controls::WebView2 m_element{nullptr};
-  // Last Fabric frame size in DIP (0 until the first layout pass).
+  winrt::Microsoft::UI::Xaml::Controls::MediaPlayerElement m_element{
+      nullptr};
+  uint64_t m_surfaceGeneration = 0;
+  bool m_active = true;
+  bool m_tornDown = false;
+  bool m_mounted = false;
+  bool m_inputPassthrough = false;
+  int m_passthroughAttempts = 0;
   double m_frameWidth = 0;
   double m_frameHeight = 0;
-  bool m_hasFrameLog = false;
-  int64_t m_lastFrameLogWidth = -1;
-  int64_t m_lastFrameLogHeight = -1;
-  // Last raw frame logged (either source), so 1366x0 / 0x0 frames
-  // are visible once instead of flooding or vanishing silently.
+  double m_frameScale = 0;
+  double m_hudX = 0;
+  double m_hudY = 0;
+  double m_hudWidth = 0;
+  double m_hudHeight = 0;
   std::string m_lastRawFrameLog;
-  winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker m_destroying;
+  winrt::weak_ref<winrt::Microsoft::ReactNative::Composition::
+                      ContentIslandComponentView>
+      m_componentView;
+  winrt::Microsoft::ReactNative::ComponentView::Destroying_revoker
+      m_destroying;
+  winrt::Microsoft::ReactNative::ComponentView::Mounted_revoker
+      m_mountedRevoker;
+  winrt::Microsoft::ReactNative::ComponentView::Unmounted_revoker
+      m_unmountedRevoker;
   winrt::Microsoft::ReactNative::ComponentView::
       LayoutMetricsChanged_revoker m_layoutMetricsChanged;
-  winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker m_loaded;
-  winrt::Microsoft::UI::Xaml::FrameworkElement::SizeChanged_revoker m_elementSizeChanged;
+  winrt::Microsoft::UI::Xaml::FrameworkElement::Loaded_revoker
+      m_loaded;
+  winrt::Microsoft::UI::Xaml::FrameworkElement::SizeChanged_revoker
+      m_elementSizeChanged;
+  winrt::Microsoft::UI::Xaml::UIElement::PointerPressed_revoker
+      m_pointerPressed;
 };
 #endif
 

@@ -176,7 +176,7 @@ test('wiring: flip translation, seed merge and lyrics clock', () => {
   assert.match(session, /cleanTrackArtistFields\(track\)/);
 });
 
-test('clip availability: counterpart only, no button without it', () => {
+test('clip availability: counterpart or own OMV identity, else no button', () => {
   // ATV slot with OMV counterpart: button shows.
   assert.equal(sync.clipAvailability(TRACK), 'available');
   assert.equal(sync.showMediaToggle(TRACK, 'audio'), true);
@@ -188,6 +188,10 @@ test('clip availability: counterpart only, no button without it', () => {
   };
   assert.equal(sync.clipAvailability(omvSlot), 'available');
   assert.equal(sync.showMediaToggle(omvSlot, 'audio'), true);
+  // OMV slot without a delivered counterpart is its own clip.
+  assert.equal(sync.clipAvailability(
+    { videoId: 'eeeeeeeeeee', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' }),
+  'available');
   // No counterpart delivered -- authoritative absence, no session,
   // playlist or plain search alike: no button, nothing searched.
   for (const track of [
@@ -195,7 +199,6 @@ test('clip availability: counterpart only, no button without it', () => {
       counterpartAbsentAuthoritative: true },
     { videoId: 'ccccccccccc', counterpartAbsent: true },
     { videoId: 'ddddddddddd' },
-    { videoId: 'eeeeeeeeeee', musicVideoType: 'MUSIC_VIDEO_TYPE_OMV' },
     null,
   ]) {
     assert.equal(sync.clipAvailability(track), 'unavailable');
@@ -265,7 +268,7 @@ test('wiring: availability rule reaches every flip surface', () => {
 test('no background version search anywhere behind the flip', () => {
   const audio = read('src/services/audioSourceService.js');
   assert.doesNotMatch(audio,
-    /searchTracks|searchClips|isLocalYtDlpAvailable|videoCache|videoUnavailable/);
+    /searchTracks|searchClips|isLocalInnerTubeAvailable|videoCache|videoUnavailable/);
   assert.match(audio, /fallbackReason: 'no-counterpart'/);
   assert.match(audio, /counterpart: false/);
   const player = read('src/screens/Player.js');
@@ -289,6 +292,20 @@ test('no-clip flip is a notice, audio preserved, seed absence in queue', () => {
   assert.match(playback, /STREAM_VIDEO_SEARCH_ERROR/);
   assert.match(playback,
     /diagnostic\.code === 'STREAM_VIDEO_NOT_FOUND'[\s\S]*setError\(diagnostic\.message\)/);
+  // A clip failure recovered into audio is a short auto-dismissing
+  // notice, never the full red diagnostic box over working audio
+  // (Davi kept seeing the same 403 wall after updating; the bundle
+  // was current, the box was by design). Diagnostic goes to the log.
+  assert.match(playback, /showRecoveredVideoFallback\(diagnostic, clipAudioOnly, attempts\)/);
+  // All three recovered paths: preserved audio, restored audio and
+  // error-after-load fallback. A fourth showPlaybackDiagnostic on a
+  // recovered path would bring the red box back.
+  assert.equal(
+    (playback.match(/showRecoveredVideoFallback\(/g) || []).length, 3,
+    'three recovered-fallback call sites');
+  assert.match(playback, /Videoclipe indisponível agora; tocando a versão de áudio\./);
+  assert.doesNotMatch(playback,
+    /showPlaybackDiagnostic\(withRetryContext\(\s*clipAudioOnly/);
   const queue = read('src/screens/player/usePlayerQueue.js');
   assert.match(queue, /absentAuthoritative = false/);
   assert.match(queue, /counterpartAbsentAuthoritative: true/);

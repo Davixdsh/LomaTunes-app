@@ -44,22 +44,15 @@ test('account status cache is profile-keyed and late answers are discarded', () 
   assert.match(profileService, /profileId && registry\.activeId !== profileId/);
 });
 
-test('video surface ensures a Xaml Application before the island', () => {
+test('video surface is WinUI WebView2 XamlIsland with XamlSupport', () => {
   const cpp = readWindows('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
-  assert.match(cpp, /EnsureXamlApplication\(\)/);
-  assert.ok(cpp.indexOf('EnsureXamlApplication();') < cpp.indexOf('MediaPlayerElement{}'));
-  assert.match(cpp, /video-surface attach/);
-  // 0.4.4 still grey: a bare Application has no control theme
-  // resources, so MediaPlayerElement has no template. The hosting
-  // recipe also initializes WindowsXamlManager before any UIElement.
-  assert.match(cpp, /WindowsXamlManager::InitializeForCurrentThread\(\)/);
-  assert.ok(cpp.indexOf('InitializeForCurrentThread') < cpp.indexOf('MediaPlayerElement{}'));
-  assert.match(cpp, /XamlControlsResources\{\}/);
-  assert.match(cpp, /MergedDictionaries\(\)/);
-  assert.match(cpp, /video-surface element loaded size=/);
-  assert.match(cpp, /" element="/);
+  assert.match(cpp, /builder\.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>\(\)\.XamlSupport\(true\)/);
+  assert.match(cpp, /Microsoft::UI::Xaml::Controls::WebView2/);
+  assert.doesNotMatch(cpp, /CreateForSystemVisual|RootVisualTarget|CompositionController|MediaPlayerElement/);
+  assert.match(cpp, /video-surface island connected/);
+  assert.match(cpp, /video-surface core ready element=/);
+  assert.match(cpp, /" island="/);
 });
-
 test('fullscreen backdrop overscans and lyrics get more centered height', () => {
   const styles = read('src/screens/player/Player.styles.js');
   assert.match(styles, /backdropOverscan: \{ position: 'absolute', left: -192, right: -192, top: -192, bottom: -192 \}/);

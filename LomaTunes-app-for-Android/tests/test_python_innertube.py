@@ -14,15 +14,15 @@ PLAYER = {
     "playabilityStatus": {"status": "OK"},
     "videoDetails": {"title": "Song", "lengthSeconds": "200", "author": "Artist"},
     "streamingData": {
-        "formats": [{"itag": 18, "url": "https://cdn.example/v18",
+        "formats": [{"itag": 18, "url": "https://rr1---sn-test.googlevideo.com/v18",
                      "mimeType": 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
                      "height": 360, "width": 640, "bitrate": 500000}],
         "adaptiveFormats": [
-            {"itag": 140, "url": "https://cdn.example/a140",
+            {"itag": 140, "url": "https://rr1---sn-test.googlevideo.com/a140",
              "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "bitrate": 131000},
-            {"itag": 251, "url": "https://cdn.example/a251",
+            {"itag": 251, "url": "https://rr1---sn-test.googlevideo.com/a251",
              "mimeType": 'audio/webm; codecs="opus"', "bitrate": 160000},
-            {"itag": 137, "url": "https://cdn.example/v137",
+            {"itag": 137, "url": "https://rr1---sn-test.googlevideo.com/v137",
              "mimeType": 'video/mp4; codecs="avc1.640028"', "height": 1080,
              "bitrate": 4000000},
         ],
@@ -52,14 +52,16 @@ def _music_item(video_id, title, subtitle, video_type="MUSIC_VIDEO_TYPE_ATV"):
 
 class InnerTubeTest(unittest.TestCase):
     def test_audio_prefers_aac(self):
-        with patch.object(innertube, "_player", return_value=PLAYER):
+        with patch.object(innertube, "_player", return_value=PLAYER), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)):
             result = innertube.get_stream("https://youtu.be/abcdefghijk", "audio", "high")
         self.assertEqual(result["format_id"], "140")
         self.assertEqual(result["ext"], "m4a")
         self.assertEqual(result["provider"], "innertube")
 
     def test_video_never_returns_video_only(self):
-        with patch.object(innertube, "_player", return_value=PLAYER):
+        with patch.object(innertube, "_player", return_value=PLAYER), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)):
             result = innertube.get_stream("abcdefghijk", "video", "1080p")
         self.assertEqual(result["format_id"], "18")
         self.assertNotEqual(result["acodec"], "none")
@@ -70,10 +72,10 @@ class InnerTubeTest(unittest.TestCase):
         hls_only = {"playabilityStatus": {"status": "OK"},
                     "videoDetails": {"title": "Song", "lengthSeconds": "200"},
                     "streamingData": {"formats": [], "adaptiveFormats": [],
-                                      "hlsManifestUrl": "https://cdn.example/hls.m3u8"}}
+                                      "hlsManifestUrl": "https://rr1---sn-test.googlevideo.com/hls.m3u8"}}
         with patch.object(innertube, "_player",
                           side_effect=[hls_only, PLAYER]), \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream("abcdefghijk", "video", "1080p")
@@ -92,10 +94,13 @@ class InnerTubeTest(unittest.TestCase):
                              return_value=""):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
-        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_PROVIDER_BLOCKED")
         attempts = ctx.exception.attempts
         self.assertTrue(attempts)
         for attempt in attempts:
+            if attempt["outcome"] == "account-skipped":
+                self.assertEqual(attempt["reasonCategory"], "account")
+                continue
             self.assertEqual(attempt["playabilityStatus"],
                              "LOGIN_REQUIRED")
             self.assertEqual(attempt["reasonCategory"], "bot")
@@ -103,32 +108,33 @@ class InnerTubeTest(unittest.TestCase):
         self.assertNotIn("not a bot", json.dumps(attempts))
         message = "Sign in to confirm you're not a bot"
         self.assertEqual(stream._error(message)["code"],
-                         "YTDLP_PROVIDER_BLOCKED")
+                         "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(main._error_code(message),
-                         "YTDLP_PROVIDER_BLOCKED")
+                         "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(
             stream._error("Sign in to confirm your age")["code"],
-            "YTDLP_AUTH_REQUIRED")
+            "INNERTUBE_AUTH_REQUIRED")
         self.assertEqual(
             main._error_code("Sign in to confirm your age"),
-            "YTDLP_AUTH_REQUIRED")
+            "INNERTUBE_AUTH_REQUIRED")
 
     def test_video_alternate_client_rotates_first(self):
-        # Flip recovery: alternate extraction tries ANDROID_VR (muxed
-        # MP4) before VISIONOS (HLS), and main forwards the flag for
-        # video_stream exactly like audio_stream.
+        # Flip recovery: alternate extraction leads with the other
+        # PO-token-exempt principal (IOS_PRODUCER) before VISIONOS,
+        # and main forwards the flag for video_stream exactly like
+        # audio_stream.
         calls = []
 
-        def fake_player(video_id, client):
+        def fake_player(video_id, client, **_kwargs):
             calls.append(client)
             return PLAYER
 
         with patch.object(innertube, "_player", side_effect=fake_player), \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""):
             result = innertube.get_stream(
                 "abcdefghijk", "video", "720p", alternate_first=True)
-        self.assertEqual(calls[0], "ANDROID_VR")
+        self.assertEqual(calls[0], "IOS_PRODUCER")
         self.assertEqual(result["format_id"], "18")
         with patch.object(stream, "get_video_stream_url",
                           return_value={"success": True}) as video:
@@ -136,22 +142,23 @@ class InnerTubeTest(unittest.TestCase):
                 {"url": "https://youtu.be/abcdefghijk", "quality": "720p",
                  "alternateClient": True}))
         video.assert_called_once_with(
-            "https://youtu.be/abcdefghijk", "720p", alternate_client=True)
+            "https://youtu.be/abcdefghijk", "720p", alternate_client=True,
+            purpose="playback", expected_video_id="")
 
     def test_python_error_keeps_code_category_and_attempts(self):
         # A classified extraction failure crossing main.request keeps
         # its code, safe category and per-client attempts instead of
         # degrading to a bare PYTHON_ERROR with attempts=null.
         failure = innertube.InnerTubeError(
-            "InnerTube HTTP 403", "YTDLP_PROVIDER_BLOCKED", http_status=403)
+            "InnerTube HTTP 403", "INNERTUBE_PROVIDER_BLOCKED", http_status=403)
         failure.attempts = [{"client": "visionos", "account": False,
-                             "outcome": "YTDLP_PROVIDER_BLOCKED",
+                             "outcome": "INNERTUBE_PROVIDER_BLOCKED",
                              "category": "bot", "httpStatus": 403}]
         with patch.object(stream, "get_video_stream_url",
                           side_effect=failure):
             result = main.request("video_stream", json.dumps(
                 {"url": "https://youtu.be/abcdefghijk"}))
-        self.assertEqual(result["code"], "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(result["code"], "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(result["category"], "bot")
         self.assertEqual(result["httpStatus"], 403)
         self.assertEqual(result["extraction_attempts"], failure.attempts)
@@ -180,13 +187,13 @@ class InnerTubeTest(unittest.TestCase):
     def test_refused_url_rotates_client(self):
         calls = []
 
-        def fake_player(video_id, client):
+        def fake_player(video_id, client, **_kwargs):
             calls.append(client)
             return PLAYER
 
         with patch.object(innertube, "_player", side_effect=fake_player), \
-                patch.object(innertube, "_url_ok",
-                             side_effect=[False, True]), \
+                patch.object(innertube, "_url_status",
+                             side_effect=[(False, 403), (True, 200)]), \
                 patch.object(innertube._auth, "oauth_signed_in", return_value=False):
             result = innertube.get_stream("abcdefghijk", "audio", "high")
         self.assertEqual(result["format_id"], "140")
@@ -198,7 +205,7 @@ class InnerTubeTest(unittest.TestCase):
         with patch.object(innertube, "_player", return_value=blocked), \
                 patch.object(innertube, "_account_player",
                              return_value=PLAYER) as account, \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream("abcdefghijk", "audio", "high")
@@ -621,7 +628,7 @@ class MusicSearchWebSessionTest(unittest.TestCase):
                          "youtube-music")
 
     def test_expired_session_falls_back_labelled(self):
-        expired = innertube.InnerTubeError("HTTP 401", "YTDLP_PROVIDER_BLOCKED",
+        expired = innertube.InnerTubeError("HTTP 401", "INNERTUBE_PROVIDER_BLOCKED",
                                            http_status=401)
         tracks, calls, marks = self._run([
             expired,
@@ -637,19 +644,19 @@ class MusicSearchWebSessionTest(unittest.TestCase):
         self.assertEqual(info["accountState"], "expired")
 
     def test_session_error_falls_back_labelled_and_keeps_credential(self):
-        blocked = innertube.InnerTubeError("HTTP 403", "YTDLP_PROVIDER_BLOCKED",
+        blocked = innertube.InnerTubeError("HTTP 403", "INNERTUBE_PROVIDER_BLOCKED",
                                            http_status=403)
         _tracks, calls, marks = self._run([
             blocked,
             (self._songs(), {"authenticated": False, "authProof": ""})])
         self.assertEqual([c[5] for c in calls], ["web", "none"])
         self.assertEqual(marks["expired"], [])
-        self.assertEqual(marks["error"], ["YTDLP_PROVIDER_BLOCKED"])
+        self.assertEqual(marks["error"], ["INNERTUBE_PROVIDER_BLOCKED"])
         info = innertube.last_search_info()
         self.assertEqual(info["source"],
                          "youtube-music-anonymous-fallback")
         self.assertEqual(info["accountState"], "error")
-        self.assertEqual(info["code"], "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(info["code"], "INNERTUBE_PROVIDER_BLOCKED")
 
     def test_no_sapisid_proof_is_not_the_account(self):
         _tracks, calls, marks = self._run([
@@ -678,7 +685,7 @@ class MusicSearchWebSessionTest(unittest.TestCase):
         self.assertEqual(info["accountState"], "empty")
 
     def test_fallback_failure_is_visible_not_masked(self):
-        expired = innertube.InnerTubeError("HTTP 401", "YTDLP_PROVIDER_BLOCKED",
+        expired = innertube.InnerTubeError("HTTP 401", "INNERTUBE_PROVIDER_BLOCKED",
                                            http_status=401)
         down = innertube.InnerTubeError("network", "NETWORK_ERROR")
         with self.assertRaises(innertube.InnerTubeError):
@@ -764,14 +771,14 @@ class AnonymousExtractionTest(unittest.TestCase):
                 patch.object(innertube, "_account_player",
                              side_effect=innertube.InnerTubeError(
                                  "InnerTube HTTP 400: Request contains an invalid argument.",
-                                 "YTDLP_PROVIDER_BLOCKED")), \
+                                 "INNERTUBE_PROVIDER_BLOCKED")), \
                 patch.object(innertube._auth, "access_token", return_value="tok"), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
         # The anonymous failure is the antibot block; the account
         # 400 must not replace it.
-        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_PROVIDER_BLOCKED")
 
     def test_secondary_auth_never_masks_principal_error(self):
         # IOS/ANDROID demand sign-in routinely; their AUTH_REQUIRED
@@ -780,26 +787,36 @@ class AnonymousExtractionTest(unittest.TestCase):
                                      "reason": "Sign in to confirm you're not a bot"}}
         sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in to confirm your age"}}
-        by_client = {"VISIONOS": bot, "ANDROID_VR": bot,
+        by_client = {"VISIONOS": bot, "IOS_PRODUCER": bot,
+                     "ANDROID_VR": bot,
                      "IOS": sign_in, "ANDROID": sign_in}
         with patch.object(innertube, "_player",
-                          side_effect=lambda _id, client: by_client[client]), \
+                          side_effect=lambda _id, client, **_kw: by_client[client]), \
                 patch.object(innertube._auth, "access_token",
                              return_value=""):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
             with self.assertRaises(innertube.InnerTubeError) as by_format:
                 innertube.get_stream_by_format("abcdefghijk", "140")
-        self.assertEqual(ctx.exception.code, "YTDLP_PROVIDER_BLOCKED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_PROVIDER_BLOCKED")
         self.assertEqual(by_format.exception.code,
-                         "YTDLP_PROVIDER_BLOCKED")
+                         "INNERTUBE_PROVIDER_BLOCKED")
         outcomes = [(a["client"], a["outcome"], a["reasonCategory"])
                     for a in ctx.exception.attempts]
+        # Pass 1, then the second anonymous pass (rotated order)
+        # before any account: same refusals, fresh identity.
         self.assertEqual(outcomes, [
-            ("visionos", "YTDLP_PROVIDER_BLOCKED", "bot"),
-            ("android_vr", "YTDLP_PROVIDER_BLOCKED", "bot"),
-            ("ios", "YTDLP_AUTH_REQUIRED", "auth"),
-            ("android", "YTDLP_AUTH_REQUIRED", "auth")])
+            ("visionos", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("ios_producer", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("android_vr", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("ios", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("android", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("ios_producer", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("visionos", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("android_vr", "INNERTUBE_PROVIDER_BLOCKED", "bot"),
+            ("ios", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("android", "INNERTUBE_AUTH_REQUIRED", "auth"),
+            ("account", "account-skipped", "account")])
 
     def test_auth_reported_when_principals_also_demand_it(self):
         sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
@@ -809,25 +826,217 @@ class AnonymousExtractionTest(unittest.TestCase):
                              return_value=""):
             with self.assertRaises(innertube.InnerTubeError) as ctx:
                 innertube.get_stream("abcdefghijk", "audio")
-        self.assertEqual(ctx.exception.code, "YTDLP_AUTH_REQUIRED")
+        self.assertEqual(ctx.exception.code, "INNERTUBE_AUTH_REQUIRED")
 
     def test_pick_extraction_error_secondary_auth_only(self):
         def error(code):
             return innertube.InnerTubeError(code, code)
         # Only secondary AUTH errors exist: AUTH is reported.
         picked = innertube._pick_extraction_error([
-            (error("YTDLP_AUTH_REQUIRED"), "IOS", False),
-            (error("YTDLP_AUTH_REQUIRED"), "ANDROID", False)])
-        self.assertEqual(picked.code, "YTDLP_AUTH_REQUIRED")
+            (error("INNERTUBE_AUTH_REQUIRED"), "IOS", False),
+            (error("INNERTUBE_AUTH_REQUIRED"), "ANDROID", False)])
+        self.assertEqual(picked.code, "INNERTUBE_AUTH_REQUIRED")
         # Principal format error + secondary AUTH: format stands.
         picked = innertube._pick_extraction_error([
-            (error("YTDLP_FORMAT_NOT_FOUND"), "VISIONOS", False),
-            (error("YTDLP_AUTH_REQUIRED"), "IOS", False)])
-        self.assertEqual(picked.code, "YTDLP_FORMAT_NOT_FOUND")
+            (error("INNERTUBE_FORMAT_NOT_FOUND"), "VISIONOS", False),
+            (error("INNERTUBE_AUTH_REQUIRED"), "IOS", False)])
+        self.assertEqual(picked.code, "INNERTUBE_FORMAT_NOT_FOUND")
         # Account error alone still surfaces.
         picked = innertube._pick_extraction_error([
-            (error("YTDLP_PROVIDER_BLOCKED"), "TVHTML5", True)])
-        self.assertEqual(picked.code, "YTDLP_PROVIDER_BLOCKED")
+            (error("INNERTUBE_PROVIDER_BLOCKED"), "TVHTML5", True)])
+        self.assertEqual(picked.code, "INNERTUBE_PROVIDER_BLOCKED")
+
+    def test_second_anonymous_pass_before_account(self):
+        # Bot refusal on pass 1: a fresh-identity anonymous pass
+        # runs before the account reserve is spent, and its success
+        # means the account never runs at all.
+        blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm you're not a bot"}}
+        calls = []
+
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
+            calls.append((client, fresh_identity))
+            return PLAYER if fresh_identity else blocked
+
+        with patch.object(innertube, "_player", side_effect=fake_player), \
+                patch.object(innertube, "_account_player") as account, \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
+                patch.object(innertube._auth, "access_token",
+                             return_value="tok"), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value={"state": "connected"}):
+            result = innertube.get_stream("abcdefghijk", "audio", "high")
+        self.assertEqual(result["format_id"], "140")
+        account.assert_not_called()
+        self.assertEqual([fresh for _c, fresh in calls],
+                         [False] * 5 + [True])
+        self.assertEqual(calls[5][0], "IOS_PRODUCER")
+
+    def test_network_refusal_also_gets_second_pass(self):
+        calls = []
+
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
+            calls.append(fresh_identity)
+            if not fresh_identity:
+                raise innertube.InnerTubeError(
+                    "InnerTube network error: URLError", "NETWORK_ERROR")
+            return PLAYER
+
+        with patch.object(innertube, "_player", side_effect=fake_player), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value={"state": "disconnected"}):
+            result = innertube.get_stream("abcdefghijk", "audio", "high")
+        self.assertEqual(result["format_id"], "140")
+        self.assertIn(True, calls)
+
+    def test_prefetch_second_anonymous_pass_no_account(self):
+        # Prefetch never spends the account, even with a connected
+        # account available, but does get the second anonymous
+        # pass inside its deadline.
+        blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm you're not a bot"}}
+        calls = []
+
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
+            calls.append((client, fresh_identity))
+            return blocked
+
+        with patch.object(innertube, "_player", side_effect=fake_player), \
+                patch.object(innertube, "_account_player") as account, \
+                patch.object(innertube._auth, "access_token") as token, \
+                patch.object(innertube._auth,
+                             "web_session_snapshot") as snapshot:
+            with self.assertRaises(innertube.InnerTubeError):
+                innertube.get_stream("abcdefghijk", "audio", "high",
+                                     purpose="prefetch")
+        self.assertEqual(len(calls), 10)
+        self.assertEqual([fresh for _c, fresh in calls],
+                         [False] * 5 + [True] * 5)
+        account.assert_not_called()
+        token.assert_not_called()
+        snapshot.assert_not_called()
+
+    def test_expired_web_session_skipped_connected_used(self):
+        blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm your age"}}
+        for state, account_calls in (("expired", 0), ("connected", 1)):
+            with patch.object(innertube, "_player",
+                              return_value=blocked), \
+                    patch.object(innertube, "_account_player",
+                                 return_value=PLAYER) as account, \
+                    patch.object(innertube, "_url_status", return_value=(True, 200)), \
+                    patch.object(innertube._auth, "access_token",
+                                 return_value=""), \
+                    patch.object(innertube._auth, "web_session_snapshot",
+                                 return_value={"state": state}):
+                if account_calls:
+                    result = innertube.get_stream(
+                        "abcdefghijk", "audio", "high")
+                    self.assertEqual(result["format_id"], "140")
+                    account.assert_called_once_with(
+                        "abcdefghijk", "WEB", timeout=12.0)
+                else:
+                    with self.assertRaises(innertube.InnerTubeError):
+                        innertube.get_stream("abcdefghijk", "audio",
+                                             "high")
+                    account.assert_not_called()
+
+    def test_deferred_anonymous_candidate_never_spends_account(self):
+        hls_only = {"playabilityStatus": {"status": "OK"},
+                    "videoDetails": {"title": "Song",
+                                     "lengthSeconds": "200"},
+                    "streamingData": {"formats": [],
+                                      "adaptiveFormats": [],
+                                      "hlsManifestUrl":
+                                          "https://rr1---sn-test.googlevideo.com/h.m3u8"}}
+        blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm you're not a bot"}}
+        calls = []
+
+        def fake_player(_id, client, fresh_identity=False, **_kwargs):
+            calls.append(client)
+            return hls_only if client == "VISIONOS" else blocked
+
+        with patch.object(innertube, "_player", side_effect=fake_player), \
+                patch.object(innertube, "_account_player") as account, \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
+                patch.object(innertube._auth, "access_token",
+                             return_value="tok"), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value={"state": "connected"}):
+            result = innertube.get_stream("abcdefghijk", "video",
+                                          "1080p")
+        self.assertEqual(result["format_id"], "hls")
+        account.assert_not_called()
+        self.assertEqual(calls, ["VISIONOS", "IOS_PRODUCER",
+                                 "ANDROID_VR", "IOS", "ANDROID"])
+
+    def test_final_error_has_no_raw_login_required_text(self):
+        sign_in = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in to confirm your age"}}
+        error = innertube._playability_error(sign_in)
+        self.assertEqual(error.code, "INNERTUBE_AUTH_REQUIRED")
+        self.assertNotIn("LOGIN_REQUIRED", str(error))
+        self.assertNotIn("Sign in", str(error))
+        with patch.object(innertube, "_player", return_value=sign_in), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value={"state": "disconnected"}):
+            with self.assertRaises(innertube.InnerTubeError) as ctx:
+                innertube.get_stream("abcdefghijk", "audio")
+        self.assertNotIn("LOGIN_REQUIRED", str(ctx.exception))
+        wrapped = stream._error(str(ctx.exception), ctx.exception)
+        for field in ("error", "message", "originalError",
+                      "providerError", "exceptionMessage"):
+            self.assertNotIn("LOGIN_REQUIRED", wrapped[field])
+        # Even a foreign message carrying the token is scrubbed.
+        self.assertNotIn(
+            "LOGIN_REQUIRED",
+            stream._error("playability LOGIN_REQUIRED: sign in")["error"])
+
+    def test_fresh_identity_mints_visitor_cpn_and_falls_back_host(self):
+        # Second-pass mobile shape: minted visitor + cpn on the
+        # alternate host first; a refusal there falls back to www.
+        refused = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
+                                         "reason": "Sign in"}}
+        seen = []
+
+        def fake_post(host, endpoint, client, body, **kwargs):
+            seen.append((host, endpoint, dict(body),
+                         kwargs.get("visitor_data", "")))
+            if endpoint == "visitor_id":
+                return {"responseContext": {
+                    "visitorData": "Cgt" + "v" * 40}}
+            return refused if host == "youtubei.googleapis.com" else PLAYER
+
+        with patch.object(innertube, "_post", side_effect=fake_post):
+            data = innertube._player("abcdefghijk", "ANDROID_VR",
+                                     fresh_identity=True)
+        self.assertEqual(data["videoDetails"]["title"], "Song")
+        player_calls = [call for call in seen if call[1] == "player"]
+        self.assertEqual([call[0] for call in player_calls],
+                         ["youtubei.googleapis.com", "www.youtube.com"])
+        for _host, _endpoint, body, visitor in player_calls:
+            self.assertTrue(body["cpn"])
+            self.assertTrue(visitor.startswith("Cgt"))
+        self.assertTrue(data["_cpn"])
+
+    def test_fresh_identity_network_fallback_host(self):
+        def fake_post(host, endpoint, client, body, **kwargs):
+            if endpoint == "visitor_id":
+                raise innertube.InnerTubeError("net", "NETWORK_ERROR")
+            if host == "youtubei.googleapis.com":
+                raise innertube.InnerTubeError("net", "NETWORK_ERROR")
+            return PLAYER
+
+        with patch.object(innertube, "_post", side_effect=fake_post):
+            data = innertube._player("abcdefghijk", "IOS",
+                                     fresh_identity=True)
+        self.assertEqual(data["videoDetails"]["title"], "Song")
 
     def test_music_videos_shelf_carries_omv_pairing(self):
         item = {"musicResponsiveListItemRenderer": {
@@ -890,7 +1099,7 @@ class AccountRecommendationsTest(unittest.TestCase):
         def fake_post(host, endpoint, client, body, timeout=12, account_required=False, **kwargs):
             calls.append(body.get("browseId"))
             if body.get("browseId") == "never":
-                raise innertube.InnerTubeError("InnerTube HTTP 400", "YTDLP_PROVIDER_BLOCKED")
+                raise innertube.InnerTubeError("InnerTube HTTP 400", "INNERTUBE_PROVIDER_BLOCKED")
             return {"contents": [{"videoRenderer": {
                 "videoId": "abcdefghijk",
                 "title": {"runs": [{"text": "Song"}]},
@@ -1061,6 +1270,7 @@ class TokenAuditTest(unittest.TestCase):
 
     def test_get_stream_by_format_no_undefined_names(self):
         with patch.object(innertube, "_player", return_value=PLAYER), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream_by_format("abcdefghijk", 140)
@@ -1258,6 +1468,64 @@ class HomeShelvesTest(unittest.TestCase):
         self.assertEqual([t["videoId"] for t in tracks],
                          ["aaaaaaaaaaa"])
 
+    def _home_result_counting_collections(self, data):
+        """home_recommendations_result + whole-response collects.
+
+        Shelf cards collect single entries (limit 1); a
+        document-order/listen-again collection over a page or
+        shelf carries the page limit (30). Counting the latter
+        pins the duplicate-collection CPU fix.
+        """
+        real_collect = innertube._collect_home_tracks
+        page_collects = []
+
+        def counting_collect(node, limit):
+            if limit == 30:
+                page_collects.append(node)
+            return real_collect(node, limit)
+
+        snap = {"state": "connected", "signedIn": True,
+                "accountName": "Davi", "avatarUrl": "",
+                "connectedAt": 0, "lastValidatedAt": 0, "code": ""}
+        with patch.object(innertube, "_post_with_metadata",
+                          return_value=(data, {"httpStatus": 200})), \
+                patch.object(innertube, "_collect_home_tracks",
+                             side_effect=counting_collect), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value=snap), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            result = innertube.home_recommendations_result(30)
+        return result, page_collects
+
+    def test_shelf_songs_skip_document_order_collection(self):
+        # No Listen again, but shelves carry songs: probing for
+        # Listen again must not collect the page in document
+        # order only to discard it for the shelf songs.
+        data = {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Favoritos antigos",
+                        [self._song("aaaaaaaaaaa", "Old")]),
+        ]}}}
+        result, page_collects = \
+            self._home_result_counting_collections(data)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["aaaaaaaaaaa"])
+        self.assertEqual(result["diagnostics"]["shelf"], "shelves")
+        self.assertEqual(page_collects, [])
+
+    def test_document_order_fallback_collects_each_page_once(self):
+        # No shelves at all (TV shape): the document-order
+        # fallback runs exactly once per page, not once in the
+        # Listen again probe and again in the fallback.
+        data = {"contents": [self._song("aaaaaaaaaaa", "Old")]}
+        result, page_collects = \
+            self._home_result_counting_collections(data)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["aaaaaaaaaaa"])
+        self.assertEqual(result["diagnostics"]["shelf"],
+                         "document-order")
+        self.assertEqual(len(page_collects), 1)
+
     def test_home_result_follows_shelf_continuation(self):
         page2 = {"continuationContents": {
             "sectionListContinuation": {"contents": [
@@ -1292,6 +1560,101 @@ class HomeShelvesTest(unittest.TestCase):
         self.assertEqual([t["videoId"] for t in result["tracks"]],
                          ["bbbbbbbbbbb"])
 
+    @staticmethod
+    def _playlist_card(playlist_id, title):
+        return {"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": title}]},
+            "subtitle": {"runs": [{"text": "Playlist • YouTube Music"}]},
+            "navigationEndpoint": {"browseEndpoint": {
+                "browseId": playlist_id}},
+            "overlay": {"musicItemThumbnailOverlayRenderer": {
+                "content": {"musicPlayButtonRenderer": {
+                    "playNavigationEndpoint": {"watchEndpoint": {
+                        "videoId": "12345678901",
+                        "playlistId": playlist_id}}}}}},
+            "thumbnailRenderer": {"musicThumbnailRenderer": {
+                "thumbnail": {"thumbnails": []}}},
+        }}
+
+    def _anonymous_home(self, page1, page2):
+        calls = []
+
+        def fake_meta(host, endpoint, client, body, **kwargs):
+            calls.append((body, kwargs))
+            if body.get("continuation"):
+                return page2, {"httpStatus": 200}
+            return page1, {"httpStatus": 200}
+
+        snap = {"state": "disconnected", "signedIn": False,
+                "accountName": "", "avatarUrl": "",
+                "connectedAt": 0, "lastValidatedAt": 0, "code": ""}
+        with patch.object(innertube, "_post_with_metadata",
+                          side_effect=fake_meta), \
+                patch.object(innertube._auth, "web_session_snapshot",
+                             return_value=snap), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            result = innertube.home_recommendations_result(30)
+        return result, calls
+
+    def test_anonymous_playlist_only_first_page_songs_in_continuation(self):
+        # The anonymous home can open with playlist cards only; the
+        # songs arrive in continuation shelves. Flat tracks must
+        # come from those shelves (deduped, server order), not stay
+        # at zero from the first page alone.
+        page1 = {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Playlists para você", [
+                self._playlist_card("PLaaaaaaaaaaaa", "Mix A"),
+                self._playlist_card("PLbbbbbbbbbbbb", "Mix B")]),
+        ], "continuations": [{"nextContinuationData": {
+            "continuation": "tok2"}}]}}}
+        page2 = {"continuationContents": {
+            "sectionListContinuation": {"contents": [
+                self._shelf("Músicas em alta", [
+                    self._song("ccccccccccc", "New"),
+                    self._song("ddddddddddd", "Hot")]),
+                self._shelf("Descobrir", [
+                    self._song("ccccccccccc", "New again"),
+                    self._song("eeeeeeeeeee", "Fresh")]),
+            ]}}}
+        result, calls = self._anonymous_home(page1, page2)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["ccccccccccc", "ddddddddddd", "eeeeeeeeeee"])
+        self.assertEqual([s["title"] for s in result["shelves"]],
+                         ["Playlists para você", "Músicas em alta",
+                          "Descobrir"])
+        diag = result["diagnostics"]
+        self.assertEqual(diag["source"], "anonymous-music")
+        self.assertEqual(diag["shelf"], "shelves")
+        self.assertEqual(diag["shelfCount"], 3)
+        self.assertEqual(diag["shelfItemCount"], 6)
+        self.assertEqual(diag["shelfSongCount"], 4)
+        self.assertEqual(diag["attempts"][0]["pages"], 2)
+        # Anonymous stays anonymous on both pages: no account
+        # required, no auth mode, so nothing lands in any history.
+        for _body, kwargs in calls:
+            self.assertFalse(kwargs.get("account_required"))
+            self.assertEqual(kwargs.get("auth_mode"), "none")
+
+    def test_listen_again_in_continuation_still_wins(self):
+        page1 = {"contents": {"sectionListRenderer": {"contents": [
+            self._shelf("Playlists para você", [
+                self._playlist_card("PLaaaaaaaaaaaa", "Mix A")]),
+        ], "continuations": [{"nextContinuationData": {
+            "continuation": "tok2"}}]}}}
+        page2 = {"continuationContents": {
+            "sectionListContinuation": {"contents": [
+                self._shelf("Músicas em alta", [
+                    self._song("ccccccccccc", "New")]),
+                self._shelf("Ouvir de novo", [
+                    self._song("bbbbbbbbbbb", "Again")]),
+            ]}}}
+        result, _calls = self._anonymous_home(page1, page2)
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["bbbbbbbbbbb"])
+        self.assertEqual(result["diagnostics"]["shelf"],
+                         "listen-again")
+
 
 class VisionosPlayerHostTest(unittest.TestCase):
     """The clip depends on VISIONOS HLS: other anonymous clients answer
@@ -1302,7 +1665,7 @@ class VisionosPlayerHostTest(unittest.TestCase):
     VISITOR = {"responseContext": {"visitorData": "Cgt" + "x" * 40}}
     OK_HLS = {"playabilityStatus": {"status": "OK"},
               "streamingData": {"adaptiveFormats": [],
-                                "hlsManifestUrl": "https://cdn.example/h.m3u8"}}
+                                "hlsManifestUrl": "https://rr1---sn-test.googlevideo.com/h.m3u8"}}
     REFUSED = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                      "reason": "Sign in to confirm"}}
 
@@ -1353,12 +1716,12 @@ class VisionosPlayerHostTest(unittest.TestCase):
         hls_only = {"playabilityStatus": {"status": "OK"},
                     "videoDetails": {"title": "Song", "lengthSeconds": "200"},
                     "streamingData": {"formats": [], "adaptiveFormats": [],
-                                      "hlsManifestUrl": "https://cdn.example/h.m3u8"}}
+                                      "hlsManifestUrl": "https://rr1---sn-test.googlevideo.com/h.m3u8"}}
         blocked = {"playabilityStatus": {"status": "LOGIN_REQUIRED",
                                          "reason": "Sign in"}}
         with patch.object(innertube, "_player",
-                          side_effect=[hls_only, blocked, blocked, blocked]), \
-                patch.object(innertube, "_url_ok", return_value=True), \
+                          side_effect=[hls_only, blocked, blocked, blocked, blocked]), \
+                patch.object(innertube, "_url_status", return_value=(True, 200)), \
                 patch.object(innertube._auth, "access_token", return_value=""), \
                 patch.object(innertube._auth, "has_cookie", return_value=False):
             result = innertube.get_stream("abcdefghijk", "video", "1080p")
@@ -1426,6 +1789,169 @@ class YouTubeRecommendationSourceTests(unittest.TestCase):
         self.assertEqual([t["videoId"] for t in result["tracks"]],
                          ["AAAAAAAAAAA", "BBBBBBBBBBB"])
 
+    def test_artist_hero_thumbnail_survives_shelf_parsing(self):
+        # Regression (Davi 2026-12-26): shelf parsing reused the
+        # header `thumbs` name, so the banner vanished / showed the
+        # last album cover instead of the artist hero photo.
+        def thumb(url, width):
+            return {"musicThumbnailRenderer": {"thumbnail": {
+                "thumbnails": [{"url": url, "width": width}]}}}
+        payload = {"contents": [
+            {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Stray Kids"}]},
+                "thumbnail": thumb("https://img/hero.jpg", 1920),
+            }},
+            {"musicCarouselShelfRenderer": {
+                "header": {"musicCarouselShelfBasicHeaderRenderer": {
+                    "title": {"runs": [{"text": "Álbuns"}]}}},
+                "contents": [{"musicTwoRowItemRenderer": {
+                    "title": {"runs": [{"text": "ATE"}]},
+                    "navigationEndpoint": {"browseEndpoint": {
+                        "browseId": "MPREb_album"}},
+                    "thumbnailRenderer": thumb(
+                        "https://img/album.jpg", 544),
+                }}],
+            }},
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "Stray Kids", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["artist"]["thumbnail"],
+                         "https://img/hero.jpg")
+        self.assertEqual(result["albums"][0]["thumbnail"],
+                         "https://img/album.jpg")
+
+    def test_artist_banner_prefers_wide_photo_and_reports_aspect(self):
+        # Davi 2026-12-27: banner incomplete / not full. A square
+        # foreground avatar larger than the wide banner photo must
+        # not win, and the aspect must reach the UI so the hero
+        # can show the complete image instead of cropping it.
+        def thumb(url, width, height):
+            return {"musicThumbnailRenderer": {"thumbnail": {
+                "thumbnails": [{"url": url, "width": width,
+                                "height": height}]}}}
+        payload = {"contents": [
+            {"musicVisualHeaderRenderer": {
+                "title": {"runs": [{"text": "Stray Kids"}]},
+                "foregroundThumbnail": thumb(
+                    "https://img/avatar.jpg", 1080, 1080),
+                "backgroundThumbnail": thumb(
+                    "https://img/banner.jpg", 1920, 800),
+            }},
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "Stray Kids", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["artist"]["thumbnail"],
+                         "https://img/banner.jpg")
+        self.assertEqual(result["artist"]["thumbnailWidth"], 1920)
+        self.assertEqual(result["artist"]["thumbnailHeight"], 800)
+        self.assertEqual(result["artist"]["thumbnailAspect"], 2.4)
+
+    def test_artist_banner_survives_malformed_thumbnail_dims(self):
+        # Non-numeric width/height (and non-dict header shapes)
+        # must not crash artist_page: the malformed wide entry
+        # counts as unknown aspect, the square avatar with
+        # numeric-string dims still wins and reports its size.
+        def thumb(url, width, height):
+            return {"musicThumbnailRenderer": {"thumbnail": {
+                "thumbnails": [{"url": url, "width": width,
+                                "height": height}]}}}
+        payload = {"contents": [
+            {"musicVisualHeaderRenderer": {
+                "title": {"runs": [{"text": "Stray Kids"}]},
+                "thumbnail": "not-a-dict",
+                "backgroundThumbnail": {"musicThumbnailRenderer": {
+                    "thumbnail": {"thumbnails": "not-a-list"}}},
+                "bannerThumbnail": thumb(
+                    "https://img/banner.jpg", "1920px", []),
+                "foregroundThumbnail": thumb(
+                    "https://img/avatar.jpg", "1080", 1080.0),
+            }},
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "Stray Kids", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual(result["artist"]["thumbnail"],
+                         "https://img/avatar.jpg")
+        self.assertEqual(result["artist"]["thumbnailWidth"], 1080)
+        self.assertEqual(result["artist"]["thumbnailHeight"], 1080)
+        self.assertEqual(result["artist"]["thumbnailAspect"], 1.0)
+
+    def test_artist_top_tracks_are_studio_audio_only(self):
+        # Davi 2026-12-31: artist page mixed videoclip + audio of
+        # the same song. Principais faixas keeps proven ATV only;
+        # the OMV belongs to the Vídeos shelf.
+        payload = {"contents": [
+            {"musicImmersiveHeaderRenderer": {
+                "title": {"runs": [{"text": "BTS"}]}}},
+            _music_item("aaaaaaaaaaa", "Dynamite",
+                        "Música • BTS • 3:19", "MUSIC_VIDEO_TYPE_ATV"),
+            _music_item("bbbbbbbbbbb", "Dynamite (Official MV)",
+                        "Vídeo • BTS • 3:44", "MUSIC_VIDEO_TYPE_OMV"),
+            _music_item("ccccccccccc", "Butter",
+                        "Música • BTS • 2:44", None),
+        ]}
+        with patch.object(innertube, "_post", return_value=payload):
+            result = innertube.artist_page(
+                "BTS", "UCxxxxxxxxxxxxxxxxxxxxxx")
+        self.assertTrue(result["success"])
+        self.assertEqual([t["videoId"] for t in result["tracks"]],
+                         ["aaaaaaaaaaa"])
+
+
+class AlternateAndDeadlineTest(unittest.TestCase):
+    def test_alternate_is_truly_different_from_previous(self):
+        # First alternate extraction lands on IOS_PRODUCER; the next
+        # alternate (recovery) must not re-mint that exact
+        # client+format when another client can serve it.
+        calls = []
+
+        def fake_player(_id, client, **_kwargs):
+            calls.append(client)
+            return PLAYER
+
+        with patch.object(innertube, "_player", side_effect=fake_player), \
+                patch.object(innertube, "_url_status",
+                             return_value=(True, 200)), \
+                patch.object(innertube._auth, "access_token",
+                             return_value=""):
+            first = innertube.get_stream(
+                "alt12345678", "audio", "high", alternate_first=True)
+            second = innertube.get_stream(
+                "alt12345678", "audio", "high", alternate_first=True)
+        self.assertEqual(first["player_client"], "ios_producer")
+        # The refused format is excluded, so the recovery is a
+        # genuinely different route (opus instead of the AAC that
+        # took the 403), never the same client+format re-minted.
+        self.assertNotEqual(second["format_id"], first["format_id"])
+
+    def test_cancelled_extraction_is_specific(self):
+        with patch.object(innertube, "_player", return_value=PLAYER):
+            with self.assertRaises(innertube.InnerTubeError) as ctx:
+                innertube.get_stream(
+                    "abcdefghijk", "audio", cancelled=lambda: True)
+        self.assertEqual(ctx.exception.code, "CANCELLED")
+        result = stream._error(str(ctx.exception), ctx.exception)
+        self.assertTrue(result["cancelled"])
+
+    def test_recovery_error_keeps_http_status(self):
+        # Status only in the message text still surfaces.
+        wrapped = stream._error(
+            "CDN recusou o download do áudio (HTTP 429)")
+        self.assertEqual(wrapped["httpStatus"], 429)
+        self.assertEqual(wrapped["code"], "INNERTUBE_PROVIDER_BLOCKED")
+        failure = innertube.InnerTubeError(
+            "InnerTube network error: URLError", "NETWORK_ERROR",
+            http_status=403)
+        with patch.object(stream, "get_audio_stream_url",
+                          side_effect=failure):
+            result = main.request("audio_stream", json.dumps(
+                {"url": "https://youtu.be/abcdefghijk"}))
+        self.assertEqual(result["httpStatus"], 403)
 
 if __name__ == "__main__":
     unittest.main()

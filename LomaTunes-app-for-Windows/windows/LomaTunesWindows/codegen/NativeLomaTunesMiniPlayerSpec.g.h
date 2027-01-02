@@ -54,6 +54,10 @@ struct LomaTunesMiniPlayerSpec : winrt::Microsoft::ReactNative::TurboModuleSpec 
           "isVisible",
           "    REACT_METHOD(isVisible) void isVisible(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
           "    REACT_METHOD(isVisible) static void isVisible(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_EVENTEMITTER_SPEC_ERRORS(
+          5,
+          "onMiniPlayerAction",
+          "    REACT_EVENT(onMiniPlayerAction) std::function<void(std::string)> onMiniPlayerAction;\n");
   }
 };
 

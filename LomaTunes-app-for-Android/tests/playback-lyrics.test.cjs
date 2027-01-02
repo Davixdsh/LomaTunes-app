@@ -16,7 +16,7 @@ await test('a saved track plays its original audio without a catalog lookup',asy
 });
 await test('HLS container metadata survives extraction and the audio player receives m3u8',async()=>{
  const e=environment();e.h.mocks['./audioSourceService']={resolveAudioSource:async()=>studio,getCachedAudioSource:()=>studio};e.h.mocks['./prefetchService']={getPrefetchedStream:()=>null};
- e.h.bridge.getAudioStream=async()=>({success:true,url:'https://media.test/manifest?secret=hidden',ext:'mp4',protocol:'m3u8_native'});
+ e.h.bridge.getAudioStream=async(url)=>({success:true,url:'https://media.test/manifest?secret=hidden',ext:'mp4',protocol:'m3u8_native',video_id:(String(url).match(/[?&]v=([A-Za-z0-9_-]{11})/)||[])[1]});
  const result=await e.h.load('src/services/mediaService.js').playAudio(song());assert.equal(result.success,true);assert.equal(result.sound.source.overrideFileExtensionAndroid,'m3u8');
  const make=e.h.load('src/utils/streamMetadata.js').createPlaybackSource;
  assert.equal(make({url:'https://media.test/a',ext:'mp4',playback_ext:'m3u8'},'video').overrideFileExtensionAndroid,'m3u8');
@@ -58,9 +58,9 @@ await test('approving lyrics during an automatic lookup prevents the old result 
  const e=environment();let finish;e.h.remote(url=>String(url).includes('lrclib')?new Promise(resolve=>{finish=resolve;}):Promise.resolve({}));const lyrics=e.h.load('src/services/lyricsService.js');const pending=lyrics.fetchLyricsForTrack(song());
  for(let i=0;i<10&&!finish;i++)await tick();assert.ok(finish);await e.prefs.approveLyricsVersion(song(),{id:9,plainText:'Chosen'});finish(record(1));assert.equal((await pending).data.id,9);
 });
-await test('lyrics display settings are bounded and shared through the existing Firebase preferences',async()=>{
+await test('lyrics display settings are bounded and stored in local preferences',async()=>{
  const e=environment();await e.prefs.setLyricsDisplay({fontScale:9,contrast:'high'});const settings=await e.prefs.getPlayerPreferences();assert.equal(settings.lyricsDisplay.fontScale,1.8);assert.equal(settings.lyricsDisplay.contrast,'high');
- const other=await e.prefs.getSongPreferences(song());assert.equal(other.approvedLyrics,null);assert.ok(e.writes.some(path=>path.endsWith('/player_settings')));
+ const other=await e.prefs.getSongPreferences(song());assert.equal(other.approvedLyrics,null);assert.ok([...e.h.stored.keys()].some(key=>key.endsWith('/player_settings')));
  await assert.rejects(()=>e.prefs.approveLyricsVersion(song(),{id:3,plainText:''}),/vazia/);
 });
 await test('malformed stored lyric rows do not crash playback preference reads',async()=>{
@@ -69,10 +69,10 @@ await test('malformed stored lyric rows do not crash playback preference reads',
  assert.equal(choice.lines.length,1);assert.equal(choice.lines[0].text,'Valid');
  assert.equal(normalize({id:0,plainText:'Text'}),null);
 });
-await test('a delayed preference lookup cannot show approved lyrics from an account that was left',async()=>{
+await test('a delayed preference lookup cannot show approved lyrics from a profile that was left',async()=>{
  const e=environment();let scope='A',finish;
  e.h.mocks['./musicPreferencesService']={getPreferenceScope:()=>scope,getSongPreferences:()=>new Promise(resolve=>{finish=resolve;})};
- e.h.remote(async()=>{throw Error('Must not fetch after account switch');});
+ e.h.remote(async()=>{throw Error('Must not fetch after profile switch');});
  const pending=e.h.load('src/services/lyricsService.js').fetchLyricsForTrack(song());
  scope='B';finish({approvedLyrics:{id:1,plainText:'From A'}});
  assert.equal((await pending).status,'cancelled');
@@ -173,8 +173,8 @@ await test('mounted Player keeps audio on failed native clip load and switches o
  },getSelectedAudioSource:()=>studio,getCachedVideoSource:()=>null};
  e.h.mocks['../services/mediaService']={setupAudioMode:async()=>{},getLastMediaTypePreference:async()=> 'audio',saveMediaTypePreference(){},playAudio:async t=>{calls.push(['play-audio']);active=t;return {success:true};},pauseAudio:async()=>({success:true}),resumeAudio:async()=>({success:true}),stopAudio:async()=>{calls.push(['stop-audio']);active=null;status={isLoaded:false};},seekTo:async()=>({success:true}),onPlaybackStatusChange:fn=>{statusCallback=fn;return()=>{};},getPlaybackStatus:()=>status,getCurrentTrack:()=>active,rememberPlaybackTrack(){},getActiveMediaFilePath:()=>null,getActiveAudioSource:()=>studio,getCurrentStreamDiagnostics:()=>({}),invalidateStreamCache(){},invalidateActiveStream(){},getStreamUrl:async(_uri,_type,options)=>{
    if (options.preferRemote) {calls.push(['remote-video']);return {success:false,code:'REMOTE_STREAM_ERROR'};}
-   if (options.alternateClient) {calls.push(['alternate-video']);return {success:false,code:'YTDLP_PROVIDER_BLOCKED',category:'bot',extraction_attempts:[{client:'android_vr',account:false,outcome:'YTDLP_PROVIDER_BLOCKED',category:'bot'}]};}
-   return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'local-ytdlp'};
+   if (options.alternateClient) {calls.push(['alternate-video']);return {success:false,code:'INNERTUBE_PROVIDER_BLOCKED',category:'bot',extraction_attempts:[{client:'android_vr',account:false,outcome:'INNERTUBE_PROVIDER_BLOCKED',category:'bot'}]};}
+   return {success:true,url:'https://media.test/hls',protocol:'m3u8_native',ext:'mp4',source:'youtube-innertube'};
  }};
  // Refactor refactor/split-lomatunes: usePlayerQueue (src/screens/player/)
  // imports the same modules with the '../../...' specifier.
@@ -236,7 +236,7 @@ await test('generic Windows player load failure enters the automatic recovery la
  assert.equal(errors.isRetryablePlayerLoadError({code:'PLAYER_LOAD_ERROR',message:'Falha de rede ao abrir a fonte de mídia.'}),true);
  assert.equal(errors.isRetryablePlayerLoadError({code:'STREAM_HTTP_410',httpStatus:410}),true);
  assert.equal(errors.isRetryablePlayerLoadError({code:'PLAYER_LOAD_TIMEOUT'}),true);
- assert.equal(errors.isRetryablePlayerLoadError({code:'YTDLP_VIDEO_UNAVAILABLE'}),false);
+ assert.equal(errors.isRetryablePlayerLoadError({code:'INNERTUBE_VIDEO_UNAVAILABLE'}),false);
  assert.equal(errors.isRetryablePlayerLoadError({code:'CANCELLED'}),false);
  const fs=require('node:fs'),path=require('node:path');
  const hook=fs.readFileSync(path.join(__dirname,'../src/screens/player/usePlayerPlayback.js'),'utf8');

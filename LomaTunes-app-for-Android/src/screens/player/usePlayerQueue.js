@@ -23,8 +23,15 @@ import { getActiveMediaFilePath } from '../../services/mediaService';
 import { personalizeQueue } from '../../services/musicPreferencesService';
 import { logEvent } from '../../services/diagnosticsService';
 import { savePlayerQueueSession } from '../../services/playerQueueSession';
+import { getStickyMediaType } from '../../utils/playbackMode';
+import { clipBreakerOpen, onClipBreakerChange } from '../../utils/clipSessionBreaker';
+import { settledArtworkUrl } from '../../utils/artworkUrl';
+import { onYouTubeAccountChange } from '../../services/youtubeAccountService';
+import { clearPrefetchState } from '../../services/prefetchService';
+import { isInstrumentalMode } from '../../services/instrumentalService';
 import { getActiveProfileId } from '../../services/profileService';
 import * as cacheMaintenance from '../../services/cacheMaintenanceService';
+import { scheduleBackgroundWork, PRIORITY } from '../../services/backgroundWorkScheduler';
 import styles from './Player.styles';
 
 // Track duration arrives as "m:ss" text or seconds; show "m:ss".
@@ -122,6 +129,50 @@ export default function usePlayerQueue({
   const queueExtendAttemptedRef = useRef(-1);
   const queueBrowseThroughRef = useRef(0);
   const counterpartAttemptedRef = useRef(new Set());
+  const [counterpartEpoch, setCounterpartEpoch] = useState(0);
+  // Breaker-converted queue tracks settle in audio: their
+  // covers are the square audio ones.
+  const [clipBreaker, setClipBreaker] = useState(clipBreakerOpen());
+  useEffect(() => onClipBreakerChange(setClipBreaker), []);
+
+  // Counterpart re-fetch after login (item 79): anonymous next
+  // answers carry no counterpart wrappers, so a slot attempted
+  // signed-out must be asked again once a session exists --
+  // otherwise the videoclip button never appears this session.
+  const counterpartSignedInRef = useRef(false);
+  useEffect(() => onYouTubeAccountChange((account) => {
+    const signedIn = account?.signedIn === true
+      || account?.web?.signedIn === true
+      || account?.oauth?.signedIn === true;
+    // Only the signed-out -> signed-in transition re-asks:
+    // account announcements repeat (web + OAuth, status
+    // refreshes) and each one used to clear the attempted set
+    // and bump the epoch, re-fetching every slot again.
+    if (!signedIn) {
+      counterpartSignedInRef.current = false;
+      return;
+    }
+    if (counterpartSignedInRef.current) return;
+    counterpartSignedInRef.current = true;
+    counterpartAttemptedRef.current.clear();
+    queueRef.current.slice(
+      queueIndexRef.current, queueIndexRef.current + 4,
+    ).forEach((item) => {
+      if (item) clearPrefetchState(item, 'video');
+    });
+    setQueue((previous) => {
+      let changed = false;
+      const next = previous.map((item) => {
+        if (!item?.counterpartAbsentAuthoritative) return item;
+        changed = true;
+        const { counterpartAbsentAuthoritative, ...rest } = item;
+        return rest;
+      });
+      if (changed) queueRef.current = next;
+      return changed ? next : previous;
+    });
+    setCounterpartEpoch((epoch) => epoch + 1);
+  }), []);
 
   const scrollProps = useMemo(() => ({
     scrollRef: pageScrollRef,
@@ -143,6 +194,7 @@ export default function usePlayerQueue({
         seedTrack: queueMetaRef.current.seedTrack,
         isPlaylistQueue: playlistQueueRef.current,
         radioSource: queueMetaRef.current.radioSource || '',
+        mediaType: getStickyMediaType(),
       });
     }
   }, [queue, queueIndex]);
@@ -167,11 +219,15 @@ export default function usePlayerQueue({
   }, []);
 
   // Recalculate the queue for a selected track (keeps the 0..prefix history).
-  const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1) => {
+  const rebuildQueueAround = useCallback(async (seedTrack, prefixLength = 1, options = {}) => {
     if (!seedTrack) return;
     // Playlist queue is closed: clicking a queue track must not append
     // recommendations after the playlist tracks.
     if (playlistQueueRef.current) return;
+    // A queue already playing keeps its exact next songs: late
+    // recommendations never replace, append to, or relabel it.
+    if (options.preserveFuture === true
+      && queueRef.current.length > prefixLength) return;
     // The queue uses remote search, so it can be built while the audio opens.
     const seedKey = trackIdentityKey(seedTrack) || seedTrack.uri || String(seedTrack.id || seedTrack.title || '');
     const meta = queueMetaRef.current;
@@ -229,14 +285,23 @@ export default function usePlayerQueue({
       meta.seedTrack = { ...seedTrack, counterpartAbsentAuthoritative: true };
       onSeedCounterpart?.(build.seedCounterpartVideoId, null, true);
     }
+    // Late recommendations must never replace the next songs of
+    // a queue already playing (Davi 2026-12-26): preserveFuture
+    // keeps every existing future track in order and only appends
+    // new recommendations after them. Explicit track selection
+    // still replaces the future as before.
+    const preserved = options.preserveFuture === true
+      && queueRef.current.length > prefix.length
+      ? queueRef.current
+      : prefix;
     const nextQueue = withSeedCounterpart(
-      appendUniqueToQueue(prefix, build.tracks || []),
+      appendUniqueToQueue(preserved, build.tracks || []),
       build.seedCounterpartVideoId, build.seedCounterpart,
       build.seedCounterpartAbsentAuthoritative);
     // Identity proof of the grid as shown: the next page after the
     // chosen track (queue[index+1..index+50]), counted and hashed
     // after appendUnique, so dedupe drops are visible in the log.
-    const upcoming = nextQueue.slice(prefix.length, prefix.length + QUEUE_PAGE_SIZE);
+    const upcoming = nextQueue.slice(preserved.length, preserved.length + QUEUE_PAGE_SIZE);
     logEvent('PREFETCH', 'Grade de recomendações do Player', {
       detail: { source: build.gridSource || 'local', radioSource: meta.radioSource, localQueue: build.localQueue || 'enabled', count: upcoming.length, idsHash: queueIdsHash(upcoming) },
     });
@@ -269,22 +334,55 @@ export default function usePlayerQueue({
       counterpartAttemptedRef.current.add(item.videoId || item.id);
     });
     let cancelled = false;
+    const completedIds = new Set();
     (async () => {
-      for (const target of targets) {
+      for (const [targetOffset, target] of targets.entries()) {
         if (cancelled) return;
         const videoId = target.videoId || target.id;
+        // Counterpart metadata is heavy (a full next-panel build)
+        // and used to run in parallel with prefetch extraction and
+        // next-lyrics at track start. Through the gradual
+        // scheduler it interleaves by priority: current slot after
+        // next audio/lyrics, further slots later. Queue order and
+        // identity are untouched, as before.
         // eslint-disable-next-line no-await-in-loop
-        const build = await buildRelatedQueue(target, {
-          userId: userIdRef.current,
-          maxResults: QUEUE_PAGE_SIZE,
-          usedVariants: [],
-          blockedKeys: [],
-          // Counterpart metadata only ever comes from YouTube
-          // Music's next panel, whatever the recommendation
-          // source choice is; queue itself stays untouched.
-          recommendationSource: 'youtube-music',
+        const build = await scheduleBackgroundWork({
+          label: `counterpart-${targetOffset}`,
+          priority: PRIORITY.HIGH + 8 + Math.min(targetOffset, 2) * 10,
+          // Epoch in the dedupe key: after login the re-ask
+          // must not join the still-pending anonymous fetch
+          // (whose answer carries no counterpart) and then
+          // mark the slot attempted on that empty answer.
+          key: `counterpart:${counterpartEpoch}:${videoId}`,
+          dedupe: true,
+          run: () => buildRelatedQueue(target, {
+            userId: userIdRef.current,
+            maxResults: QUEUE_PAGE_SIZE,
+            usedVariants: [],
+            blockedKeys: [],
+            // Counterpart metadata only ever comes from YouTube
+            // Music's next panel, whatever the recommendation
+            // source choice is; queue itself stays untouched.
+            recommendationSource: 'youtube-music',
+          }),
         }).catch(() => null);
-        if (cancelled || !build) continue;
+        completedIds.add(videoId);
+        if (!build) {
+          // A failed metadata fetch proves nothing: allow a later
+          // queue change to retry instead of hiding the videoclip
+          // button for the whole Player session. A completed fetch
+          // with no counterpart stays attempted -- anonymous next
+          // answers carry no counterpart wrappers at all (verified
+          // 2026-12-23: 50 panel items, counterpartCount 0, every
+          // request variant), so retrying that would only repeat
+          // the same server answer.
+          counterpartAttemptedRef.current.delete(videoId);
+          continue;
+        }
+        // A queue-identity change mid-fetch does not invalidate
+        // the metadata: applying it to the same videoId slot is
+        // idempotent, and discarding it while the slot stayed
+        // marked attempted hid the button for the session.
         const byVideoId = new Map();
         (build.tracks || []).forEach((item) => {
           const id = item?.videoId || item?.id;
@@ -330,14 +428,25 @@ export default function usePlayerQueue({
         });
       }
     })();
-    return () => { cancelled = true; };
+    return () => {
+      cancelled = true;
+      // Slots this run never completed are not attempted in
+      // truth: release them so the next effect run re-asks
+      // (the scheduler dedupes the still-pending job).
+      targets.forEach((item) => {
+        const id = item.videoId || item.id;
+        if (!completedIds.has(id)) {
+          counterpartAttemptedRef.current.delete(id);
+        }
+      });
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [queue, queueIndex]);
+  }, [queue, queueIndex, counterpartEpoch]);
 
   // Generate new songs in the background when nearing the end of the queue.
   // Returns how many songs were added; with force=true it ignores the
   // region limits so the Player never sits idle at the end of the queue.
-  const maybeExtendQueue = useCallback((options = {}) => {
+  const runMaybeExtendQueue = useCallback((options = {}) => {
     // Playlists are closed queues: when the last track ends, do not mix in
     // automatic recommendations or change the user-defined order.
     if (playlistQueueRef.current) return Promise.resolve(0);
@@ -444,14 +553,40 @@ export default function usePlayerQueue({
     return run;
   }, [computeBlockedKeys]);
 
+  // Non-forced extension (queue still has tracks) is background
+  // work: it goes through the gradual scheduler instead of
+  // bursting at track start. Forced extension (end of queue, the
+  // Player must not sit idle) stays immediate.
+  const maybeExtendQueue = useCallback((options = {}) => {
+    if (options && options.force === true) return runMaybeExtendQueue(options);
+    if (playlistQueueRef.current) return Promise.resolve(0);
+    return scheduleBackgroundWork({
+      label: 'queue-extend',
+      priority: PRIORITY.LOW + 4,
+      key: 'queue-extend',
+      dedupe: true,
+      run: () => runMaybeExtendQueue(options),
+    });
+  }, [runMaybeExtendQueue]);
+
   const scheduleQueuePrefetch = useCallback(() => {
     // The current track plays first; only preload when the native module is
     // free (no download/preparation of the current song in progress).
-    if (isLoadingRef.current || !isPlayingRef.current) return;
+    // Only the current track's own load blocks prefetch (native
+    // module busy). Requiring isPlaying delayed the window until
+    // playback status flipped, shrinking the head start.
+    if (isLoadingRef.current) return;
     schedulePrefetch({
       queue: queueRef.current,
       currentIndex: queueIndexRef.current,
-      mediaType: mediaTypeRef.current || 'audio',
+      // Prefetch the mode the advance will present (sticky
+      // intent), not a fallback presentation (item 76). With
+      // the clip session breaker open the advance settles in
+      // audio, so no clip prefetch burns time/antibot.
+      mediaType: isInstrumentalMode() || clipBreakerOpen()
+        ? 'audio'
+        : (getStickyMediaType() === 'video'
+          ? 'video' : (mediaTypeRef.current || 'audio')),
     });
   }, []);
 
@@ -459,6 +594,15 @@ export default function usePlayerQueue({
   // window (current track + next 3 + previous ones), files being prepared/
   // downloaded and files in use by the player. Never interrupts playback.
   const runCacheMaintenance = useCallback(() => {
+    // Cache cleanup scans files; it is the lowest-priority work
+    // and must never burst alongside extraction/lyrics at track
+    // start. State is captured when the job actually runs.
+    scheduleBackgroundWork({
+      label: 'cache-maintenance',
+      priority: PRIORITY.BACKGROUND,
+      key: 'cache-maintenance',
+      dedupe: true,
+      run: () => {
     const states = getPrefetchStates() || {};
     const readyKeys = [];
     const downloadingKeys = [];
@@ -472,12 +616,14 @@ export default function usePlayerQueue({
     if (videoFilePathRef.current) inUsePaths.push(videoFilePathRef.current);
     const audioPath = getActiveMediaFilePath();
     if (audioPath) inUsePaths.push(audioPath);
-    cacheMaintenance.runCacheCleanup({
+    return cacheMaintenance.runCacheCleanup({
       windowTracks: queueRef.current,
       windowIndex: queueIndexRef.current,
       readyKeys,
       downloadingKeys,
       inUsePaths,
+    }).catch(() => {});
+      },
     }).catch(() => {});
   }, []);
 
@@ -582,8 +728,10 @@ export default function usePlayerQueue({
         >
           <View style={styles.queueCardArtwork}>
             <TrackArtwork
-              uri={track.artworkUrl}
-              extraUris={track.artworkFallbackUrl}
+              uri={clipBreaker
+                ? settledArtworkUrl(track, 'audio') || track.artworkUrl
+                : track.artworkUrl}
+              extraUris={track.artworkFallbackUrl || track.artworkUrl}
               videoId={track.videoId || track.id}
               style={styles.artwork}
               resizeMode="cover"
@@ -612,7 +760,7 @@ export default function usePlayerQueue({
         </TouchableOpacity>
       )}
     </Focusable>
-  ), [queueIndex, recommendationColumns, scrollProps,
+  ), [queueIndex, recommendationColumns, scrollProps, clipBreaker,
     touchVisibleControls, ensureRowVisible, browseQueueFrom,
     playQueueTrackRef]);
 

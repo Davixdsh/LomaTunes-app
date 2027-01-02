@@ -17,11 +17,11 @@ export default function ApprovedChoicesModal({ visible, onClose }) {
     return () => { request.current++; remove(); hardware.remove(); FocusManager.setActiveGroups(['profile', 'default'], 'profile'); setTimeout(() => FocusManager.focus('profile-approvals'), 0); };
   }, [visible]);
   async function refresh() {
-    const generation = ++request.current; setBusy(true); setMessage('Consultando Firebase…');
+    const generation = ++request.current; setBusy(true); setMessage('Consultando registros locais…');
     try {
       const result = await listApprovedChoices();
       if (generation !== request.current) return;
-      setRecords(result.records); setMessage(result.cloudError ? `Exibindo dados locais; Firebase pendente: ${result.cloudError}` : 'Catálogo atualizado do Firebase.');
+      setRecords(result.records); setMessage('Catálogo local atualizado.');
     } catch (error) { if (generation === request.current) setMessage(error.message); }
     finally { if (generation === request.current) setBusy(false); }
   }
@@ -38,15 +38,15 @@ export default function ApprovedChoicesModal({ visible, onClose }) {
   const filtered = records.filter(item => normalizeName(`${item.artist} ${item.title} ${item.approvedLyrics?.title || ''}`).includes(normalizeName(query)));
   return <View style={styles.overlay}><ScrollView ref={scroll} style={styles.panel} contentContainerStyle={styles.content} onScroll={event => { offset.current = event.nativeEvent.contentOffset.y; }} scrollEventThrottle={16}>
     <Text style={styles.title}>Letras e versões aprovadas</Text>
-    <Text style={styles.text}>Catálogo compartilhado, inclusive para visitantes. Remover uma aprovação altera a escolha compartilhada em todos os aparelhos.</Text>
+    <Text style={styles.text}>Registros salvos neste aparelho, neste perfil. Remover uma aprovação altera a escolha somente aqui.</Text>
     <Focusable id="approvals-query" group="approved-choices" order={order++} scrollRef={scroll} scrollOffsetRef={offset} onPress={() => input.current?.focus()}><TextInput ref={input} value={query} onChangeText={setQuery} placeholder="Buscar música ou artista" placeholderTextColor="#aaa" style={styles.input} /></Focusable>
-    {button('refresh', 'Atualizar do Firebase', refresh)}
+    {button('refresh', 'Atualizar lista local', refresh)}
     <Text style={styles.text}>{filtered.length} registro(s) · {message}</Text>
     {filtered.map(item => <View key={item.id} style={styles.card}>
       <Text style={styles.title}>{item.artist || item.approved?.artist || 'Artista'} — {item.title || item.approvedLyrics?.title || item.approved?.title || 'Música'}</Text>
       {item.approved && <Text style={styles.text}>Estúdio: {item.approved.channel || item.approved.title} · {item.approved.videoId}</Text>}
       {item.approvedLyrics && <Text style={styles.text}>Letra LRCLIB: {item.approvedLyrics.id} · {item.approvedLyrics.title}</Text>}
-      <Text style={styles.text}>Rejeições de áudio: {item.rejectedAudioIds.length} · {item.cloud === 'synced' ? 'Sincronizado' : 'Pendente'}</Text>
+      <Text style={styles.text}>Rejeições de áudio: {item.rejectedAudioIds.length} · Salvo neste aparelho</Text>
       {item.approved && button(`${item.id}-audio`, 'Excluir aprovação de estúdio', () => remove(item.id, 'audio'))}
       {item.approvedLyrics && button(`${item.id}-lyrics`, 'Excluir aprovação da letra', () => remove(item.id, 'lyrics'))}
       {button(`${item.id}-all`, 'Excluir escolhas deste registro', () => remove(item.id))}

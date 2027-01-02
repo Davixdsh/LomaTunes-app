@@ -1,14 +1,14 @@
 /**
- * MusicService - LomaTunes Mobile
- * 
- * Song, playlist and history management service.
- * History/most-played sync with Firestore when Firebase is configured,
- * but every read degrades to local data (last cloud snapshot, locally
- * recorded plays, local playlists and the recommendation profile) when
- * it is not — guest/offline mode never surfaces a technical Firebase
- * error. Playlists are offline-first in the local playlist store
- * (Firebase only migrates and syncs them in the background).
- * 
+ * MusicService - LomaTunes
+ *
+ * Song, playlist and history management, local-only. Most-played,
+ * Meu Mix and playback history live in AsyncStorage on this device
+ * (plus the local playlist store and recommendation profile); plays
+ * are counted locally and nothing is sent to a remote account.
+ * Snapshots an older build keyed by a per-account id inside the same
+ * local profile are consolidated into the current local id on first
+ * use, so existing history keeps showing.
+ *
  * Features:
  * - Most Played (most played songs)
  * - Meu Mix (random artists)
@@ -17,21 +17,6 @@
  * - Play counting
  */
 
-import {
-  collection,
-  doc,
-  getDocs,
-  getDoc,
-  setDoc,
-  updateDoc,
-  increment,
-  query,
-  where,
-  orderBy,
-  limit,
-  deleteDoc,
-  serverTimestamp,
-} from 'firebase/firestore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { profileScopedKey } from './profileService';
 import { isMusicContent } from './musicContentPolicy';
@@ -41,7 +26,6 @@ import {
   recommendationSongKey,
   topProfileEntries,
 } from './recommendationProfileService';
-import { getDb, isFirebaseUnavailableError } from '../config/firebase';
 import { getChannelName, cleanArtistName, cleanArtistList, cleanTrackArtistFields } from './artistService';
 import {
   addTrackToLocalPlaylist,
@@ -50,6 +34,8 @@ import {
   getLocalPlaylistTracks,
   listLocalPlaylists,
 } from './playlistStore';
+import { historyIdentityFields } from '../utils/playbackMode';
+import { sanitizeCounterpart } from '../utils/counterpartSync';
 
 function sourceMetadata(track) {
   return { channel: getChannelName(track), originalTitle: track.originalTitle || track.title || '', duration: track.duration || '00:00',
@@ -59,18 +45,16 @@ function sourceMetadata(track) {
 }
 
 // ---------------------------------------------------------------------------
-// Local Home data (offline-first fallback)
+// Local Home data
 //
-// The last successful cloud snapshot of most-played / Meu Mix / history is
-// kept in AsyncStorage per user, and plays recorded without Firebase are
-// counted into the same snapshot. When Firebase is unavailable (missing
-// EXPO_PUBLIC_* variables, guest mode, SDK failure) or a cloud read fails,
-// Home is served from this snapshot merged with local playlists and the
-// recommendation profile instead of showing a technical error.
+// Most-played / Meu Mix / history snapshots are kept in AsyncStorage
+// per local id, and every play is counted into the same snapshot.
+// Home is served from this snapshot merged with local playlists and
+// the recommendation profile.
 // ---------------------------------------------------------------------------
 
 const HOME_CACHE_PREFIX = '@loma/home-cache/v1/';
-const FRIENDLY_LOAD_ERROR = 'Não foi possível carregar agora. Verifique sua conexão e tente novamente.';
+const HOME_CACHE_KINDS = ['most-played', 'my-mix', 'history'];
 
 function homeCacheKey(kind, userId) {
   return profileScopedKey(`${HOME_CACHE_PREFIX}${kind}/${encodeURIComponent(String(userId || 'guest'))}`);
@@ -110,13 +94,111 @@ async function writeHomeCache(kind, userId, items) {
       homeCacheKey(kind, userId),
       JSON.stringify(jsonSafe(items).slice(0, 100))
     );
-  } catch (_) { /* local snapshot is best-effort */ }
+    return true;
+  } catch (_) { /* local snapshot is best-effort */ return false; }
+}
+
+const consolidatedHomeIds = new Set();
+
+function mergeHomeItems(kind, current, incoming) {
+  const merged = [...current];
+  const keyOf = item => kind === 'my-mix'
+    ? recommendationArtistKey({ artist: item?.artist })
+    : `${item?.id || item?.uri || ''}:${kind === 'history' ? (item?.playedAt || '') : ''}`;
+  const seen = new Map(merged.map((item, index) => [keyOf(item), index]));
+  for (const item of incoming) {
+    if (!item || typeof item !== 'object') continue;
+    const key = keyOf(item);
+    if (!key || key === ':') continue;
+    if (!seen.has(key)) {
+      seen.set(key, merged.length);
+      merged.push(item);
+    } else if (kind !== 'history') {
+      const at = seen.get(key);
+      const field = kind === 'my-mix' ? 'totalPlays' : 'count';
+      if ((Number(item[field]) || 0) > (Number(merged[at][field]) || 0)) {
+        merged[at] = item;
+      }
+    }
+  }
+  if (kind === 'history') {
+    merged.sort((a, b) => (Number(b.playedAt) || 0) - (Number(a.playedAt) || 0));
+  } else if (kind === 'most-played') {
+    merged.sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
+  }
+  return merged.slice(0, 100);
+}
+
+/**
+ * Consolidate Home snapshots an older build keyed by another id
+ * inside the same local profile into the current local id, once per
+ * id per session. Source keys are removed only after the merged
+ * snapshot is written; other profiles' snapshots are untouched.
+ */
+async function consolidateHomeCache(userId) {
+  const targetId = String(userId || 'guest');
+  const targetKey = homeCacheKey('most-played', targetId);
+  const profileSuffix = targetKey.slice(
+    `${HOME_CACHE_PREFIX}most-played/${encodeURIComponent(targetId)}`.length);
+  const guard = `${targetId}${profileSuffix}`;
+  if (consolidatedHomeIds.has(guard)) return;
+  consolidatedHomeIds.add(guard);
+  try {
+    if (typeof AsyncStorage.getAllKeys !== 'function') return;
+    const keys = await AsyncStorage.getAllKeys();
+    const sources = new Map(); // kind -> [keys]
+    for (const key of keys) {
+      const text = String(key);
+      if (!text.startsWith(HOME_CACHE_PREFIX)) continue;
+      const rest = text.slice(HOME_CACHE_PREFIX.length);
+      const slash = rest.indexOf('/');
+      if (slash <= 0) continue;
+      const kind = rest.slice(0, slash);
+      if (!HOME_CACHE_KINDS.includes(kind)) continue;
+      const tail = rest.slice(slash + 1);
+      if (!tail.endsWith(profileSuffix)) continue;
+      const sourceId = tail.slice(0, tail.length - profileSuffix.length);
+      if (!sourceId || sourceId === encodeURIComponent(targetId)) continue;
+      // The default profile has no suffix, so without this guard an
+      // extra profile's snapshot (<id>::profile:<profile>) would be
+      // absorbed into the default profile and its key deleted --
+      // profiles must never consolidate into each other.
+      if (sourceId.includes('::profile:')) continue;
+      if (!sources.has(kind)) sources.set(kind, []);
+      sources.get(kind).push(text);
+    }
+    for (const [kind, sourceKeys] of sources) {
+      let merged = await readHomeCache(kind, targetId);
+      const removable = [];
+      for (const key of sourceKeys) {
+        let parsed = null;
+        try { parsed = JSON.parse(await AsyncStorage.getItem(key) || 'null'); }
+        catch (_) { continue; }
+        if (!Array.isArray(parsed)) continue;
+        merged = mergeHomeItems(kind, merged, parsed);
+        removable.push(key);
+      }
+      if (removable.length) {
+        await writeHomeCache(kind, targetId, merged);
+        for (const key of removable) await AsyncStorage.removeItem(key);
+      }
+    }
+  } catch (_) {
+    consolidatedHomeIds.delete(guard);
+  }
 }
 
 function localTrack(track, count) {
   const id = track?.id || track?.videoId || track?.docId || null;
   const uri = track?.uri || (id ? `https://www.youtube.com/watch?v=${id}` : null);
   if (!id || !uri || !track?.title) return null;
+  // Identity of the version that actually played (audit items
+  // 1-2): counterpart pair, musicVideoType and recorded mode
+  // survive persistence, so a history entry reopens the clip
+  // it recorded instead of always the audio. Entries written
+  // by older builds simply lack these fields and still read.
+  const identity = historyIdentityFields(
+    track, track.playedMediaType, track.clipVideoId);
   return {
     id: String(id),
     title: track.title,
@@ -125,6 +207,17 @@ function localTrack(track, count) {
     uri,
     isMusicTrack: track.isMusicTrack === true,
     ...sourceMetadata(track),
+    videoId: identity.videoId || String(id),
+    musicVideoType: identity.musicVideoType,
+    counterpart: identity.counterpart
+      ? sanitizeCounterpart(identity.counterpart, String(id)) : null,
+    // Only a recorded play claims a mode; a playlist/most-played
+    // track that was never recorded keeps its own identity mode.
+    playedMediaType: track.playedMediaType === 'video'
+      || track.playedMediaType === 'audio'
+      ? track.playedMediaType : null,
+    clipVideoId: identity.clipVideoId,
+    audioVideoId: identity.audioVideoId,
     count,
   };
 }
@@ -144,10 +237,10 @@ async function localPlaylistTracks(userId) {
 }
 
 /**
- * Most-played from local data only: the cached snapshot (last cloud read
- * plus locally recorded plays), topped up with local-playlist tracks the
- * recommendation profile shows repeated engagement with. Same 3+ plays
- * threshold as the cloud query.
+ * Most-played from local data: the snapshot of locally recorded
+ * plays, topped up with local-playlist tracks the recommendation
+ * profile shows repeated engagement with. Same 3+ plays threshold
+ * as before.
  */
 async function localMostPlayed(userId, maxResults) {
   const [cached, playlistTracks, profile] = await Promise.all([
@@ -161,7 +254,7 @@ async function localMostPlayed(userId, maxResults) {
     if (!normalized) return;
     const key = recommendationSongKey(normalized) || normalized.id;
     const score = profile?.tracks?.[key]?.score || 0;
-    // Same 3+ plays threshold as the cloud query; a strong profile signal
+    // Same 3+ plays threshold as before; a strong profile signal
     // (e.g. favourite) also qualifies a local-playlist track.
     if (count < 3 && score < 4.5) return;
     const previous = byKey.get(key);
@@ -181,7 +274,7 @@ async function localMostPlayed(userId, maxResults) {
 }
 
 /**
- * Meu Mix from local data only: the cached snapshot, else the artists the
+ * Meu Mix from local data: the cached snapshot, else the artists the
  * recommendation profile learned (enriched with artwork/counts from local
  * playlists and the most-played snapshot), else artists from local tracks.
  */
@@ -221,7 +314,7 @@ async function localMyMix(userId, maxResults) {
   });
   if (cached.length) {
     // Keep the snapshot, but let artists learned locally since then join
-    // the mix instead of being hidden by the older cloud snapshot.
+    // the mix instead of being hidden by the older snapshot.
     const seen = new Set(cached.map(entry =>
       recommendationArtistKey({ artist: entry.artist })));
     const merged = cached.map(entry => ({ ...entry, artist: cleanArtistName(entry.artist) || entry.artist }));
@@ -245,11 +338,108 @@ async function localMyMix(userId, maxResults) {
     }));
 }
 
-/** Count a play into the local snapshot so guest listening reaches Home. */
-async function recordLocalPlay(userId, trackData) {
+// One physical play counts once: a flip/retry of the same queue
+// slot carries the same playSessionKey and must not inflate
+// most-played or duplicate history (audit item 81). A bounded
+// SET per user, not just the last key: a flip refresh landing
+// after the next track already reported (serialized order:
+// play A, play B, flip-refresh A) compared only against B's
+// key and recounted A as a brand-new play.
+const playSessionsByUser = new Map();
+const MAX_REMEMBERED_PLAY_SESSIONS = 64;
+
+function hasPlaySession(dedupeKey, sessionKey) {
+  return playSessionsByUser.get(dedupeKey)?.has(sessionKey) === true;
+}
+
+function rememberPlaySession(dedupeKey, sessionKey) {
+  let sessions = playSessionsByUser.get(dedupeKey);
+  if (!sessions) {
+    sessions = new Set();
+    playSessionsByUser.set(dedupeKey, sessions);
+  }
+  sessions.add(sessionKey);
+  while (sessions.size > MAX_REMEMBERED_PLAY_SESSIONS) {
+    sessions.delete(sessions.values().next().value);
+  }
+}
+
+// recordLocalPlay is a read-modify-write over two snapshots:
+// concurrent calls (next track + flip refresh, rapid skips)
+// read the same base and the later write silently dropped the
+// earlier entry/count, and a flip refresh racing the first
+// write found no history entry to refresh (or refreshed the
+// PREVIOUS play of the same song, then got overwritten).
+// Serialize per user+profile -- the storage key already carries
+// both -- so each call reads what the previous one wrote and
+// the dedupe check sees the settled first write.
+const localPlayWriteChains = new Map();
+
+function enqueueLocalPlayWrite(userId, task) {
+  const key = homeCacheKey('history', userId);
+  const previous = localPlayWriteChains.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(task);
+  localPlayWriteChains.set(key, run);
+  const cleanup = () => {
+    if (localPlayWriteChains.get(key) === run) {
+      localPlayWriteChains.delete(key);
+    }
+  };
+  run.then(cleanup, cleanup);
+  return run;
+}
+
+/** Count a play into the local snapshot so listening reaches Home. */
+function recordLocalPlay(userId, trackData) {
+  return enqueueLocalPlayWrite(userId,
+    () => recordLocalPlayNow(userId, trackData));
+}
+
+async function recordLocalPlayNow(userId, trackData) {
   try {
     const id = trackData?.id || trackData?.videoId || trackData?.uri;
     if (!id) return;
+    const sessionKey = trackData.playSessionKey || null;
+    // Dedupe scope matches the write scope (user + profile):
+    // the same session key in another profile is a new play.
+    const dedupeKey = homeCacheKey('history', userId);
+    if (sessionKey && hasPlaySession(dedupeKey, sessionKey)) {
+      // Same play, new presentation (flip): refresh the latest
+      // history entry's recorded mode/identity so it reopens
+      // what the user ended up watching -- without recounting.
+      const history = await readHomeCache('history', userId);
+      // Refresh the entry THIS play session wrote, not merely
+      // the latest entry of the same song: a flip refresh
+      // landing after the song was played again must not
+      // rewrite the newer play's recorded mode. Entries from
+      // older builds carry no session stamp; only those fall
+      // back to the latest same-id entry.
+      let at = history.findIndex((entry) =>
+        entry?.playSessionKey === sessionKey);
+      if (at < 0) {
+        at = history.findIndex((entry) =>
+          !entry?.playSessionKey
+          && String(entry?.id || entry?.videoId || '') === String(id));
+      }
+      if (at >= 0 && trackData.playedMediaType) {
+        const identity = historyIdentityFields(
+          trackData, trackData.playedMediaType, trackData.clipVideoId);
+        history[at] = {
+          ...history[at],
+          playedMediaType: identity.playedMediaType,
+          clipVideoId: identity.clipVideoId,
+          audioVideoId: identity.audioVideoId,
+          musicVideoType: identity.musicVideoType
+            || history[at].musicVideoType || null,
+          counterpart: identity.counterpart
+            ? sanitizeCounterpart(identity.counterpart, String(id))
+            : history[at].counterpart || null,
+        };
+        await writeHomeCache('history', userId, history);
+      }
+      return;
+    }
+    if (!trackData.playedMediaType) trackData.playedMediaType = 'audio';
     const [mostPlayed, history] = await Promise.all([
       readHomeCache('most-played', userId),
       readHomeCache('history', userId),
@@ -259,310 +449,77 @@ async function recordLocalPlay(userId, trackData) {
       track => (recommendationSongKey(track) || String(track.id)) === key
     );
     const entry = localTrack({ ...trackData, id: String(id) }, (Number(existing?.count) || 0) + 1);
+    let wrote = true;
     if (entry) {
       entry.lastPlayed = Date.now();
       const next = [entry, ...mostPlayed.filter(track => track !== existing)]
         .sort((a, b) => (Number(b.count) || 0) - (Number(a.count) || 0));
-      await writeHomeCache('most-played', userId, next);
+      wrote = await writeHomeCache('most-played', userId, next) && wrote;
     }
     const historyEntry = localTrack({ ...trackData, id: String(id) }, 1);
     if (historyEntry) {
       historyEntry.playedAt = Date.now();
-      await writeHomeCache('history', userId, [historyEntry, ...history].slice(0, 100));
+      // Stamp the session on the history entry itself so a
+      // later flip refresh finds THIS play (see above).
+      if (sessionKey) historyEntry.playSessionKey = sessionKey;
+      wrote = await writeHomeCache('history', userId,
+        [historyEntry, ...history].slice(0, 100)) && wrote;
+    }
+    // Remember the session only after the write landed:
+    // remembering first meant a failed write still deduped
+    // the retry/flip refresh against a play that was never
+    // recorded, losing the count and the history entry.
+    if (sessionKey && wrote && (entry || historyEntry)) {
+      rememberPlaySession(dedupeKey, sessionKey);
     }
   } catch (_) { /* local snapshot is best-effort */ }
 }
 
 /**
- * Degraded read result: local data with no error when Firebase is simply
- * unavailable (guest mode is supported, empty sections are fine) or when
- * local data exists; a friendly, non-technical error only when a configured
- * cloud read failed and there is nothing local to show.
- */
-function degradedResult(items, error) {
-  const result = { count: items.length, source: 'local', offline: true };
-  if (!isFirebaseUnavailableError(error) && items.length === 0) {
-    result.error = FRIENDLY_LOAD_ERROR;
-  }
-  return result;
-}
-
-/**
- * Record a song play in Firestore.
- * Increment the track's play counter.
+ * Record a song play locally: most-played counter and history.
  */
 export async function reportPlay(userId, trackData) {
   trackData = cleanTrackArtistFields(trackData || {});
-  try {
-    const db = getDb();
-    const trackRef = doc(db, 'users', userId, 'Most played songs', trackData.id || trackData.uri);
-    
-    const existing = await getDoc(trackRef);
-    
-    if (existing.exists()) {
-      await updateDoc(trackRef, {
-        // Heal a contaminated artist/title stored by an older build.
-        title: trackData.title,
-        artist: cleanArtistName(trackData.artist) || cleanArtistName(trackData.author),
-        artworkUrl: trackData.artworkUrl || '',
-        uri: trackData.uri,
-        isMusicTrack: isMusicContent(trackData),
-        ...sourceMetadata(trackData),
-        count: increment(1),
-        lastPlayed: serverTimestamp(),
-      });
-    } else {
-      await setDoc(trackRef, {
-        title: trackData.title,
-        artist: cleanArtistName(trackData.artist) || cleanArtistName(trackData.author),
-        artworkUrl: trackData.artworkUrl || '',
-        uri: trackData.uri,
-      isMusicTrack: isMusicContent(trackData),
-      ...sourceMetadata(trackData),
-        count: 1,
-        firstPlayed: serverTimestamp(),
-        lastPlayed: serverTimestamp(),
-      });
-    }
-
-    // Add to history
-    await addToHistory(userId, trackData);
-
-    // Keep the local snapshot in step so Home stays correct if Firebase
-    // becomes unavailable later; the next cloud read remains authoritative.
-    await recordLocalPlay(userId, trackData);
-    return { success: true };
-  } catch (error) {
-    // Without Firebase the play still counts locally (guest/offline-first).
-    await recordLocalPlay(userId, trackData);
-    if (isFirebaseUnavailableError(error)) {
-      return { success: true, offline: true, source: 'local' };
-    }
-    console.warn('[Music] Play registrado só localmente:', error.code || error.message);
-    return { success: false, offline: true, error: error.message };
-  }
+  // Consolidation is also a read-modify-write over the same
+  // snapshots: it belongs inside the same per-user serialized
+  // section, or a second play could write first and the
+  // consolidation merge would overwrite it. recordLocalPlayNow
+  // directly -- recordLocalPlay would enqueue behind this very
+  // section and deadlock.
+  await enqueueLocalPlayWrite(userId, async () => {
+    await consolidateHomeCache(userId);
+    await recordLocalPlayNow(userId, trackData);
+  });
+  return { success: true, source: 'local' };
 }
 
 /**
- * Add a song to the playback history.
- */
-async function addToHistory(userId, trackData) {
-  trackData = cleanTrackArtistFields(trackData || {});
-  try {
-    const db = getDb();
-    const historyRef = doc(collection(db, 'users', userId, 'History'));
-    
-    await setDoc(historyRef, {
-      title: trackData.title,
-      artist: cleanArtistName(trackData.artist) || cleanArtistName(trackData.author),
-      artworkUrl: trackData.artworkUrl || '',
-      uri: trackData.uri,
-      isMusicTrack: isMusicContent(trackData),
-      ...sourceMetadata(trackData),
-      playedAt: serverTimestamp(),
-    });
-
-    // Keep only the last 100 records
-    const q = query(
-      collection(db, 'users', userId, 'History'),
-      orderBy('playedAt', 'desc')
-    );
-    const snapshot = await getDocs(q);
-    
-    if (snapshot.size > 100) {
-      const toDelete = snapshot.docs.slice(100);
-      for (const docSnap of toDelete) {
-        await deleteDoc(docSnap.ref);
-      }
-    }
-  } catch (error) {
-    console.error('Erro ao adicionar ao histórico:', error);
-  }
-}
-
-/**
- * Fetch the user's most played songs.
+ * Fetch the most played songs from local data.
  * Returns tracks with count >= 3, ordered by count.
  */
 export async function getMostPlayed(userId, maxResults = 20) {
-  try {
-    const db = getDb();
-    const colRef = collection(db, 'users', userId, 'Most played songs');
-    // Note: This query requires a composite index in Firestore:
-    // Collection: users/{uid}/Most played songs
-    // Field 1: count (Ascending)
-    // Field 2: count (Descending)
-    // Create the index in Firebase Console > Firestore > Indexes
-    const q = query(
-      colRef,
-      where('count', '>=', 3),
-      orderBy('count', 'desc'),
-      limit(maxResults)
-    );
-    
-    const snapshot = await getDocs(q);
-    const tracks = [];
-
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data();
-      tracks.push({
-        id: docSnap.id,
-        title: data.title,
-        artist: cleanArtistName(data.artist) || cleanArtistName(data.author),
-        artworkUrl: data.artworkUrl || '',
-        uri: data.uri,
-        isMusicTrack: data.isMusicTrack === true,
-        ...sourceMetadata(data),
-        count: data.count || 0,
-        lastPlayed: data.lastPlayed,
-      });
-    });
-
-    await writeHomeCache('most-played', userId, tracks);
-    return { tracks, count: tracks.length, source: 'cloud' };
-  } catch (error) {
-    if (!isFirebaseUnavailableError(error)) {
-      console.warn('[Music] Most played da nuvem falhou; usando dados locais:', error.code || error.message);
-    }
-    const tracks = await localMostPlayed(userId, maxResults).catch(() => []);
-    return { tracks, ...degradedResult(tracks, error) };
-  }
+  await consolidateHomeCache(userId);
+  const tracks = await localMostPlayed(userId, maxResults).catch(() => []);
+  return { tracks, count: tracks.length, source: 'local' };
 }
 
 /**
- * Generate the user's "Meu Mix".
- * Returns random artists the user has already listened to.
+ * Generate "Meu Mix" from local data: artists already listened to.
  */
 export async function getMyMix(userId, maxResults = 10) {
-  try {
-    const db = getDb();
-    const colRef = collection(db, 'users', userId, 'Most played songs');
-    const q = query(
-      colRef,
-      where('count', '>=', 1),
-      orderBy('count', 'desc')
-    );
-    
-    const snapshot = await getDocs(q);
-    const artistMap = new Map();
-
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data();
-      const artist = cleanArtistName(data.artist) || cleanArtistName(data.author) || 'Desconhecido';
-
-      if (!artistMap.has(artist)) {
-        artistMap.set(artist, {
-          artist,
-          tracks: [],
-          totalCount: 0,
-        });
-      }
-
-      const entry = artistMap.get(artist);
-      entry.tracks.push({
-        title: data.title,
-        count: data.count,
-        artworkUrl: data.artworkUrl || '',
-      });
-      entry.totalCount += data.count || 0;
-    });
-
-    // Rank by learned profile first (plays/completions/favourites minus
-    // skips), then play count, with a small daily rotation for discovery.
-    const profile = await getRecommendationProfile().catch(() => null);
-    const day = Math.floor(Date.now() / 86400000);
-    const artists = Array.from(artistMap.values()).sort((a, b) => {
-      const score = entry => (profile?.artists?.[recommendationArtistKey({ artist: entry.artist })]?.score || 0)
-        + Math.log1p(entry.totalCount) * 2
-        + (((day * 31 + entry.artist.length * 17) % 10) / 10);
-      return score(b) - score(a);
-    });
-
-    const result = artists.slice(0, maxResults).map((a) => ({
-      artist: a.artist,
-      trackCount: a.tracks.length,
-      totalPlays: a.totalCount,
-      artworkUrl: a.tracks[0]?.artworkUrl || '',
-    }));
-
-    await writeHomeCache('my-mix', userId, result);
-    return { artists: result, count: result.length, source: 'cloud' };
-  } catch (error) {
-    if (!isFirebaseUnavailableError(error)) {
-      console.warn('[Music] Meu Mix da nuvem falhou; usando dados locais:', error.code || error.message);
-    }
-    const artists = await localMyMix(userId, maxResults).catch(() => []);
-    return { artists, ...degradedResult(artists, error) };
-  }
+  await consolidateHomeCache(userId);
+  const artists = await localMyMix(userId, maxResults).catch(() => []);
+  return { artists, count: artists.length, source: 'local' };
 }
 
 /**
- * Get the user's playback history.
+ * Get the local playback history, most recent first.
  */
 export async function getHistory(userId, maxResults = 50) {
-  try {
-    const db = getDb();
-    const colRef = collection(db, 'users', userId, 'History');
-    const q = query(
-      colRef,
-      orderBy('playedAt', 'desc'),
-      limit(maxResults)
-    );
-    
-    const snapshot = await getDocs(q);
-    const history = [];
-
-    snapshot.forEach((docSnap) => {
-      const data = docSnap.data();
-      history.push({
-        id: docSnap.id,
-        title: data.title,
-        artist: cleanArtistName(data.artist) || cleanArtistName(data.author),
-        artworkUrl: data.artworkUrl || '',
-        uri: data.uri,
-        isMusicTrack: data.isMusicTrack === true,
-        ...sourceMetadata(data),
-        playedAt: data.playedAt,
-      });
-    });
-
-    await writeHomeCache('history', userId, history);
-    return { history, count: history.length, source: 'cloud' };
-  } catch (error) {
-    if (!isFirebaseUnavailableError(error)) {
-      console.warn('[Music] Histórico da nuvem falhou; usando dados locais:', error.code || error.message);
-    }
-    const cached = await readHomeCache('history', userId).catch(() => []);
-    const history = cached.slice(0, maxResults);
-    return { history, count: history.length, source: 'local', offline: true };
-  }
-}
-
-/** Delete this account's synced listening/library data from Firestore.
- * Local-only clearing resurrected everything: getHistory/getMostPlayed
- * re-read History/Most played and playlist migration re-imported
- * Playlists after the local keys were removed. Account document itself
- * (login identity) is kept; only user data collections go. */
-export async function clearCloudUserData(userId) {
-  if (!userId) return { success: true, removed: 0, skipped: true };
-  try {
-    const db = getDb();
-    let removed = 0;
-    for (const name of ['History', 'Most played songs', 'MusicPreferences']) {
-      const snapshot = await getDocs(collection(db, 'users', userId, name));
-      for (const docSnap of snapshot.docs) { await deleteDoc(docSnap.ref); removed += 1; }
-    }
-    const playlists = await getDocs(collection(db, 'users', userId, 'Playlists'));
-    for (const playlist of playlists.docs) {
-      const tracks = await getDocs(collection(db, 'users', userId, 'Playlists', playlist.id, 'Tracks'));
-      for (const track of tracks.docs) { await deleteDoc(track.ref); removed += 1; }
-      await deleteDoc(playlist.ref); removed += 1;
-    }
-    return { success: true, removed };
-  } catch (error) {
-    if (isFirebaseUnavailableError(error)) return { success: true, removed: 0, skipped: true };
-    return { success: false, removed: 0, error: error?.message || String(error) };
-  }
+  await consolidateHomeCache(userId);
+  const cached = await readHomeCache('history', userId).catch(() => []);
+  const history = cached.slice(0, maxResults);
+  return { history, count: history.length, source: 'local' };
 }
 
 /**
@@ -572,6 +529,13 @@ export async function addToPlaylist(userId, playlistId, trackData) {
   try {
     const docId = trackData.id || trackData.uri;
     if (!docId) return { success: false, error: 'Música inválida.' };
+    // A clip added to a playlist stays a clip in the playlist:
+    // derive the full pair identity from the recorded mode +
+    // counterpart, not only from fields the caller remembered
+    // to copy (saving while the clip plays carries the mode
+    // and counterpart, not always clip/audio ids).
+    const identity = historyIdentityFields(
+      trackData, trackData.playedMediaType, trackData.clipVideoId);
     return await addTrackToLocalPlaylist(userId, playlistId, {
       docId: String(docId),
       id: trackData.id || docId,
@@ -582,6 +546,19 @@ export async function addToPlaylist(userId, playlistId, trackData) {
       uri: trackData.uri,
       isMusicTrack: isMusicContent(trackData),
       ...sourceMetadata(trackData),
+      musicVideoType: identity.musicVideoType
+        || trackData.musicVideoType || trackData.videoType || null,
+      counterpart: identity.counterpart
+        ? sanitizeCounterpart(identity.counterpart, String(docId))
+        : (trackData.counterpart
+          ? sanitizeCounterpart(trackData.counterpart, String(docId))
+          : null),
+      playedMediaType: trackData.playedMediaType === 'video'
+        || trackData.playedMediaType === 'audio'
+        ? trackData.playedMediaType : null,
+      clipVideoId: identity.clipVideoId || trackData.clipVideoId || null,
+      audioVideoId: identity.audioVideoId
+        || trackData.audioVideoId || null,
     });
   } catch (error) {
     console.error('Erro ao adicionar à playlist:', error);
@@ -590,8 +567,7 @@ export async function addToPlaylist(userId, playlistId, trackData) {
 }
 
 /**
- * List all of the user's playlists from local storage. Existing cloud
- * playlists migrate in once when a Firebase session is available.
+ * List all of the user's playlists from local storage.
  */
 export async function getPlaylists(userId, maxResults) {
   try {
@@ -626,8 +602,7 @@ export async function createPlaylist(userId, name, description = '') {
 }
 
 /**
- * Remove a playlist locally; the cloud copy is deleted by background
- * sync through the store's tombstone.
+ * Remove a playlist from local storage.
  */
 export async function deletePlaylist(userId, playlistId) {
   try {

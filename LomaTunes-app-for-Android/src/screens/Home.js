@@ -16,19 +16,25 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   View,
   Text,
-  StyleSheet,
   ScrollView,
   TouchableOpacity,
   RefreshControl,
   ActivityIndicator,
   FlatList,
+  Platform,
 } from 'react-native';
+import styles from './Home.styles';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getActiveProfileId } from '../services/profileService';
 
 import MusicCard from '../components/MusicCard';
+import UpdatePrompt from '../components/UpdatePrompt';
 import TrackArtwork from '../components/TrackArtwork';
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 import { getCurrentUser } from '../services/userService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
+import { initialMediaTypeForTrack } from '../utils/playbackMode';
 import { getMostPlayed, getMyMix } from '../services/musicService';
 import { startOperation } from '../services/diagnosticsService';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
@@ -38,13 +44,18 @@ import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/you
 import { localRecommendationSeed, filterRadioTracks } from '../services/recommendationService';
 import { logEvent } from '../services/diagnosticsService';
 import useHomeScroll from '../utils/homeScroll';
+import {
+  emptyHomeRecsCache,
+  homeRecsCacheAfter,
+  homeRecsFresh,
+} from '../services/homeRecsPolicy.js';
 
-// Recommendations shelf freshness: returning to Home (focus) reuses a
-// non-empty shelf younger than this instead of refetching the account
-// home / radio on every focus toggle (Player open/close, tab switches).
-// Pull-to-refresh and account changes always force a reload, and an
-// empty/failed shelf is never cached, so the next focus retries it.
-const HOME_RECS_TTL_MS = 5 * 60 * 1000;
+// Recommendations shelf freshness lives in homeRecsPolicy.js:
+// an account shelf is reused for the TTL on focus returns; a
+// fallback after an account failure retries with exponential
+// backoff instead of sticking for the TTL or refetching on
+// every focus toggle. Pull-to-refresh and account changes
+// always force a reload.
 
 // Time-based greeting
 function getGreeting() {
@@ -72,7 +83,7 @@ export default function HomeScreen({ navigation }) {
   // Last non-empty shelf applied + when; in-flight load and a forced
   // reload queued behind it (account change during a focus load must
   // not be dropped, nor run as a second parallel fetch).
-  const recCacheRef = useRef({ at: 0, hasTracks: false });
+  const recCacheRef = useRef(emptyHomeRecsCache());
   const recInFlightRef = useRef(false);
   const recPendingForceRef = useRef(false);
   const [myMix, setMyMix] = useState([]);
@@ -80,7 +91,7 @@ export default function HomeScreen({ navigation }) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const { width, height, onLayout: onHomeLayout } = useMeasuredDimensions();
-  const adaptiveLayout = getAdaptiveLayout(width, height);
+  const adaptiveLayout = getAdaptiveLayout(width, height, { isTV: Platform.isTV === true, platformOS: Platform.OS });
   const isTVLayout = adaptiveLayout.breakpoint === 'wide' || adaptiveLayout.breakpoint === 'expanded';
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
@@ -111,7 +122,7 @@ export default function HomeScreen({ navigation }) {
   // Load user data and songs
   const homeRefreshRef = useRef(null);
   const loadData = useCallback(async () => {
-    const operation = startOperation('REFRESH', 'Home: carregamento iniciado', { detail: { type: 'home', source: 'cloud-or-local' } });
+    const operation = startOperation('REFRESH', 'Home: carregamento iniciado', { detail: { type: 'home', source: 'local' } });
     try {
       setError(null);
       
@@ -124,15 +135,14 @@ export default function HomeScreen({ navigation }) {
         getMyMix(currentUser.uid),
       ]);
 
-      // Guest/offline reads degrade to local data inside musicService and
-      // carry no error; a remaining error is already a friendly message.
+      // Local reads carry no error; a remaining error is already a
+      // friendly message.
       // Never throw it away with the data, and never replace content that
       // is already on screen with an empty failed refresh.
       const loadError = mostPlayedResult.error || myMixResult.error || null;
       operation.info('Home: resposta recebida e processada', {
         tracks: mostPlayedResult.count,
         artists: myMixResult.count,
-        offline: Boolean(mostPlayedResult.offline || myMixResult.offline),
       });
       if (!loadError) {
         homeRefreshRef.current = { operation, tracks: mostPlayedResult.tracks, artists: myMixResult.artists };
@@ -168,19 +178,22 @@ export default function HomeScreen({ navigation }) {
   }, [loadData]);
 
   // Recommendations for entering music straight from Home, always
-  // present and personal: web-session account home first, then the
-  // official-code account, then this device's local taste (anonymous
-  // radio seeded by what the person hears here — no YouTube account
-  // needed), and for a brand-new person an anonymous starter shelf
-  // that becomes personal as they listen. Never one identical list
-  // presented as personal, and never a silently vanished section.
+  // present: web-session account home first, then the official-code
+  // account. When the account home does not answer but the same
+  // browse carried anonymous YouTube Music shelves, those shelves
+  // are shown as an honest starter ("Para começar") with the
+  // account notice -- never labelled as the account's, and never
+  // discarded for a local radio on an old profile. Without
+  // shelves, this device's local taste (anonymous radio seeded by
+  // what the person hears here) and then an anonymous starter
+  // shelf follow. Never one identical list presented as personal,
+  // and never a silently vanished section.
   const loadAccountRecs = useCallback(async (options = {}) => {
     if (recInFlightRef.current) {
       if (options.force) recPendingForceRef.current = true;
       return;
     }
-    if (!options.force && recCacheRef.current.hasTracks
-        && Date.now() - recCacheRef.current.at < HOME_RECS_TTL_MS) {
+    if (!options.force && homeRecsFresh(recCacheRef.current, Date.now())) {
       return;
     }
     recInFlightRef.current = true;
@@ -194,6 +207,8 @@ export default function HomeScreen({ navigation }) {
         artworkUrl: t.artworkUrl || t.thumbnail || null,
         uri: t.uri || `https://www.youtube.com/watch?v=${t.videoId || t.id}`,
       }));
+    let accountAttempted = false;
+    let accountDiagnostics = null;
     const apply = (tracks, meta, diagnostics, shelves = []) => {
       if (stale()) return;
       // Only a non-empty shelf starts the TTL: an empty/failed result
@@ -208,26 +223,70 @@ export default function HomeScreen({ navigation }) {
               : item)).filter(Boolean),
         }))
         .filter((shelf) => shelf.title && shelf.items.length);
-      recCacheRef.current = {
-        at: normalized.length || normalizedShelves.length ? Date.now() : 0,
+      // Only an account result earns the full TTL. A fallback
+      // (local radio / anonymous starter after the account
+      // failed or the session expired) retries after a backoff
+      // instead of sticking for the whole TTL window (Davi
+      // 2026-12-26: recommendations never came back) or
+      // refetching on every focus toggle.
+      const accountResult = meta.source === 'web-music'
+        || meta.source === 'oauth-tv' || !accountAttempted;
+      recCacheRef.current = homeRecsCacheAfter(recCacheRef.current, {
+        accountResult,
         hasTracks: normalized.length > 0 || normalizedShelves.length > 0,
-      };
+        now: Date.now(),
+      });
       setAccountRecs(normalized);
       setAccountShelves(normalizedShelves);
       setRecMeta({loading: false, notice: '', ...meta});
+      // Persist the last good Home per profile: next app open
+      // paints recommendations instantly from disk while the
+      // network refresh runs behind it (Davi 2026-12-26: Home
+      // recommendations took too long to load).
+      const accountMeta = meta.source === 'web-music' || meta.source === 'oauth-tv';
+      if ((normalized.length || normalizedShelves.length)
+        && (accountMeta || !accountAttempted)) {
+        AsyncStorage.setItem(
+          `home-recs-cache:${getActiveProfileId()}`,
+          JSON.stringify({at: Date.now(), tracks: normalized,
+            shelves: normalizedShelves,
+            meta: {title: meta.title, subtitle: meta.subtitle || '',
+              source: meta.source || ''}}),
+        ).catch(() => {});
+      }
       try {
-        logEvent('INNERTUBE', 'Home: recomendações carregadas', {detail: {
-          source: diagnostics?.source || meta.source || 'none',
-          state: diagnostics?.state || 'ok',
-          kept: tracks?.length || 0,
-          shelf: diagnostics?.shelf || '',
-          shelfCount: diagnostics?.shelfCount || normalizedShelves.length,
-          attempts: (diagnostics?.attempts || []).map(a => ({
-            source: a.source, state: a.state, httpStatus: a.httpStatus,
-            received: a.received, kept: a.kept, code: a.code,
-            shelf: a.shelf || '',
-          })),
-        }});
+        const mapAttempts = (list) => (list || []).map(a => ({
+          source: a.source, state: a.state, httpStatus: a.httpStatus,
+          received: a.received, kept: a.kept, code: a.code,
+          shelf: a.shelf || '', shelfCount: a.shelfCount || 0,
+          shelfItemCount: a.shelfItemCount || 0,
+          shelfSongCount: a.shelfSongCount || 0, pages: a.pages || 0,
+        }));
+        // The account attempts stay in the log even when the
+        // content shown is a fallback (local radio / starter from
+        // a second browse): otherwise the failure that caused the
+        // fallback is invisible in diagnostics.
+        const attempts = [
+          ...(accountDiagnostics && diagnostics !== accountDiagnostics
+            ? mapAttempts(accountDiagnostics.attempts) : []),
+          ...mapAttempts(diagnostics?.attempts),
+        ];
+        const empty = !normalized.length && !normalizedShelves.length;
+        logEvent('INNERTUBE',
+          empty ? 'Home: recomendações vazias' : 'Home: recomendações carregadas',
+          {level: empty ? 'warn' : 'info', detail: {
+            source: diagnostics?.source || meta.source || 'none',
+            accountSource: accountDiagnostics?.source || '',
+            state: diagnostics?.state || (empty ? 'empty' : 'ok'),
+            code: diagnostics?.code
+              || attempts.find(a => a.code)?.code || '',
+            kept: tracks?.length || 0,
+            shelf: diagnostics?.shelf || '',
+            shelfCount: diagnostics?.shelfCount || normalizedShelves.length,
+            shelfItemCount: diagnostics?.shelfItemCount || 0,
+            shelfSongCount: diagnostics?.shelfSongCount || 0,
+            attempts,
+          }});
       } catch (_) {}
     };
     try {
@@ -243,10 +302,21 @@ export default function HomeScreen({ navigation }) {
       // it were this person's taste (0.4.2 showed generic popular
       // songs under a "your account failed" notice).
       let accountNotice = '';
+      // The first youtubeHome already carries the anonymous fallback
+      // in its result when no account home answered; the starter
+      // shelf below reuses it instead of browsing a second time.
+      let firstHome = null;
       if (webSigned || oauthSigned || status?.web?.state === 'expired') {
+        // OAuth-only does not count as an account attempt (see
+        // above): its empty answer must not preempt the
+        // anonymous shelves / local taste, nor turn their result
+        // into a backoff fallback.
+        accountAttempted = webSigned || status?.web?.state === 'expired';
         const result = await youtubeHome(30).catch(() => null);
+        firstHome = result;
         if (stale()) return;
         const diagnostics = result?.diagnostics || {};
+        accountDiagnostics = diagnostics;
         const accountSource = diagnostics.source === 'web-music' || diagnostics.source === 'oauth-tv';
         const expired = diagnostics.accountState === 'expired' ||
           status?.web?.state === 'expired';
@@ -262,15 +332,35 @@ export default function HomeScreen({ navigation }) {
           return;
         }
         if (expired) {
+          accountAttempted = true;
           accountNotice = 'Sua sessão web expirou. Entre de novo na tela de login para voltar às recomendações da sua conta.';
         } else if (webSigned) {
-          accountNotice = 'Não consegui carregar as recomendações da sua conta agora; mostrando o que você ouve neste aparelho.';
+          // Generic on purpose: what follows may be anonymous
+          // shelves, local radio or starter tracks, and each is
+          // labelled by its own title/subtitle below.
+          accountNotice = 'Não consegui carregar as recomendações da sua conta agora.';
         }
-        // No personal account shelf: local taste / starter below,
-        // honestly labelled. The anonymous tracks in `result` are
-        // deliberately not shown as personal recommendations.
+        // No personal account shelf. Anonymous YouTube Music
+        // shelves from this same browse are preferred below and
+        // shown as an honest starter; anonymous flat tracks are
+        // never shown as personal recommendations.
       }
-      const seed = await localRecommendationSeed().catch(() => null);
+      const anonymousShelves = firstHome?.diagnostics?.source === 'anonymous-music'
+        && (firstHome.shelves || []).some(
+          (shelf) => shelf?.title && (shelf.items || []).length);
+      if (anonymousShelves) {
+        apply(firstHome.tracks || [], {
+          title: 'Para começar',
+          subtitle: 'Músicas populares do YouTube Music para entrar direto, sem pesquisar.',
+          notice: accountNotice,
+          source: 'anonymous-music',
+        }, firstHome.diagnostics, firstHome.shelves || []);
+        return;
+      }
+      const currentUser = await getCurrentUser().catch(() => null);
+      if (stale()) return;
+      const seed = await localRecommendationSeed(currentUser?.uid || null)
+        .catch(() => null);
       if (stale()) return;
       if (seed?.videoId) {
         const radio = await youtubeRadio(seed.videoId, 30, true).catch(() => null);
@@ -288,19 +378,51 @@ export default function HomeScreen({ navigation }) {
           return;
         }
       }
-      const starter = await youtubeHome(30).catch(() => null);
+      // Reuse the first browse only when it actually carried
+      // something: an empty first answer (no tracks, no shelves)
+      // is exactly the transient failure the old second browse
+      // recovered from, so retry it once instead of presenting
+      // the empty reuse as the starter shelf.
+      const firstHomeEmpty = !!firstHome
+        && !(firstHome.tracks || []).length
+        && !(firstHome.shelves || []).length;
+      const starter = (firstHome && !firstHomeEmpty)
+        ? firstHome
+        : await youtubeHome(30).catch(() => null);
       if (stale()) return;
+      // Shelves alone are a working Home (the anonymous first page
+      // can be playlist cards with songs only in continuation
+      // shelves): the failure notice is only for a truly empty
+      // answer, no tracks AND no shelves.
+      const starterEmpty = !(starter?.tracks || []).length
+        && !(starter?.shelves || []).length;
       apply(starter?.tracks || [], {
-        title: seed?.videoId ? 'Recomendado para você' : 'Para começar',
-        subtitle: seed?.videoId
+        // Starter content is never "recommended for you", even
+        // on an old profile whose local radio came back empty.
+        title: 'Para começar',
+        subtitle: (seed?.videoId || accountNotice)
           ? 'Músicas populares para entrar direto, sem pesquisar.'
           : 'Músicas populares para entrar direto, sem pesquisar e sem conta. Conforme você ouvir, esta tela fica com a sua cara.',
-        notice: accountNotice || ((starter?.tracks || []).length ? '' :
-          'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.'),
+        notice: accountNotice || (starterEmpty ?
+          'Não consegui carregar músicas agora. Verifique a conexão e puxe para atualizar.' : ''),
         source: starter?.diagnostics?.source || 'anonymous',
       }, starter?.diagnostics, starter?.shelves || []);
-    } catch (_) {
+    } catch (err) {
       if (!stale()) {
+        // A thrown load backs off like a fallback result: the
+        // next focus does not immediately hammer a dead
+        // connection, and whatever is on screen stays.
+        recCacheRef.current = homeRecsCacheAfter(recCacheRef.current, {
+          accountResult: false,
+          hasTracks: recCacheRef.current.hasTracks,
+          now: Date.now(),
+        });
+        try {
+          logEvent('INNERTUBE', 'Home: recomendações falharam', {
+            level: 'warn',
+            detail: {code: err?.code || 'home-recs-failed', attempts: []},
+          });
+        } catch (_) {}
         setRecMeta(previous => ({...previous, loading: false,
           notice: 'Não consegui carregar recomendações agora. Puxe para atualizar.'}));
       }
@@ -313,6 +435,26 @@ export default function HomeScreen({ navigation }) {
     }
   }, []);
   useEffect(() => {
+    // Instant paint from the persisted Home, then refresh.
+    AsyncStorage.getItem(`home-recs-cache:${getActiveProfileId()}`)
+      .then(async (raw) => {
+        if (!raw) return;
+        const cached = JSON.parse(raw);
+        if (!cached || !Array.isArray(cached.tracks)
+          || !Array.isArray(cached.shelves)
+          || Date.now() - (cached.at || 0) > 24 * 60 * 60 * 1000) return;
+        // Account shelves only paint when that account is still
+        // signed in; otherwise wait for the fresh load.
+        const accountCached = cached.meta?.source === 'web-music'
+          || cached.meta?.source === 'oauth-tv';
+        const status = accountCached
+          ? await getYouTubeAccountStatus().catch(() => null) : null;
+        if (accountCached && !(status?.web?.signedIn || status?.oauth?.signedIn)) return;
+        setAccountRecs((previous) => previous.length ? previous : cached.tracks);
+        setAccountShelves((previous) => previous.length ? previous : cached.shelves);
+        setRecMeta((previous) => previous.loading
+          ? {loading: true, notice: '', ...(cached.meta || {})} : previous);
+      }).catch(() => {});
     loadAccountRecs();
     // Account changes always reload: the cached shelf belongs to the
     // previous account state.
@@ -320,14 +462,16 @@ export default function HomeScreen({ navigation }) {
       // Never keep the previous account's shelves on screen.
       setAccountShelves([]);
       setAccountRecs([]);
-      recCacheRef.current = { at: 0, hasTracks: false };
+      AsyncStorage.removeItem(
+        `home-recs-cache:${getActiveProfileId()}`).catch(() => {});
+      recCacheRef.current = emptyHomeRecsCache();
       loadAccountRecs({ force: true });
     });
     // Home stays mounted under the login/player screens: returning to
     // it re-reads the recommendations instead of keeping whatever
-    // (possibly empty) result mount produced — but a non-empty shelf
-    // younger than HOME_RECS_TTL_MS is reused, so focus toggles
-    // (Player open/close, tab switches) do not refetch every time.
+    // (possibly empty) result mount produced — subject to the
+    // freshness/backoff policy, so focus toggles (Player
+    // open/close, tab switches) do not refetch every time.
     const unsubscribeFocus = navigation?.addListener?.('focus', () => loadAccountRecs());
     return () => { unsubscribeAccount(); unsubscribeFocus?.(); };
   }, [loadAccountRecs, navigation]);
@@ -347,6 +491,8 @@ export default function HomeScreen({ navigation }) {
         ...track,
         uri: track.uri || `https://www.youtube.com/watch?v=${track.id}`,
       },
+      initialMediaType: initialMediaTypeForTrack(track),
+      queue: null, initialIndex: 0, reattachTrackUri: null,
     });
   }, [navigation]);
 
@@ -363,7 +509,7 @@ export default function HomeScreen({ navigation }) {
         },
       });
     } else if (item.kind === 'artist') {
-      navigation.navigate('Search', { query: item.title });
+      navigation.navigate('Artist', { artist: { name: item.title, browseId: /^UC[\w-]+$/.test(String(item.id || '')) ? item.id : '', artworkUrl: item.artworkUrl || item.thumbnail || null, artworkIsArtist: true } });
     } else {
       playTrack(item);
     }
@@ -371,26 +517,36 @@ export default function HomeScreen({ navigation }) {
 
   // Navigate to artist search
   const searchArtist = useCallback((artist) => {
-    navigation.navigate('Search', { query: artist.artist });
+    navigation.navigate('Artist', { artist: { name: artist.artist } });
   }, [navigation]);
 
+  // Only a real account source earns the account label/subtitle
+  // placement; starter shelves get their own honest header.
+  const accountShelvesLabel = recMeta.source === 'web-music'
+    || recMeta.source === 'oauth-tv';
+
   if (loading) {
+    // The update pop-up mounts even while Home loads: gating
+    // it on shelves hid a published update behind a slow
+    // Home (and its check never ran that opening).
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color="#1DB954" />
         <Text style={styles.loadingText}>Carregando...</Text>
+        <UpdatePrompt />
       </View>
     );
   }
 
   return (
+    <>
     <ScrollView
       ref={pageScrollRef}
       onLayout={onHomePageLayout}
       onContentSizeChange={homeScroll.pageContentSize}
       style={styles.container}
       contentContainerStyle={[styles.contentContainer, { paddingHorizontal: adaptiveLayout.pagePadding }, isTVLayout && styles.contentContainerTV]}
-      onScroll={(event) => { pageOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+      onScroll={(event) => FocusManager.trackScroll(pageScrollRef, pageOffsetRef, event)}
       scrollEventThrottle={16}
       nestedScrollEnabled
       scrollEnabled
@@ -425,11 +581,21 @@ export default function HomeScreen({ navigation }) {
           single local/starter shelf when there are no shelves */}
       {accountShelves.length > 0 ? (
         <>
-          {!!recMeta.notice && (
+          {!accountShelvesLabel ? (
+            <View style={styles.section}>
+              <Text style={styles.sectionTitle}>{recMeta.title}</Text>
+              {!!recMeta.subtitle && (
+                <Text style={styles.emptyText}>{recMeta.subtitle}</Text>
+              )}
+              {!!recMeta.notice && (
+                <Text style={styles.emptyText}>{recMeta.notice}</Text>
+              )}
+            </View>
+          ) : (!!recMeta.notice && (
             <View style={styles.section}>
               <Text style={styles.emptyText}>{recMeta.notice}</Text>
             </View>
-          )}
+          ))}
           {accountShelves.map((shelf, shelfIndex) => {
             // One artwork proportion per shelf, as delivered: a shelf
             // of video thumbnails (Favoritos antigos) is 16:9, album /
@@ -443,7 +609,7 @@ export default function HomeScreen({ navigation }) {
             return (
             <View key={`${shelfIndex}-${shelf.title}`} style={styles.section} {...shelfScroll.sectionProps}>
               <Text style={styles.sectionTitle}>{shelf.title}</Text>
-              {shelfIndex === 0 && !!recMeta.subtitle && (
+              {shelfIndex === 0 && accountShelvesLabel && !!recMeta.subtitle && (
                 <Text style={styles.emptyText}>{recMeta.subtitle}</Text>
               )}
               <FlatList
@@ -609,116 +775,12 @@ export default function HomeScreen({ navigation }) {
         )}
       </View>
     </ScrollView>
+    {/* Update pop-up inside the Home scene itself: mounted in
+        the app frame (outside/inside NavigationContainer) it
+        took every touch but painted under the navigation
+        surface on RNW -- invisible modal, twice (Davi
+        2026-12-30). Inside the scene it paints with Home. */}
+    <UpdatePrompt />
+    </>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#121212',
-  },
-  contentContainer: {
-    paddingHorizontal: 24,
-    paddingTop: 20,
-    paddingBottom: 30,
-  },
-  contentContainerTV: {
-    paddingHorizontal: 34,
-    paddingTop: 28,
-    paddingBottom: 46,
-    width: '100%',
-    maxWidth: 1600,
-    alignSelf: 'center',
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    backgroundColor: '#121212',
-  },
-  loadingText: {
-    color: '#fff',
-    marginTop: 10,
-    fontSize: 16,
-  },
-  greetingSection: {
-    marginBottom: 30,
-  },
-  greeting: {
-    fontSize: 32,
-    fontWeight: 'bold',
-    color: '#fff',
-  },
-  dot: {
-    color: '#1DB954',
-  },
-  subtitle: {
-    fontSize: 18,
-    color: '#b3b3b3',
-    marginTop: 5,
-  },
-  section: {
-    marginBottom: 30,
-  },
-  sectionTitle: {
-    fontSize: 22,
-    fontWeight: 'bold',
-    color: '#fff',
-    marginBottom: 15,
-  },
-  horizontalList: {
-    paddingRight: 20,
-  },
-  emptyText: {
-    color: '#b3b3b3',
-    fontSize: 14,
-    fontStyle: 'italic',
-  },
-  mixCard: {
-    width: 160,
-    marginRight: 16,
-  },
-  mixImage: {
-    width: 160,
-    height: 160,
-    borderRadius: 8,
-    backgroundColor: '#282828',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  mixPlaceholder: {
-    fontSize: 40,
-    color: '#b3b3b3',
-  },
-  mixArtist: {
-    color: '#fff',
-    fontSize: 14,
-    fontWeight: '600',
-    marginTop: 8,
-  },
-  mixInfo: {
-    color: '#b3b3b3',
-    fontSize: 12,
-    marginTop: 2,
-  },
-  errorContainer: {
-    backgroundColor: '#3d1f1f',
-    padding: 15,
-    borderRadius: 8,
-    marginBottom: 20,
-  },
-  errorText: {
-    color: '#ff6b6b',
-    marginBottom: 10,
-  },
-  retryButton: {
-    backgroundColor: '#1DB954',
-    padding: 10,
-    borderRadius: 5,
-    alignItems: 'center',
-  },
-  retryText: {
-    color: '#fff',
-    fontWeight: '600',
-  },
-});

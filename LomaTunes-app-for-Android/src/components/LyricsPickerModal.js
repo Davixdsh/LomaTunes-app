@@ -5,6 +5,7 @@ import FocusManager from '../native/FocusManager';
 import { searchLyricsVersions } from '../services/lyricsService';
 import { approveLyricsVersion, clearApprovedLyrics, getPlayerPreferences, getPreferenceScope, setLyricsDisplay } from '../services/musicPreferencesService';
 import { normalizeLyricsDisplay } from '../utils/lyricsPreferences';
+import { TRANSLATION_LANGUAGES, translationLanguageName } from '../services/lyricsTranslation';
 import { cleanArtistName } from '../services/artistService';
 
 export default function LyricsPickerModal({ visible, track, currentLyrics, onClose, onChanged, returnGroup = 'player', returnFocusId = 'player-lyrics-toggle' }) {
@@ -52,10 +53,10 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     const currentSession = session.current;
     setSaving(true);
     try {
-      if (scope.current !== getPreferenceScope()) throw new Error('A conta mudou. Feche e reabra esta janela.');
-      const result = await action();
+      if (scope.current !== getPreferenceScope()) throw new Error('O perfil mudou. Feche e reabra esta janela.');
+      await action();
       if (currentSession !== session.current) return;
-      setMessage(result.cloud === 'synced' ? 'Preferência sincronizada no Firebase.' : 'Salvo no aparelho; Firebase pendente.');
+      setMessage('Salvo neste aparelho.');
       await onChanged?.(openedTrack, { type });
     } catch (error) { if (currentSession === session.current) setMessage(`Não foi possível salvar: ${error.message}`); }
     finally { if (currentSession === session.current) setSaving(false); }
@@ -105,6 +106,9 @@ export default function LyricsPickerModal({ visible, track, currentLyrics, onClo
     {button('larger', 'A+ Aumentar letra', () => changeDisplay({ fontScale: display.fontScale + 0.1 }), display.fontScale >= 1.8)}
     {button('contrast', display.contrast === 'high' ? 'Usar contraste normal' : 'Usar alto contraste', () => changeDisplay({ contrast: display.contrast === 'high' ? 'normal' : 'high' }))}
     {button('script', `Texto: ${display.script === 'both' ? 'original + romanização' : display.script === 'romanized' ? 'romanização' : 'original'}`, () => changeDisplay({ script: display.script === 'both' ? 'original' : display.script === 'original' ? 'romanized' : 'both' }))}
+    {button('subtle-animation', `Animação sutil das letras: ${display.subtleAnimation ? 'ligada' : 'desligada'}`, () => changeDisplay({ subtleAnimation: !display.subtleAnimation }))}
+    {button('translation', `Tradução abaixo do original: ${display.showTranslation ? 'ligada' : 'desligada'}`, () => changeDisplay({ showTranslation: !display.showTranslation }))}
+    {button('translation-language', `Traduzir para: ${translationLanguageName(display.translationLanguage)} (Google Tradutor)`, () => changeDisplay({ translationLanguage: TRANSLATION_LANGUAGES[(TRANSLATION_LANGUAGES.findIndex(l => l.code === display.translationLanguage) + 1) % TRANSLATION_LANGUAGES.length].code, showTranslation: true }))}
     {button('language', `Idioma da romanização: ${{ auto: 'automático', ko: 'coreano', ja: 'japonês', zh: 'chinês' }[display.language]}`, () => changeDisplay({ language: ['auto', 'ko', 'ja', 'zh'][(['auto', 'ko', 'ja', 'zh'].indexOf(display.language) + 1) % 4] }))}
     <Text style={styles.hint} accessibilityLiveRegion="polite">{message}</Text>
     {button('close', 'Fechar', onClose)}

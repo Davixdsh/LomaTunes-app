@@ -51,8 +51,8 @@ function normalizeError(error) {
     category: error.category || 'native',
     extraction_attempts: Array.isArray(error.extraction_attempts)
       ? error.extraction_attempts : [],
-    stage: error.stage || (code.startsWith('YTDLP_') ? 'INNERTUBE_EXTRACTION' : 'NATIVE_MODULE'),
-    source: error.source || (code.startsWith('YTDLP_') ? 'INNERTUBE' : 'NATIVE_MODULE'),
+    stage: error.stage || (code.startsWith('INNERTUBE_') ? 'INNERTUBE_EXTRACTION' : 'NATIVE_MODULE'),
+    source: error.source || (code.startsWith('INNERTUBE_') ? 'INNERTUBE' : 'NATIVE_MODULE'),
     exceptionClass: error.exceptionClass || error.name || 'NativeModuleError',
     exceptionMessage: safeErrorText(error.exceptionMessage || message),
     originalError: safeErrorText(error.originalError || message),
@@ -61,15 +61,41 @@ function normalizeError(error) {
   };
 }
 
+// Identical read-only calls in flight share one native/Python
+// execution (Windows bridge parity): duplicate identical
+// searches/radio/home/artist calls used to run twice on Android.
+const DEDUPE_METHODS = new Set([
+  'search', 'searchTyped', 'searchScoped', 'youtubeRadio',
+  'youtubeHome', 'youtubeArtist', 'youtubePlaylist', 'extractInfo',
+]);
+const inFlightCalls = new Map();
+
 async function call(method, ...args) {
   if (!isNativeAvailable) return unavailable();
-  try {
-    return await YtDlpModule[method](...args);
-  } catch (error) {
-    const normalized = normalizeError(error);
-    console.error(`[YtDlpBridge/${method}]`, normalized.code, normalized.exceptionClass);
-    return { success: false, ...normalized };
+  const dedupeKey = DEDUPE_METHODS.has(method)
+    ? `${method}:${JSON.stringify(args.map((arg, index) => (
+      index === 0 && method.startsWith('search')
+        ? String(arg || '').trim().replace(/\s+/g, ' ').toLowerCase()
+        : arg)))}`
+    : null;
+  if (dedupeKey && inFlightCalls.has(dedupeKey)) {
+    return inFlightCalls.get(dedupeKey);
   }
+  const request = (async () => {
+    try {
+      return await YtDlpModule[method](...args);
+    } catch (error) {
+      const normalized = normalizeError(error);
+      console.error(`[InnerTubeBridge/${method}]`, normalized.code, normalized.exceptionClass);
+      return { success: false, ...normalized };
+    } finally {
+      if (dedupeKey && inFlightCalls.get(dedupeKey) === request) {
+        inFlightCalls.delete(dedupeKey);
+      }
+    }
+  })();
+  if (dedupeKey) inFlightCalls.set(dedupeKey, request);
+  return request;
 }
 
 export async function getPythonStatus() {
@@ -130,7 +156,7 @@ export async function search(query, maxResults = 15, type = 'music', personalize
     tracks,
     count: result.count || tracks.length,
     query: result.query || query,
-    source: 'local-ytdlp',
+    source: 'youtube-innertube',
   };
 }
 
@@ -140,7 +166,7 @@ export async function readPublicPlaylist(provider, id) {
   }
   const result = await call('importPlaylist', provider, id);
   if (!result.success) {
-    if (['YTDLP_AUTH_REQUIRED', 'YTDLP_VIDEO_UNAVAILABLE'].includes(result.code)) {
+    if (['INNERTUBE_AUTH_REQUIRED', 'INNERTUBE_VIDEO_UNAVAILABLE'].includes(result.code)) {
       throw new Error('Confira o ID e a visibilidade da playlist. Ela precisa abrir sem entrar na conta de origem.');
     }
     throw new Error(result.error || 'Não foi possível ler a playlist.');
@@ -167,36 +193,88 @@ export async function getVideoFormats(url) {
   return result.success ? result : { ...result, formats: [] };
 }
 
-export async function getStreamUrl(url, formatId = '', type = 'audio') {
-  return call('getStreamUrl', url, formatId, type);
+// Stream identity: a successful extraction must prove it is
+// the requested video. The expected id is never stamped onto
+// an unproven result -- missing identity is a refusal the
+// recovery ladder can act on, not fabricated proof.
+export function expectedVideoIdFrom(url, options) {
+  const fromOptions = String(options?.expectedVideoId
+    || options?.videoId || '');
+  if (/^[A-Za-z0-9_-]{11}$/.test(fromOptions)) return fromOptions;
+  const text = String(url || '');
+  if (/^[A-Za-z0-9_-]{11}$/.test(text)) return text;
+  const match = text.match(/[?&]v=([A-Za-z0-9_-]{11})/)
+    || text.match(/youtu\.be\/([A-Za-z0-9_-]{11})/)
+    || text.match(/\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/);
+  return match ? match[1] : '';
+}
+
+export function verifyStreamIdentity(result, expectedVideoId) {
+  if (!result?.success || !expectedVideoId) return result;
+  const got = String(result.video_id || result.videoId || '');
+  if (got === expectedVideoId) return result;
+  return { success: false, code: 'IDENTITY_MISMATCH',
+    category: 'identity', stage: 'PYTHON', source: 'PYTHON',
+    extraction_attempts: result.extraction_attempts || [],
+    error: got ? 'Stream de outro vídeo recusado.'
+      : 'Stream sem identidade comprovada recusado.',
+    message: got ? 'Stream de outro vídeo recusado.'
+      : 'Stream sem identidade comprovada recusado.' };
+}
+
+export async function getStreamUrl(url, formatId = '', type = 'audio', options = {}) {
+  const result = await call('getStreamUrl', url, formatId, type);
+  return verifyStreamIdentity(result, expectedVideoIdFrom(url, options));
 }
 
 export async function getAudioStream(url, quality = 'high', options = {}) {
-  // alternateClient rotates the extraction client on retry, exactly
-  // like Windows; older native builds without the method fall back.
+  // purpose='prefetch' is anonymous-only in Python (no account
+  // reserve); alternateClient rotates the extraction client on
+  // retry, exactly like Windows. Newer native builds take both;
+  // older ones fall back (purpose then only takes effect after
+  // the next APK Davi builds).
+  const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  const expectedVideoId = expectedVideoIdFrom(url, options);
+  if (typeof YtDlpModule?.getAudioStreamWithPurpose === 'function') {
+    return verifyStreamIdentity(await call(
+      'getAudioStreamWithPurpose', url, quality,
+      options?.alternateClient === true, purpose), expectedVideoId);
+  }
   if (options?.alternateClient === true
       && typeof YtDlpModule?.getAudioStreamWithOptions === 'function') {
-    return call('getAudioStreamWithOptions', url, quality, true);
+    return verifyStreamIdentity(await call(
+      'getAudioStreamWithOptions', url, quality, true), expectedVideoId);
   }
-  return call('getAudioStream', url, quality);
+  return verifyStreamIdentity(
+    await call('getAudioStream', url, quality), expectedVideoId);
 }
 
-export async function getVideoStream(url, quality = '720p', options = {}) {
+export async function getVideoStream(url, quality = '1080p', options = {}) {
   // alternateClient rotates the extraction client/format on a flip
-  // retry, exactly like audio; native builds without the method fall
-  // back to a fresh normal extraction.
+  // retry, exactly like audio, and purpose='prefetch' keeps the
+  // extraction anonymous-only; native builds without the method
+  // fall back to a fresh normal extraction.
+  const purpose = options?.purpose === 'prefetch' ? 'prefetch' : 'playback';
+  const expectedVideoId = expectedVideoIdFrom(url, options);
+  if (typeof YtDlpModule?.getVideoStreamWithPurpose === 'function') {
+    return verifyStreamIdentity(await call(
+      'getVideoStreamWithPurpose', url, quality,
+      options?.alternateClient === true, purpose), expectedVideoId);
+  }
   if (options?.alternateClient === true
       && typeof YtDlpModule?.getVideoStreamWithOptions === 'function') {
-    return call('getVideoStreamWithOptions', url, quality, true);
+    return verifyStreamIdentity(await call(
+      'getVideoStreamWithOptions', url, quality, true), expectedVideoId);
   }
-  return call('getVideoStream', url, quality);
+  return verifyStreamIdentity(
+    await call('getVideoStream', url, quality), expectedVideoId);
 }
 
 export async function romanizeLyrics(lines, language = 'auto') {
   return call('romanizeLyrics', JSON.stringify({ lines, language }));
 }
 
-export async function getVideoFile(url, quality = '720p') {
+export async function getVideoFile(url, quality = '1080p') {
   return call('getVideoFile', url, quality);
 }
 
@@ -445,6 +523,8 @@ function sanitizeDiagnostics(diagnostics) {
     proofState: String(item?.proofState || ''),
     shelf: String(item?.shelf || ''),
     shelfCount: Number(item?.shelfCount) || 0,
+    shelfItemCount: Number(item?.shelfItemCount) || 0,
+    shelfSongCount: Number(item?.shelfSongCount) || 0,
   });
   return {
     source: String(diagnostics?.source || 'none'),
@@ -453,6 +533,9 @@ function sanitizeDiagnostics(diagnostics) {
     exhausted: diagnostics?.exhausted === true,
     shelf: String(diagnostics?.shelf || ''),
     shelfCount: Number(diagnostics?.shelfCount) || 0,
+    shelfItemCount: Number(diagnostics?.shelfItemCount) || 0,
+    shelfSongCount: Number(diagnostics?.shelfSongCount) || 0,
+    code: String(diagnostics?.code || ''),
     attempts: Array.isArray(diagnostics?.attempts)
       ? diagnostics.attempts.map(attempt) : [],
   };
@@ -499,13 +582,23 @@ export function sanitizeAccountTracks(tracks) {
       || cleanArtistName(track?.channelTitle);
     const uploader = cleanArtistName(track?.uploader);
     const author = cleanArtistName(track?.author);
+    const artist = cleanArtistName(track?.artist) || artists[0] || '';
     return {
       id: String(track?.id || track?.videoId || ''),
       videoId: String(track?.videoId || track?.id || ''),
       title: String(track?.title || ''),
       artist: cleanArtistName(track?.artist) || artists.join(' feat. ')
         || channel || uploader || author,
-      artists: artists.map((name) => ({name})),
+      artists: artists.map((name) => {
+        const ref = (Array.isArray(track?.artists) ? track.artists : [])
+          .find((entry) => cleanArtistName(entry) === name);
+        return {name, browseId: /^UC[\w-]+$/.test(String(ref?.browseId || '')) ? String(ref.browseId) : ''};
+      }),
+      artistBrowseId: String(track?.artistBrowseId
+        || (Array.isArray(track?.artists)
+          ? track.artists.find((entry) => entry?.browseId
+            && cleanArtistName(entry) === artist)?.browseId
+          : '') || ''),
       channel,
       channelTitle: cleanArtistName(track?.channelTitle) || channel,
       uploader,
@@ -521,6 +614,8 @@ export function sanitizeAccountTracks(tracks) {
       isLive: track?.isLive === true || track?.is_live === true,
       sourceName: String(track?.sourceName || 'youtube_music'),
       resultType: String(track?.resultType || 'song'),
+      album: track?.album?.name || track?.album || null,
+      plays: String(track?.plays || ''),
       queueContext: sanitizeQueueContext(track?.queueContext),
       // Official audio<->clip pair of this queue slot (metadata
       // only, never a queue entry); absent without a pair.
@@ -579,6 +674,40 @@ function sanitizeTrackList(result) {
 export async function youtubeAuthSetProfile(profileId) {
   if (typeof YtDlpModule?.youtubeAuthSetProfile !== 'function') return {success: true};
   return call('youtubeAuthSetProfile', String(profileId || 'principal'));
+}
+// Clip route / anonymous PO token (Davi 2026-12-29). Android's
+// isolated-WebView mint is not built yet (it only proves in Davi's
+// APK), so mintPoTokenNative reports that honestly and extraction
+// proceeds on the proof-exempt clients; route/limiter/storage are
+// shared Python and already live here.
+export async function clipRouteStatus() {
+  if (typeof YtDlpModule?.clipRouteStatus !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('clipRouteStatus');
+}
+export async function poTokenMintAllowed() {
+  if (typeof YtDlpModule?.poTokenMintAllowed !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('poTokenMintAllowed');
+}
+export async function poTokenStore(profileId, videoId, token, visitor) {
+  if (typeof YtDlpModule?.poTokenStore !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('poTokenStore', String(profileId || ''), String(videoId || ''),
+    String(token || ''), String(visitor || ''));
+}
+export async function poTokenForgetProfile(profileId) {
+  if (typeof YtDlpModule?.poTokenForgetProfile !== 'function') {
+    return {success: false, code: 'CLIP_ROUTE_UNAVAILABLE'};
+  }
+  return call('poTokenForgetProfile', String(profileId || ''));
+}
+export async function mintPoTokenNative() {
+  return {success: false, code: 'PO_TOKEN_NATIVE_PENDING',
+    error: 'Geração anônima do token ainda não implementada no Android.'};
 }
 export async function youtubeAuthStatus() {
   if (typeof YtDlpModule?.youtubeAuthStatus !== 'function') {
@@ -681,6 +810,21 @@ export async function youtubeHistory(limit = 50) {
 export async function youtubePlaylists(limit = 100) {
   if (typeof YtDlpModule?.youtubePlaylists !== 'function') return {success: false, playlists: []};
   return sanitizeTrackList(await call('youtubePlaylists', limit));
+}
+export async function youtubeArtist(name, browseId = '', options = {}) {
+  if (typeof YtDlpModule?.youtubeArtist !== 'function') {
+    return {success: false, artist: null, tracks: []};
+  }
+  const result = await call('youtubeArtist', String(name || ''),
+    String(browseId || ''));
+  return {...result, tracks: sanitizeAccountTracks(result?.tracks)};
+}
+export async function youtubeArtistSubscribe(browseId, subscribe) {
+  if (typeof YtDlpModule?.youtubeArtistSubscribe !== 'function') {
+    return {success: false, code: 'UNAVAILABLE'};
+  }
+  return call('youtubeArtistSubscribe', String(browseId || ''),
+    subscribe !== false);
 }
 export async function youtubePlaylist(id) {
   if (typeof YtDlpModule?.youtubePlaylist !== 'function') return {success: false, tracks: []};

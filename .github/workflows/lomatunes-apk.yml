@@ -1,24 +1,92 @@
-name: APK do LomaTunes
+name: LomaTunes Android APK (manual)
+
+# Davi's rules (2027-01-01): ONLY Davi triggers this workflow,
+# by hand (workflow_dispatch). No push, no pull request, no
+# schedule, and the actor guard below refuses any other account
+# even if it somehow gains dispatch access. The signing key
+# exists only as repository secrets -- never in the repo, never
+# printed to the log. Silly errors (diagnostic/log collection)
+# never break the build or block publishing; real errors
+# (syntax, dependency, signing, package) still break.
+#
+# Secrets Davi registers once (Settings > Secrets and variables
+# > Actions > New repository secret):
+#   LOMATUNES_ANDROID_KEYSTORE_BASE64    base64 of his keystore
+#   LOMATUNES_ANDROID_KEYSTORE_PASSWORD  keystore password
+#   LOMATUNES_ANDROID_KEY_ALIAS          key alias inside it
+#   LOMATUNES_ANDROID_KEY_PASSWORD       key password
+# The Google login pair already used by the Windows build
+# (LOMATUNES_GOOGLE_CLIENT_ID / _SECRET) is reused when present.
+#
+# NOTE: GitHub only lists a workflow_dispatch workflow in the
+# Actions UI when the file also exists on the default branch
+# (main). Until this file lands there, Davi keeps generating
+# locally with apk-generate.sh; nothing here runs by itself.
 
 on:
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      variant:
+        description: 'Variante do APK'
+        type: choice
+        required: true
+        default: testing
+        options:
+          - testing
+          - normal
+      publish:
+        description: 'Publicar no Verificar atualizações do Android (branch apkupdate)'
+        type: boolean
+        required: true
+        default: true
 
 permissions:
-  contents: read
+  contents: write
+
+# Credit guard: a new manual run cancels the previous one;
+# the job hard-stops at 30 minutes (local generation and the
+# old PR workflow both fit well inside that).
+concurrency:
+  group: lomatunes-apk-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  android:
-    if: github.event.pull_request.head.repo.full_name == github.repository
+  apk:
+    # Only Davi. workflow_dispatch already requires write
+    # access; this makes "nenhuma outra conta" explicit.
+    if: github.actor == 'Davixdsh'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-
+    env:
+      VARIANT: ${{ inputs.variant }}
     steps:
-      - name: Check out the PR code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
-          persist-credentials: false
+          # Credentials stay for the version-bump commit and the
+          # apkupdate publish at the end (contents: write above).
+          fetch-depth: 1
+
+      - name: Conferir os secrets de assinatura (sem mostrar valores)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.LOMATUNES_ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.LOMATUNES_ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.LOMATUNES_ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.LOMATUNES_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          # Exact names, so a typo is obvious without leaking values.
+          missing=0
+          [ -n "${KEYSTORE_BASE64:-}" ] || { echo "::error::Falta o secret LOMATUNES_ANDROID_KEYSTORE_BASE64"; missing=1; }
+          [ -n "${KEYSTORE_PASSWORD:-}" ] || { echo "::error::Falta o secret LOMATUNES_ANDROID_KEYSTORE_PASSWORD"; missing=1; }
+          [ -n "${KEY_ALIAS:-}" ] || { echo "::error::Falta o secret LOMATUNES_ANDROID_KEY_ALIAS"; missing=1; }
+          [ -n "${KEY_PASSWORD:-}" ] || { echo "::error::Falta o secret LOMATUNES_ANDROID_KEY_PASSWORD"; missing=1; }
+          [ "$missing" -eq 0 ] || exit 1
+          keystore="$RUNNER_TEMP/lomatunes-signing.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          chmod 600 "$keystore"
+          test -s "$keystore"
+          echo "LOMATUNES_ANDROID_KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
+          echo "Chave de assinatura pronta (valor nunca exibido)."
 
       - name: Configurar Node.js
         uses: actions/setup-node@v4
@@ -33,23 +101,24 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Configurar Python
+      - name: Configurar Python 3.10 (Chaquopy)
         uses: actions/setup-python@v5
         with:
           python-version: '3.10'
 
-      - name: Install JavaScript dependencies
+      - name: Instalar dependências JavaScript
         working-directory: LomaTunes-app-for-Android
         run: npm ci
 
       - name: Preparar o SDK Android
         run: |
+          set -euo pipefail
           android_sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           sdkmanager_path="$android_sdk/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$sdkmanager_path" ]]; then
+          if [ ! -x "$sdkmanager_path" ]; then
             sdkmanager_path="$(find "$android_sdk/cmdline-tools" -path '*/bin/sdkmanager' -type f -print 2>/dev/null | sort -V | tail -n 1 || true)"
           fi
-          if [[ ! -x "$sdkmanager_path" ]]; then
+          if [ ! -x "$sdkmanager_path" ]; then
             sdk_tools="$RUNNER_TEMP/lomatunes-sdk-tools"
             mkdir -p "$sdk_tools"
             curl --fail --silent --show-error --location --retry 2 \
@@ -58,28 +127,166 @@ jobs:
             unzip -q "$sdk_tools/tools.zip" -d "$sdk_tools"
             sdkmanager_path="$sdk_tools/cmdline-tools/bin/sdkmanager"
           fi
-          "$sdkmanager_path" --sdk_root="$android_sdk" --install \
-            'platforms;android-34' 'build-tools;34.0.0' 'ndk;26.1.10909125'
+          yes | "$sdkmanager_path" --sdk_root="$android_sdk" --install \
+            'platforms;android-34' 'build-tools;34.0.0' \
+            'ndk;26.1.10909125' 'cmake;3.22.1' > /dev/null
           printf 'sdk.dir=%s\n' "$android_sdk" > LomaTunes-app-for-Android/android/local.properties
           printf 'ANDROID_HOME=%s\n' "$android_sdk" >> "$GITHUB_ENV"
 
-      - name: Preparar a assinatura de teste
+      - name: Subir a versão (mesma regra do apk-generate.sh)
+        working-directory: LomaTunes-app-for-Android
         run: |
-          if [[ ! -f LomaTunes-app-for-Android/android/app/debug.keystore ]]; then
-            install -m 600 LomaTunes-app-for-Android/node_modules/react-native/template/android/app/debug.keystore LomaTunes-app-for-Android/android/app/debug.keystore
+          set -euo pipefail
+          current="$(jq -r '.expo.version' app.json)"
+          code="$(jq -r '.expo.android.versionCode' app.json)"
+          IFS='.' read -r major minor patch <<< "$current"
+          new="$major.$minor.$((patch + 1))"
+          new_code=$((code + 1))
+          jq --arg v "$new" --argjson c "$new_code" \
+            '.expo.version = $v | .expo.android.versionCode = $c' \
+            app.json > app.json.tmp
+          mv app.json.tmp app.json
+          sed -i "s/versionName \".*\"/versionName \"$new\"/" android/app/build.gradle
+          sed -i "s/versionCode [0-9]*/versionCode $new_code/" android/app/build.gradle
+          sed -i -E "s/'[0-9]+\.[0-9]+\.[0-9]+'/'$new'/" src/screens/Profile.js || true
+          {
+            echo "NEW_VERSION=$new"
+            echo "NEW_VERSION_CODE=$new_code"
+          } >> "$GITHUB_ENV"
+          echo "Versão: $current -> $new (versionCode $code -> $new_code), variante $VARIANT"
+
+      - name: Login Google/YouTube no APK (se os secrets existirem)
+        env:
+          GOOGLE_ID: ${{ vars.LOMATUNES_GOOGLE_CLIENT_ID || secrets.LOMATUNES_GOOGLE_CLIENT_ID }}
+          GOOGLE_SECRET: ${{ secrets.LOMATUNES_GOOGLE_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -n "${GOOGLE_ID:-}" ] && [ -n "${GOOGLE_SECRET:-}" ]; then
+            jq -n --arg id "$GOOGLE_ID" --arg secret "$GOOGLE_SECRET" \
+              '{client_id: $id, client_secret: $secret}' \
+              > shared/python/ytdlp/oauth-client.json
+            echo "oauth-client.json gerado para o APK (valores não exibidos)."
+          else
+            echo "::warning::Login Google/YouTube ficará indisponível neste APK: secrets LOMATUNES_GOOGLE_CLIENT_ID/_SECRET ausentes."
           fi
 
-      - name: Compilar o APK
+      - name: Compilar e assinar o APK
         working-directory: LomaTunes-app-for-Android/android
-        run: bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2
+        env:
+          LOMATUNES_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.LOMATUNES_ANDROID_KEYSTORE_PASSWORD }}
+          LOMATUNES_ANDROID_KEY_ALIAS: ${{ secrets.LOMATUNES_ANDROID_KEY_ALIAS }}
+          LOMATUNES_ANDROID_KEY_PASSWORD: ${{ secrets.LOMATUNES_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$VARIANT" = "testing" ]; then
+            args=("-PlomaAudioEngineTesting=true")
+          fi
+          bash ./gradlew :app:assembleRelease --no-daemon --max-workers=2 "${args[@]}"
 
-      - name: Verificar a assinatura do APK
-        run: '"$ANDROID_HOME/build-tools/34.0.0/apksigner" verify LomaTunes-app-for-Android/android/app/build/outputs/apk/release/app-release.apk'
+      - name: Nomear e verificar a assinatura do APK
+        run: |
+          set -euo pipefail
+          src="LomaTunes-app-for-Android/android/app/build/outputs/apk/release/app-release.apk"
+          test -f "$src"
+          if [ "$VARIANT" = "testing" ]; then
+            name="LomaTunes-v$NEW_VERSION-Testing.apk"
+          else
+            name="LomaTunes-v$NEW_VERSION.apk"
+          fi
+          mkdir -p apk-out
+          cp "$src" "apk-out/$name"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify "apk-out/$name"
+          echo "APK_NAME=$name" >> "$GITHUB_ENV"
+          echo "APK assinado: $name ($(stat -c%s "apk-out/$name") bytes)"
 
-      - name: Disponibilizar o APK
+      - name: Disponibilizar o APK como artefato da execução
         uses: actions/upload-artifact@v4
         with:
-          name: LomaTunes-Android-APK
-          path: LomaTunes-app-for-Android/android/app/build/outputs/apk/release/app-release.apk
+          name: ${{ env.APK_NAME }}
+          path: apk-out/${{ env.APK_NAME }}
           if-no-files-found: error
           retention-days: 14
+
+      # Publishing for Verificar atualizações mirrors
+      # apk-generate.sh: the fixed apkupdate branch holds one
+      # commit with the latest APK + manifest per variant.
+      - name: Publicar no Verificar atualizações (branch apkupdate)
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          apk="apk-out/$APK_NAME"
+          sha256="$(sha256sum "$apk" | awk '{print $1}')"
+          size="$(stat -c%s "$apk")"
+          manifest="manifest-$VARIANT.json"
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          tmpdir="$(mktemp -d)"
+          if git clone --quiet --depth 1 --branch apkupdate "$remote" "$tmpdir/repo" 2>/dev/null; then
+            echo "Branch apkupdate encontrada; atualizando a variante $VARIANT."
+          else
+            mkdir -p "$tmpdir/repo"
+            git -C "$tmpdir/repo" init --quiet -b apkupdate
+            git -C "$tmpdir/repo" remote add origin "$remote"
+          fi
+          if [ "$VARIANT" = "testing" ]; then
+            rm -f "$tmpdir/repo"/LomaTunes-v*-Testing.apk
+          else
+            for old in "$tmpdir/repo"/LomaTunes-v*.apk; do
+              case "$old" in *-Testing.apk) ;; *) rm -f "$old" ;; esac
+            done
+          fi
+          cp "$apk" "$tmpdir/repo/$APK_NAME"
+          jq -n --arg variant "$VARIANT" --arg version "$NEW_VERSION" \
+            --argjson versionCode "$NEW_VERSION_CODE" --arg file "$APK_NAME" \
+            --arg sha256 "$sha256" --argjson size "$size" \
+            '{format: 1, variant: $variant, version: $version,
+              versionCode: $versionCode, file: $file,
+              sha256: $sha256, size: $size}' > "$tmpdir/repo/$manifest"
+          git -C "$tmpdir/repo" add -A
+          git -C "$tmpdir/repo" \
+            -c user.name="Davixdsh" \
+            -c user.email="232292695+Davixdsh@users.noreply.github.com" \
+            commit --quiet --amend -m "apkupdate: LomaTunes v$NEW_VERSION $VARIANT" \
+            2>/dev/null || git -C "$tmpdir/repo" \
+            -c user.name="Davixdsh" \
+            -c user.email="232292695+Davixdsh@users.noreply.github.com" \
+            commit --quiet -m "apkupdate: LomaTunes v$NEW_VERSION $VARIANT"
+          git -C "$tmpdir/repo" push --quiet --force origin HEAD:apkupdate
+          rm -rf "$tmpdir"
+          echo "Publicado: $APK_NAME + $manifest (Verificar atualizações já enxerga)."
+
+      # Persist the bump so the next manual run increments again
+      # instead of reissuing the same versionCode. Only the three
+      # version files; [skip ci] so nothing else triggers.
+      - name: Registrar a nova versão na branch
+        run: |
+          set -euo pipefail
+          git config user.name "Davixdsh"
+          git config user.email "232292695+Davixdsh@users.noreply.github.com"
+          git add LomaTunes-app-for-Android/app.json \
+                  LomaTunes-app-for-Android/android/app/build.gradle \
+                  LomaTunes-app-for-Android/src/screens/Profile.js
+          if git diff --cached --quiet; then
+            echo "Sem mudança de versão para registrar."
+            exit 0
+          fi
+          git commit --quiet -m "chore(android): version $NEW_VERSION ($NEW_VERSION_CODE) via manual APK workflow [skip ci]"
+          git pull --quiet --rebase origin "$GITHUB_REF_NAME" || true
+          git push --quiet origin "HEAD:$GITHUB_REF_NAME"
+          echo "Versão $NEW_VERSION registrada em $GITHUB_REF_NAME."
+
+      # Silly-error rule: collecting diagnostics never breaks a
+      # finished build.
+      - name: Resumo da execução (diagnóstico)
+        if: always()
+        continue-on-error: true
+        run: |
+          {
+            echo "### LomaTunes Android APK"
+            echo "- Variante: $VARIANT"
+            echo "- Versão: ${NEW_VERSION:-?} (versionCode ${NEW_VERSION_CODE:-?})"
+            echo "- Arquivo: ${APK_NAME:-não gerado}"
+            echo "- Publicado no Verificar atualizações: ${{ inputs.publish }}"
+          } >> "$GITHUB_STEP_SUMMARY"

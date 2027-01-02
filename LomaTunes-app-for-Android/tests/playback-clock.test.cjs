@@ -102,7 +102,7 @@ test('progress bar and karaoke fill paint per frame without React state', () => 
   assert.match(lyrics, /paintedIndexRef/);
   assert.match(lyrics, /playbackClockRef/);
   // Queue advance autoplays; stale paused flip seek cannot pause next song.
-  assert.match(playback, /loadAndPlay\(q\[nextIndex\], 'audio', \{ autoplay: true \}\)/);
+  assert.match(playback, /loadQueueTrack\(q\[nextIndex\], nextIndex,/);
   assert.match(playback, /opts\.autoplay === true/);
   assert.match(playback, /getPrefetchedStream\(track, 'video'\)/);
 });

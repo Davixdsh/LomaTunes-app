@@ -3,7 +3,7 @@
 Written from the protocol behaviour of YouTube's internal client API
 (the same surface the official web/music clients talk to); no third-party
 client code is copied here. It sits behind the existing request_json
-contract: same result shapes and the same YTDLP_* error codes the player
+contract: same result shapes and the same INNERTUBE_* error codes the player
 retry ladder already understands, so no screen changes.
 
 Ads: this provider never requests or renders ad placements; playback uses
@@ -11,7 +11,8 @@ the direct CDN stream URL, exactly like the previous extractor did.
 
 Only formats whose URL is delivered ready to play are used. Ciphered
 formats (signatureCipher) are skipped instead of executing player JS;
-client rotation (VISIONOS, then ANDROID_VR) is what supplies direct URLs.
+client rotation (PO-token-exempt VISIONOS/IOS_PRODUCER first)
+is what supplies direct URLs.
 """
 
 import gzip
@@ -22,33 +23,59 @@ import re
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional
 
 from . import auth as _auth
+from . import abuse_limiter as _abuse
+from . import dash_manifest as _dash
+from . import po_token as _po
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 # Client identities understood by the internal API. The numeric name is
 # sent as X-YouTube-Client-Name; the string name goes in the JSON context.
 _CLIENTS = {
+    # PO-token-exempt (research 2026-12-29: yt-dlp defaults and
+    # live probes treat visionos as exempt; the guide wiki lags the
+    # code). Identity must be one coherent form -- context, UA and
+    # visitor from the same shape. The previous mix (1.02 context,
+    # RealityDevice14,1, native-app UA) delivered fewer formats
+    # (19 vs 27 measured) and its URLs took googlevideo 403 on the
+    # user's session while the coherent form opened; the same UA
+    # rides the googlevideo requests, as the signed URL is bound
+    # to this client identity.
     "VISIONOS": {
         "id": "101",
         "version": "1.02",
         "user_agent": (
-            "com.google.visionos.youtube/1.02(RealityDevice14,1; U; "
-            "CPU visionOS 25_6_0 like Mac OS X; BR)"
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) "
+            "Version/26.0 Safari/605.1.15"
         ),
         "context": {
             "clientName": "VISIONOS",
             "clientVersion": "1.02",
             "deviceMake": "Apple",
-            "deviceModel": "RealityDevice14,1",
+            "deviceModel": "RealityDevice17,1",
             "osName": "visionOS",
-            "osVersion": "25.6.0.23O471",
+            "osVersion": "26.0.23M336",
             "hl": "pt",
             "gl": "BR",
         },
+    },
+    # PO-token-exempt producer client (2026-11): only H.264+AAC
+    # adaptive formats, direct URLs, up to 1080p60 -- exactly the
+    # Windows clip profile. No muxed format; pairs remux locally.
+    "IOS_PRODUCER": {
+        "id": "92", "version": "0.147.945",
+        "user_agent": "com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+        "context": {"clientName": "IOS_PRODUCER",
+                    "clientVersion": "0.147.945",
+                    "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                    "osName": "iPhone", "osVersion": "18.3.2.22D82",
+                    "hl": "pt", "gl": "BR"},
     },
     "ANDROID_VR": {
         "id": "28",
@@ -139,10 +166,15 @@ _MUSIC_SONGS_PARAMS = "EgWKAQIIAWoMEA4QChADEAQQCRAF"
 # carry the official musicVideoType (OMV = official music video), which
 # is the pairing evidence clip identification needs without any login.
 _MUSIC_VIDEOS_PARAMS = "EgWKAQIQAWoMEA4QChADEAQQCRAF"
+# Search filter token for the "artists" shelf: the unfiltered search
+# omits the official artist channel for big names (Stray Kids came
+# back as a 5.68k homonym, Davi 2026-12-26); the artists filter
+# returns the official channel first with monthly listeners.
+_MUSIC_ARTISTS_PARAMS = "EgWKAQIgAWoMEA4QChADEAQQCRAF"
 
 
 class InnerTubeError(Exception):
-    def __init__(self, message: str, code: str = "YTDLP_EXTRACTION_ERROR",
+    def __init__(self, message: str, code: str = "INNERTUBE_EXTRACTION_ERROR",
                  http_status: int = 0):
         super().__init__(message)
         self.code = code
@@ -153,14 +185,14 @@ class InnerTubeError(Exception):
 # from the error code (or the playability reason category), never the
 # raw provider text, a URL, a token or a cookie.
 _ERROR_CATEGORIES = {
-    "YTDLP_PROVIDER_BLOCKED": "bot",
-    "YTDLP_AUTH_REQUIRED": "auth",
-    "YTDLP_VIDEO_UNAVAILABLE": "unavailable",
-    "YTDLP_FORMAT_NOT_FOUND": "format",
-    "YTDLP_TIMEOUT": "timeout",
+    "INNERTUBE_PROVIDER_BLOCKED": "bot",
+    "INNERTUBE_AUTH_REQUIRED": "auth",
+    "INNERTUBE_VIDEO_UNAVAILABLE": "unavailable",
+    "INNERTUBE_FORMAT_NOT_FOUND": "format",
+    "INNERTUBE_TIMEOUT": "timeout",
     "NETWORK_ERROR": "network",
     "PYTHON_ERROR": "python",
-    "YTDLP_EXTRACTION_ERROR": "extraction",
+    "INNERTUBE_EXTRACTION_ERROR": "extraction",
     "WINDOWS_MP4_NOT_FOUND": "format",
     "WINDOWS_VIDEO_STREAM_UNAVAILABLE": "format",
     "WINDOWS_AUDIO_STREAM_UNAVAILABLE": "format",
@@ -168,6 +200,11 @@ _ERROR_CATEGORIES = {
     "FFMPEG_REMUX_FAILED": "ffmpeg",
     "FFMPEG_TIMEOUT": "ffmpeg",
     "CANCELLED": "cancelled",
+    "DISK_FULL": "storage",
+    "OFFLINE_WRITE_ERROR": "storage",
+    "IDENTITY_MISMATCH": "identity",
+    "WINDOWS_MP4_INVALID_OUTPUT": "format",
+    "WINDOWS_MP4_CACHE_LOCKED": "storage",
 }
 
 
@@ -177,6 +214,100 @@ def error_category(code: str = "", exception=None) -> str:
         return re.sub(r"[^A-Za-z0-9_-]", "", category)[:40]
     return _ERROR_CATEGORIES.get(
         str(code or getattr(exception, "code", "") or ""), "other")
+
+
+def scrub_provider_text(text: str) -> str:
+    """Provider text fit for a final error message/log.
+
+    The raw playability status token must never surface as the
+    user-facing error: it reads as "you must log in" even when it
+    was the antibot refusing one anonymous client, and playback is
+    required to work with no account at all. The structured code
+    and category carry the diagnosis instead.
+    """
+    return re.sub(r"LOGIN_REQUIRED", "auth-required", str(text or ""))
+
+
+def _normalize_purpose(purpose) -> str:
+    return "prefetch" if str(purpose or "") == "prefetch" else "playback"
+
+
+# Anonymous refusals a second anonymous pass (fresh visitor/cpn,
+# other host, rotated client order) can plausibly overturn: the
+# antibot, an auth demand aimed at that client identity, or a
+# network failure. Format/unavailable answers describe the video
+# itself, so re-asking anonymously only burns the antibot surface.
+_RETRYABLE_ANONYMOUS_CODES = frozenset({
+    "INNERTUBE_PROVIDER_BLOCKED", "INNERTUBE_AUTH_REQUIRED",
+    "NETWORK_ERROR", "INNERTUBE_TIMEOUT",
+})
+
+
+def _retryable_anonymous(errors) -> bool:
+    return any(not use_account
+               and error.code in _RETRYABLE_ANONYMOUS_CODES
+               for error, _client, use_account in errors)
+
+
+def _account_attempts(purpose: str):
+    """Account-reserve clients, or [] when the account must not run.
+
+    Prefetch is anonymous-only: background preparation of the next
+    tracks never spends the connected account (and never risks
+    account history/activity for a track that may not play); the
+    account is only the reserve for a track actually playing. An
+    expired web session is skipped outright -- sending it only
+    earns another refusal and can mask the anonymous diagnosis;
+    only a connected session rides along, plus the OAuth TV token.
+    """
+    if _normalize_purpose(purpose) == "prefetch":
+        return []
+    attempts = []
+    if _auth.web_session_snapshot()["state"] == "connected":
+        attempts.append(("WEB", True))
+    if _auth.access_token():
+        attempts.append(("TVHTML5", True))
+    return attempts
+
+
+def _account_skip_reason(purpose: str) -> str:
+    """Why the account reserve cannot run (diagnostics only)."""
+    if _normalize_purpose(purpose) == "prefetch":
+        return "prefetch"
+    state = _auth.web_session_snapshot()["state"]
+    if state == "expired" and not _auth.access_token():
+        return "expired-session"
+    if state != "connected" and not _auth.access_token():
+        return "no-credential"
+    return ""
+
+
+def clip_logged_in() -> bool:
+    """True when the active profile has its own usable account.
+
+    Davi (2026-12-29): a logged-in profile's videoclip goes through
+    that person's account route and never generates an anonymous PO
+    token; a logged-out profile generates its own isolated token.
+    Prefetch never spends the account (history/activity), so callers
+    combine this with purpose.
+    """
+    return bool(_account_attempts("playback"))
+
+
+def _clip_acquire(kind):
+    """Count one clip-path network call on Davi's abuse limiter.
+
+    50/minute per profile; the 51st blocks the clip path for 1 hour
+    (audio already playing is not on this path). Raises InnerTubeError
+    with code CLIP_ABUSE_BLOCKED so the JS ladder falls back to the
+    studio audio and the session breaker keeps the next tracks there.
+    """
+    try:
+        _abuse.acquire(_auth.profile_id(), kind=kind)
+    except _abuse.AbuseBlocked as exc:
+        error = InnerTubeError(str(exc), "CLIP_ABUSE_BLOCKED")
+        error.retry_after_seconds = exc.retry_after_seconds
+        raise error
 
 
 def _read_json(response) -> Dict[str, Any]:
@@ -205,6 +336,119 @@ def video_id_from_url(url: str) -> str:
         return text
     match = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})", text)
     return match.group(1) if match else ""
+
+
+def is_googlevideo_url(url: str) -> bool:
+    """True only for an https URL on a googlevideo.com host.
+
+    Signed stream URLs are bearer-like: following one (or a redirect
+    from one) to an arbitrary host would hand the signature and the
+    client identity headers to that host. Every route that fetches
+    a stream URL -- probe, progressive download, remux sides --
+    validates the initial URL and every redirect target with this.
+    """
+    try:
+        parsed = urllib.parse.urlsplit(str(url or ""))
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return (parsed.scheme == "https"
+            and (host == "googlevideo.com"
+                 or host.endswith(".googlevideo.com"))
+            and not parsed.username and not parsed.password)
+
+
+class _GoogleVideoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Redirects stay on googlevideo.com, bounded in count."""
+
+    max_redirections = 5
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not is_googlevideo_url(newurl):
+            raise urllib.error.HTTPError(
+                req.full_url, code,
+                "Redirect fora do googlevideo recusado", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers,
+                                        newurl)
+
+
+_GOOGLEVIDEO_OPENER = urllib.request.build_opener(
+    _GoogleVideoRedirectHandler())
+
+
+def googlevideo_urlopen(request, timeout=None):
+    """urlopen for signed stream URLs: host + redirects validated.
+
+    The final URL is checked too, in case a handler chain ever
+    lands somewhere the redirect check did not see.
+    """
+    url = request.full_url if hasattr(request, "full_url") else str(request)
+    if not is_googlevideo_url(url):
+        raise urllib.error.URLError("stream URL host recusado")
+    response = _GOOGLEVIDEO_OPENER.open(request, timeout=timeout)
+    final = ""
+    try:
+        final = response.geturl() or ""
+    except Exception:
+        final = ""
+    if final and not is_googlevideo_url(final):
+        try:
+            response.close()
+        except Exception:
+            pass
+        raise urllib.error.URLError("stream redirect host recusado")
+    return response
+
+
+def stream_url_expiry(url: str) -> int:
+    """Unix expiry declared by a signed URL (``expire``), or 0."""
+    try:
+        query = urllib.parse.parse_qs(
+            urllib.parse.urlsplit(str(url or "")).query)
+        return int((query.get("expire") or ["0"])[0])
+    except (TypeError, ValueError):
+        return 0
+
+
+def _expected_video_id(url: str, expected: str = "") -> str:
+    """The identity an extraction must prove, or raise.
+
+    The caller (bridge) passes the track's own video id; the URL is
+    only a carrier. If they disagree the extraction would silently
+    play a different version (the audio ATV instead of the clip
+    OMV), so that is an error before any client is spent.
+    """
+    from_url = video_id_from_url(url)
+    wanted = str(expected or "").strip()
+    if wanted and not _VIDEO_ID_RE.match(wanted):
+        raise InnerTubeError("Identidade de vídeo inválida",
+                             "IDENTITY_MISMATCH")
+    if wanted and from_url and wanted != from_url:
+        raise InnerTubeError(
+            "A URL não corresponde ao vídeo esperado",
+            "IDENTITY_MISMATCH")
+    return wanted or from_url
+
+
+def _response_video_id(data: Dict[str, Any]) -> str:
+    details = data.get("videoDetails") or {}
+    return str(details.get("videoId") or "")
+
+
+def _identity_error(data: Dict[str, Any], video_id: str):
+    """InnerTubeError when a player response is another video.
+
+    Responses without videoDetails.videoId cannot prove identity
+    either way and are not rejected on that alone; a present,
+    different id is proof the wrong version was extracted.
+    """
+    actual = _response_video_id(data)
+    if actual and video_id and actual != video_id:
+        error = InnerTubeError(
+            "O provedor devolveu outro vídeo", "IDENTITY_MISMATCH")
+        error.reason_category = "identity"
+        return error
+    return None
 
 
 _VISITOR_CACHE = {}
@@ -315,7 +559,8 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
                         body: Dict[str, Any], timeout: float = 12.0,
                         account_required: bool = False,
                         auth_mode: str = "oauth",
-                        auth_override=None, query: str = ""):
+                        auth_override=None, query: str = "",
+                        visitor_data: str = ""):
     """One InnerTube POST. Returns (data, metadata).
 
     auth_mode decides which credential may ride along:
@@ -339,8 +584,12 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
     visitor_key = (f"{profile}:web:{generation}" if auth_mode == "web"
                    else "anonymous")
     context_client = dict(client["context"])
-    visitor = _visitor_data(key=visitor_key) if client_name in (
-        "WEB", "WEB_REMIX") else ""
+    # An explicitly minted anonymous visitor (second extraction
+    # pass) rides in the context exactly like a native client's;
+    # otherwise only the web clients carry a visitor session.
+    visitor = str(visitor_data or "") or (
+        _visitor_data(key=visitor_key) if client_name in (
+            "WEB", "WEB_REMIX") else "")
     if visitor:
         context_client["visitorData"] = visitor
     if not web_client:
@@ -483,7 +732,10 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
             else:
                 raise
         found = _extract_visitor_data((data.get("responseContext") or {}))
-        if found:
+        if found and not visitor_data:
+            # A one-shot minted visitor stays one-shot: remembering
+            # it as the shared anonymous web visitor would mix the
+            # extraction identity into search/home surfaces.
             _remember_visitor(visitor_key, found)
         _persist_rotation()
         return data, meta
@@ -494,12 +746,12 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
         detail = ""
         try:
             body = json.loads(exc.read().decode("utf-8", "replace"))
-            detail = str(((body.get("error") or {}).get("message")) or "")[:160]
+            detail = scrub_provider_text(str(((body.get("error") or {}).get("message")) or ""))[:160]
         except Exception:
             pass
         error = InnerTubeError(
             f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
-            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
+            "INNERTUBE_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
             else "NETWORK_ERROR",
             http_status=exc.code)
         error.meta = meta
@@ -507,19 +759,27 @@ def _post_with_metadata(host: str, endpoint: str, client_name: str,
     except InnerTubeError:
         raise
     except Exception as exc:
+        # A recovery attempt (minimal payload, OAuth refresh or the
+        # anonymous retry) can fail on the network after the first
+        # answer already carried an HTTP status: keep that status on
+        # the final error instead of reporting httpStatus=0 for a
+        # recovery that started from a real 401/403/429.
+        recovered_status = int(meta.get("httpStatus") or 0)
         error = InnerTubeError(
-            f"InnerTube network error: {type(exc).__name__}", "NETWORK_ERROR")
+            f"InnerTube network error: {type(exc).__name__}", "NETWORK_ERROR",
+            http_status=recovered_status if recovered_status >= 400 else 0)
         error.meta = meta
         raise error
 
 
 def _post(host: str, endpoint: str, client_name: str, body: Dict[str, Any],
           timeout: float = 12.0, account_required: bool = False,
-          auth_mode: str = "oauth", auth_override=None) -> Dict[str, Any]:
+          auth_mode: str = "oauth", auth_override=None,
+          visitor_data: str = "") -> Dict[str, Any]:
     data, _meta = _post_with_metadata(
         host, endpoint, client_name, body, timeout=timeout,
         account_required=account_required, auth_mode=auth_mode,
-        auth_override=auth_override)
+        auth_override=auth_override, visitor_data=visitor_data)
     return data
 
 
@@ -734,6 +994,67 @@ def _queue_context(endpoint, origin_kind="unknown"):
     return context
 
 
+def _watch_endpoint_for(item, video_id):
+    """The watchEndpoint for this item's own video, wherever the
+    renderer shape hides it (navigationEndpoint, onSelectCommand,
+    lockup onTap innertubeCommand...). An endpoint for a different
+    video (a menu/related target) is never this track's identity.
+    """
+    best = {}
+    for node in _walk(item):
+        endpoint = node.get("watchEndpoint")
+        if not isinstance(endpoint, dict):
+            continue
+        if str(endpoint.get("videoId") or "") != video_id:
+            continue
+        if _endpoint_music_video_type(endpoint):
+            return endpoint
+        best = best or endpoint
+    return best
+
+
+def _track_identity_fields(item, video_id, origin_kind="unknown"):
+    """Type/counterpart identity a history/home track must keep.
+
+    The TV history path used to emit id/title/artist only: no
+    musicVideoType, no counterpart, no queue context, so a clip
+    from account history could never flip or even prove it was
+    the OMV. Whatever the item actually carries is preserved;
+    absence stays absence (no invented type, no claimed
+    counterpartAbsent).
+    """
+    endpoint = _watch_endpoint_for(item, video_id)
+    video_type = _endpoint_music_video_type(endpoint)
+    fields = {
+        "videoType": video_type,
+        "musicVideoType": video_type,
+        "queueContext": _queue_context(endpoint, origin_kind),
+    }
+    content_type = str(item.get("contentType") or "") \
+        if isinstance(item, dict) else ""
+    if content_type:
+        fields["contentType"] = content_type
+    wrapper = None
+    if isinstance(item, dict):
+        if isinstance(item.get("playlistPanelVideoWrapperRenderer"), dict):
+            wrapper = item["playlistPanelVideoWrapperRenderer"]
+        elif isinstance(item.get("counterpart"), list):
+            wrapper = item
+    if wrapper is not None:
+        counterpart = _counterpart_metadata(wrapper, video_id)
+        if counterpart:
+            fields["counterpart"] = counterpart
+            context = dict(fields["queueContext"])
+            context["counterpartVideoId"] = counterpart["videoId"]
+            fields["queueContext"] = context
+    badges = json.dumps(item.get("badges") or []) \
+        if isinstance(item, dict) else ""
+    if "LIVE" in badges.upper():
+        fields["isLive"] = True
+        fields["is_live"] = True
+    return fields
+
+
 def _tv_account_search(query: str, max_results: int):
     """Regular-YouTube clip search as the connected account.
 
@@ -786,6 +1107,7 @@ def _parse_music_search(data, max_results: int) -> List[Dict[str, Any]]:
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
         artist, rest = _artist_from_parts(parts)
+        artist_refs = _artist_refs_from_columns(columns)
         album = rest[0] if rest and not _is_subtitle_metadata(rest[0]) else None
         thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
                   .get("thumbnail") or {}).get("thumbnails") or []
@@ -795,7 +1117,9 @@ def _parse_music_search(data, max_results: int) -> List[Dict[str, Any]]:
             "videoId": video_id,
             "title": texts[0],
             "artist": artist,
-            "artists": [{"name": artist}] if artist else [],
+            "artists": _merged_artists(artist_refs, artist),
+            "artistBrowseId": _primary_artist_browse_id(
+                artist_refs, artist),
             "album": {"name": album} if album else None,
             "duration": duration,
             "thumbnails": thumbs,
@@ -893,7 +1217,7 @@ def search_music(query: str, max_results: int = 15,
               flush=True)
     tracks = _parse_music_search(data, max_results)
     if not tracks:
-        raise InnerTubeError("InnerTube music search returned no songs", "YTDLP_FORMAT_NOT_FOUND")
+        raise InnerTubeError("InnerTube music search returned no songs", "INNERTUBE_FORMAT_NOT_FOUND")
     return tracks
 
 
@@ -975,7 +1299,7 @@ def _search_video_web(query: str, max_results: int = 15) -> List[Dict[str, Any]]
         if len(tracks) >= max_results:
             break
     if not tracks:
-        raise InnerTubeError("InnerTube video search returned no videos", "YTDLP_FORMAT_NOT_FOUND")
+        raise InnerTubeError("InnerTube video search returned no videos", "INNERTUBE_FORMAT_NOT_FOUND")
     return tracks
 
 
@@ -1020,6 +1344,7 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
         artist, _rest = _artist_from_parts(parts)
+        artist_refs = _artist_refs_from_columns(columns)
         thumbs = (((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
                   .get("thumbnail") or {}).get("thumbnails") or []
         seen.add(video_id)
@@ -1028,7 +1353,9 @@ def search_music_videos(query: str, max_results: int = 15) -> List[Dict[str, Any
             "videoId": video_id,
             "title": texts[0],
             "artist": artist,
-            "artists": [{"name": artist}] if artist else [],
+            "artists": _merged_artists(artist_refs, artist),
+            "artistBrowseId": _primary_artist_browse_id(
+                artist_refs, artist),
             "album": None,
             "channel": artist,
             "uploader": artist,
@@ -1062,7 +1389,26 @@ def _nonce(length=16):
     return "".join(_s.choice(alphabet) for _ in range(length))
 
 
-def _visionos_player(video_id: str) -> Dict[str, Any]:
+def _timeout_budget(timeout, default: float = 12.0) -> float:
+    """A stage timeout, exactly as budgeted by the caller.
+
+    None means the default; an explicit spent budget (<= 0, the
+    caller's remaining deadline) raises instead of being renewed
+    to a fresh 0.5/1/12 s -- every stage renewing itself is how
+    a 230 s deadline became minutes of spinning player.
+    """
+    if timeout is None:
+        return float(default)
+    budget = float(timeout)
+    if budget <= 0:
+        raise InnerTubeError("Extração excedeu o tempo limite",
+                             "INNERTUBE_TIMEOUT")
+    return budget
+
+
+def _visionos_player(video_id: str,
+                     alternate_host_first: bool = False,
+                     timeout: float = 12.0) -> Dict[str, Any]:
     """Anonymous VISIONOS player in the native client's own shape.
 
     Behaviour measured from how login-less clients extract: a fresh
@@ -1088,7 +1434,22 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
     base_context = dict(client["context"])
     base_context.update({"clientScreen": "WATCH", "platform": "MOBILE",
                          "utcOffsetMinutes": 0})
-    hosts = ("www.youtube.com", "youtubei.googleapis.com")
+    # Second anonymous pass starts on the other host (with its own
+    # freshly minted visitor and cpn below), so the retry is a
+    # genuinely different anonymous identity, not a replay.
+    hosts = (("youtubei.googleapis.com", "www.youtube.com")
+             if alternate_host_first
+             else ("www.youtube.com", "youtubei.googleapis.com"))
+    # One budget for visitor + both hosts: two 12 s host timeouts in
+    # series must not double the caller's extraction deadline.
+    budget_deadline = time.monotonic() + _timeout_budget(timeout)
+
+    def _remaining(cap=12.0):
+        remaining = budget_deadline - time.monotonic()
+        if remaining <= 0:
+            raise InnerTubeError("Extração excedeu o tempo limite",
+                                 "INNERTUBE_TIMEOUT")
+        return min(cap, remaining)
 
     def _send(url, context_client, extra):
         payload = {"context": {
@@ -1105,7 +1466,7 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
                      "Accept-Language": "pt-BR, pt;q=0.9",
                      "Accept-Encoding": "gzip"},
             method="POST")
-        with urllib.request.urlopen(request, timeout=12) as response:
+        with urllib.request.urlopen(request, timeout=_remaining()) as response:
             return _read_json(response)
 
     def _visitor():
@@ -1121,6 +1482,7 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
         return ""
 
     last_error = None
+    last_http_status = 0
     try:
         visitor = _visitor()
         context_client = dict(base_context)
@@ -1148,7 +1510,13 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
                          "contentCheckOk": True, "racyCheckOk": True})
                     cpn = ""
             except Exception as exc:
-                last_error = exc
+                if isinstance(exc, urllib.error.HTTPError):
+                    last_http_status = int(exc.code or 0)
+                # A later host's network failure must not erase an
+                # earlier host's HTTP refusal from the diagnosis.
+                if last_error is None or isinstance(
+                        exc, urllib.error.HTTPError):
+                    last_error = exc
                 print(f"[InnerTube] visionos host={host} "
                       f"error={type(exc).__name__}", flush=True)
                 continue
@@ -1177,33 +1545,108 @@ def _visionos_player(video_id: str) -> Dict[str, Any]:
         detail = ""
         try:
             parsed = _read_json(exc)
-            detail = str(((parsed.get("error") or {}).get("message")) or "")[:160]
+            detail = scrub_provider_text(str(((parsed.get("error") or {}).get("message")) or ""))[:160]
         except Exception:
             pass
         raise InnerTubeError(
             f"InnerTube HTTP {exc.code}" + (f": {detail}" if detail else ""),
-            "YTDLP_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
+            "INNERTUBE_PROVIDER_BLOCKED" if exc.code in (400, 401, 403, 429)
             else "NETWORK_ERROR", http_status=exc.code)
     except InnerTubeError:
         raise
     except Exception as exc:
         raise InnerTubeError(f"InnerTube network error: {type(exc).__name__}",
-                             "NETWORK_ERROR")
+                             "NETWORK_ERROR",
+                             http_status=last_http_status)
 
 
-def _player(video_id: str, client_name: str) -> Dict[str, Any]:
+def _mint_anonymous_visitor(client_name: str, host: str,
+                            timeout: float = 6.0) -> str:
+    """One-shot anonymous visitor id for this client, or "".
+
+    Minted per second-pass attempt and never cached or shared with
+    the web/search visitor: a refused identity must not follow the
+    next track, and extraction must not mix into account surfaces.
+    Failure is not fatal -- cpn/host rotation still apply.
+    """
+    try:
+        data = _post(host, "visitor_id", client_name, {},
+                     timeout=_timeout_budget(timeout, 6.0))
+    except Exception:
+        return ""
+    return _extract_visitor_data(data.get("responseContext") or {})
+
+
+def _player(video_id: str, client_name: str,
+            fresh_identity: bool = False,
+            timeout: float = 12.0) -> Dict[str, Any]:
+    timeout = _timeout_budget(timeout)
     if client_name == "VISIONOS":
-        return _visionos_player(video_id)
-    # No html5 playbackContext: that is a web-client field and another
-    # invalid-argument trigger inside mobile player payloads.
-    return _post("www.youtube.com", "player", client_name, {
-        "videoId": video_id,
-        "racyCheckOk": True,
-        "contentCheckOk": True,
-    })
+        # Already mints a visitor + cpn per call and falls through
+        # hosts; the second pass just starts on the other host.
+        return _visionos_player(video_id,
+                                alternate_host_first=fresh_identity,
+                                timeout=timeout)
+    if not fresh_identity:
+        # No html5 playbackContext: that is a web-client field and
+        # another invalid-argument trigger inside mobile payloads.
+        return _post("www.youtube.com", "player", client_name, {
+            "videoId": video_id,
+            "racyCheckOk": True,
+            "contentCheckOk": True,
+        }, timeout=min(12.0, timeout))
+    # Second anonymous pass for the mobile clients: a freshly
+    # minted visitor, a fresh cpn and the alternate host first,
+    # falling back to www when that host refuses (playability with
+    # nothing playable) or fails (bot/network). The HTTP 400
+    # minimal-payload self-heal inside _post drops visitor/cpn if
+    # this shape is ever rejected as an invalid argument.
+    hosts = ("youtubei.googleapis.com", "www.youtube.com")
+    budget_deadline = time.monotonic() + timeout
+    # The visitor mint rides the same budget: its old fixed 6 s
+    # was spent before the host calls even started counting.
+    mint_budget = min(6.0, budget_deadline - time.monotonic())
+    visitor = (_mint_anonymous_visitor(client_name, hosts[0],
+                                       timeout=mint_budget)
+               if mint_budget > 0 else "")
+    last_error = None
+    for host in hosts:
+        cpn = _nonce(16)
+        remaining = budget_deadline - time.monotonic()
+        if remaining <= 0:
+            raise InnerTubeError("Extração excedeu o tempo limite",
+                                 "INNERTUBE_TIMEOUT")
+        try:
+            data = _post(host, "player", client_name, {
+                "videoId": video_id,
+                "cpn": cpn,
+                "racyCheckOk": True,
+                "contentCheckOk": True,
+            }, visitor_data=visitor,
+                timeout=min(12.0, remaining))
+        except InnerTubeError as exc:
+            last_error = exc
+            if exc.code not in _RETRYABLE_ANONYMOUS_CODES \
+                    or host == hosts[-1]:
+                raise
+            continue
+        status = str((data.get("playabilityStatus") or {})
+                     .get("status") or "")
+        if status in ("", "OK") or data.get("streamingData"):
+            data["_cpn"] = cpn
+            return data
+        if host == hosts[-1]:
+            data["_cpn"] = cpn
+            return data
+        # Refused on this host with nothing playable: try the other
+        # host before giving the rotation an auth/bot refusal.
+    if last_error is not None:
+        raise last_error
+    raise InnerTubeError("InnerTube player unavailable", "NETWORK_ERROR")
 
 
-def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
+def _account_player(video_id: str, client_name: str,
+                    timeout: float = 12.0) -> Dict[str, Any]:
     """Player with the connected account (Davi 2026-12-21).
 
     Anonymous extraction always runs first and must keep working
@@ -1215,34 +1658,150 @@ def _account_player(video_id: str, client_name: str) -> Dict[str, Any]:
         return _post("www.youtube.com", "player", client_name, {
             "videoId": video_id, "racyCheckOk": True,
             "contentCheckOk": True,
-        }, account_required=True, auth_mode="web")
+        }, account_required=True, auth_mode="web",
+            timeout=min(12.0, _timeout_budget(timeout)))
     if client_name != "TVHTML5":
         raise InnerTubeError("Account player is TVHTML5/WEB only",
-                             "YTDLP_AUTH_REQUIRED")
+                             "INNERTUBE_AUTH_REQUIRED")
     return _post("www.youtube.com", "player", client_name, {
         "videoId": video_id, "racyCheckOk": True, "contentCheckOk": True,
-    }, account_required=True)
+    }, account_required=True,
+        timeout=min(12.0, _timeout_budget(timeout)))
 
 
-def _url_ok(url: str, user_agent: str) -> bool:
-    """HEAD-check a stream URL; a refused link rotates to the next client
-    instead of failing playback. Network trouble does not block.
+def _media_signature_ok(body: bytes, require_mp4: bool = False) -> bool:
+    """Container signature of a probed body, never Content-Type alone.
 
-    Only 401/403/404/410 count as a refusal. 405/501 mean the CDN
-    edge does not implement HEAD for this URL shape -- the GET the
-    player/download actually makes can still succeed, so they are
-    treated like network trouble (not a refusal), as is any other
-    status.
+    An HTML/JSON error page served with 200 (or a manifest) is not
+    media, whatever its headers claim. MP4-family bodies carry ftyp
+    at offset 4; WebM EBML, Ogg/Opus, MP3 and raw ADTS are the other
+    containers extraction can hand out.
     """
-    try:
-        request = urllib.request.Request(
-            url, headers={"User-Agent": user_agent}, method="HEAD")
-        with urllib.request.urlopen(request, timeout=8) as response:
-            return 200 <= response.status < 300
-    except urllib.error.HTTPError as exc:
-        return exc.code not in (401, 403, 404, 410)
-    except Exception:
+    if len(body) < 12:
+        return False
+    if body[4:8] == b"ftyp":
         return True
+    if require_mp4:
+        return False
+    return (body[:4] in (b"\x1a\x45\xdf\xa3", b"OggS")
+            or body[:3] == b"ID3"
+            or (body[0] == 0xFF and (body[1] & 0xE0) == 0xE0))
+
+
+def _url_status(url: str, user_agent: str, timeout: float = 8.0,
+                require_mp4: bool = False):
+    """(ok, http_status) GET-range proof of a stream URL.
+
+    HEAD is not proof: googlevideo edges answer HEAD 200 and then
+    refuse the GET the player actually makes, and that dead
+    candidate used to block the account reserve. This fetches the
+    first 64 KiB with a Range GET (the same shape playback and the
+    downloads use), validates host/redirects, status, Content-Range
+    and the container signature of the body. A refusal (401/403/
+    404/410/416/429/5xx, an error page, a non-media body, a foreign
+    host) rotates to the next candidate/client and ultimately to
+    the account reserve. Plain network trouble is also not proof:
+    the candidate is unproven, so the ladder moves on inside its
+    deadline instead of handing the player a maybe-dead URL.
+    """
+    if not is_googlevideo_url(url):
+        return False, 0
+    # timeout=None means the 8 s default; an explicit spent
+    # budget (<= 0, the caller's remaining deadline) is spent,
+    # never renewed to a fresh 0.5/8 s probe.
+    budget = 8.0 if timeout is None else float(timeout)
+    if budget <= 0:
+        return False, 0
+    # One budget across the Range probe and its plain-GET
+    # fallback: the second shape gets what remains, not a
+    # second full timeout.
+    probe_deadline = time.monotonic() + budget
+    for range_header in ("bytes=0-65535", None):
+        remaining = probe_deadline - time.monotonic()
+        if remaining <= 0:
+            return False, 0
+        headers = {"User-Agent": user_agent}
+        if range_header:
+            headers["Range"] = range_header
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with googlevideo_urlopen(request,
+                                     timeout=remaining) as response:
+                status = int(getattr(response, "status", 200) or 200)
+                if status in (405, 501) and range_header:
+                    continue  # Range refused: one plain GET decides.
+                if status not in (200, 206):
+                    return False, status
+                content_type = ""
+                try:
+                    content_type = str(
+                        response.headers.get("Content-Type") or "").lower()
+                except Exception:
+                    content_type = ""
+                # text/plain is decided by the body signature
+                # below, not the header: edges exist that label a
+                # real MP4 body text/plain, and an error page
+                # fails _media_signature_ok either way.
+                if content_type.startswith(
+                        ("text/html", "application/json",
+                         "application/vnd.apple.mpegurl")):
+                    return False, status
+                total = 0
+                if status == 206:
+                    match = re.match(
+                        r"bytes\s+(\d+)-(\d+)/(\d+|\*)",
+                        str(response.headers.get("Content-Range")
+                            or "").strip())
+                    if not match or int(match.group(1)) != 0:
+                        return False, status
+                    if match.group(3) != "*" and int(match.group(3)) <= int(match.group(2)):
+                        return False, status
+                    if match.group(3) != "*":
+                        total = int(match.group(3))
+                body = response.read(65536)
+                if not _media_signature_ok(body, require_mp4):
+                    return False, status
+                if require_mp4 and total > 1_572_864:
+                    # Deep proof for clip sides: PO enforcement on
+                    # a gated client serves the first ~1 MiB and
+                    # then 403s, so a head-only probe validated
+                    # candidates that died mid-remux (the 20 s
+                    # failure). One Range read past 1 MiB, same
+                    # UA, inside the same budget, decides.
+                    deep_remaining = probe_deadline - time.monotonic()
+                    if deep_remaining > 0:
+                        deep_request = urllib.request.Request(
+                            url, headers={
+                                "User-Agent": user_agent,
+                                "Range": "bytes=1048576-1114111"})
+                        try:
+                            with googlevideo_urlopen(
+                                    deep_request,
+                                    timeout=deep_remaining) as deep:
+                                deep_status = int(
+                                    getattr(deep, "status", 200) or 200)
+                                deep.read(65536)
+                                if deep_status not in (200, 206):
+                                    return False, deep_status
+                        except urllib.error.HTTPError as exc:
+                            return False, int(exc.code or 0)
+                        except Exception:
+                            return False, 0
+                return True, status
+        except urllib.error.HTTPError as exc:
+            code = int(exc.code or 0)
+            if code in (405, 501) and range_header:
+                continue
+            return False, code
+        except Exception:
+            return False, 0
+    return False, 0
+
+
+def _url_ok(url: str, user_agent: str, timeout: float = 8.0,
+            require_mp4: bool = False) -> bool:
+    return _url_status(url, user_agent, timeout=timeout,
+                       require_mp4=require_mp4)[0]
 
 
 def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
@@ -1257,14 +1816,28 @@ def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
     # classifying it as AUTH_REQUIRED sent the retry ladder (and the
     # user) towards login instead of client rotation.
     if "bot" in lowered or "captcha" in lowered:
-        code, category = "YTDLP_PROVIDER_BLOCKED", "bot"
-    elif "sign in" in lowered or "login" in lowered:
-        code, category = "YTDLP_AUTH_REQUIRED", "auth"
-    elif state in ("UNPLAYABLE", "ERROR", "LOGIN_REQUIRED"):
-        code, category = "YTDLP_VIDEO_UNAVAILABLE", "unavailable"
+        code, category = "INNERTUBE_PROVIDER_BLOCKED", "bot"
+    elif state == "LOGIN_REQUIRED" or "sign in" in lowered \
+            or "login" in lowered or "age" in lowered:
+        # LOGIN_REQUIRED is an auth demand aimed at this client,
+        # never "unavailable": the old branch below it was dead
+        # (the reason text always contains sign-in/login wording)
+        # and masked the diagnosis the retry ladder keys off.
+        code, category = "INNERTUBE_AUTH_REQUIRED", "auth"
+    elif state in ("UNPLAYABLE", "ERROR"):
+        code, category = "INNERTUBE_VIDEO_UNAVAILABLE", "unavailable"
     else:
-        code, category = "YTDLP_EXTRACTION_ERROR", "other"
-    error = InnerTubeError(f"InnerTube playability {state}: {reason}", code)
+        code, category = "INNERTUBE_EXTRACTION_ERROR", "other"
+    # Final message is ours, never the raw status/reason: surfacing
+    # the provider's login-required wording told logged-out users
+    # to log in for what was one anonymous client's antibot refusal.
+    message = {
+        "bot": "O YouTube recusou temporariamente a reprodução "
+               "neste cliente.",
+        "auth": "O YouTube exigiu autenticação neste cliente.",
+        "unavailable": "Vídeo indisponível no YouTube.",
+    }.get(category, "O YouTube recusou a reprodução neste cliente.")
+    error = InnerTubeError(message, code)
     # Safe diagnostics for attempt_log: the status token and the reason
     # category only, never the raw reason text.
     error.playability_status = re.sub(r"[^A-Za-z0-9_]", "", state)[:40]
@@ -1277,10 +1850,31 @@ def _playability_error(data: Dict[str, Any]) -> Optional[InnerTubeError]:
 # (those clients demand sign-in far more often) and must not mask why
 # VISIONOS/ANDROID_VR -- the clients that actually supply playable
 # URLs -- refused.
-_PRINCIPAL_CLIENTS = ("VISIONOS", "ANDROID_VR")
+_PRINCIPAL_CLIENTS = ("VISIONOS", "IOS_PRODUCER", "ANDROID_VR")
 _SECONDARY_CLIENTS = ("IOS", "ANDROID")
-_ERROR_RANK = {"YTDLP_AUTH_REQUIRED": 5, "YTDLP_PROVIDER_BLOCKED": 4,
-               "YTDLP_VIDEO_UNAVAILABLE": 3, "YTDLP_FORMAT_NOT_FOUND": 2}
+
+
+def _rotation_clients(alternate_first: bool = False):
+    """Anonymous extraction order, PO-token-exempt clients first.
+
+    Measured 2026-12-29 (research + live probes): VISIONOS and
+    IOS_PRODUCER need no proof of origin and open direct MP4 URLs;
+    ANDROID_VR was exempt and is now gated (bot/LOGIN_REQUIRED,
+    kept as a cheap third try); IOS/ANDROID require attestation
+    this app cannot mint, so they are last. TV/web-embedded need
+    login, DRM, JS solving or embeddable-only, so they are not in
+    the anonymous rotation. Alternate/recovery leads with the
+    other exempt principal, a genuinely different identity.
+    """
+    if alternate_first:
+        return ["IOS_PRODUCER", "VISIONOS", "ANDROID_VR",
+                "IOS", "ANDROID"]
+    return ["VISIONOS", "IOS_PRODUCER", "ANDROID_VR",
+            "IOS", "ANDROID"]
+
+
+_ERROR_RANK = {"INNERTUBE_AUTH_REQUIRED": 5, "INNERTUBE_PROVIDER_BLOCKED": 4,
+               "INNERTUBE_VIDEO_UNAVAILABLE": 3, "INNERTUBE_FORMAT_NOT_FOUND": 2}
 
 
 def _pick_extraction_error(errors):
@@ -1299,16 +1893,16 @@ def _pick_extraction_error(errors):
     if not pool:
         return None
     principal_auth = any(
-        error.code == "YTDLP_AUTH_REQUIRED"
+        error.code == "INNERTUBE_AUTH_REQUIRED"
         and client in _PRINCIPAL_CLIENTS
         for error, client, _account in pool)
     only_secondary_auth = all(
-        error.code == "YTDLP_AUTH_REQUIRED"
+        error.code == "INNERTUBE_AUTH_REQUIRED"
         and client in _SECONDARY_CLIENTS
         for error, client, _account in pool)
     eligible = [
         entry for entry in pool
-        if not (entry[0].code == "YTDLP_AUTH_REQUIRED"
+        if not (entry[0].code == "INNERTUBE_AUTH_REQUIRED"
                 and entry[1] in _SECONDARY_CLIENTS
                 and not principal_auth and not only_secondary_auth)]
     if not eligible:
@@ -1331,9 +1925,21 @@ def _codec(mime: str, kind: str) -> str:
     match = re.search(r'codecs="([^"]+)"', mime or "")
     codecs = [part.strip() for part in (match.group(1).split(",") if match else [])]
     for codec in codecs:
-        if kind == "audio" and codec.startswith(("mp4a", "opus", "vorbis")):
-            return "aac" if codec.startswith("mp4a") else codec.split(".")[0]
-        if kind == "video" and codec.startswith(("avc1", "vp9", "vp09", "av01")):
+        if kind == "audio" and codec.startswith(
+                ("mp4a", "opus", "vorbis", "ac-3", "ec-3", "mp3")):
+            if codec.startswith("mp4a"):
+                # Only MPEG-4 Audio object types 2/5/29 are the AAC
+                # this app promises. mp4a.6b/.69 is MP3, mp4a.a5 is
+                # AC-3, mp4a.40.1/.3/.4 are AAC Main/SSR/LTP: all
+                # used to collapse to "aac" and qualify as the clip
+                # audio. They keep their real name here so no
+                # acodec=="aac" check can be fooled by them.
+                return "aac" if codec in (
+                    "mp4a", "mp4a.40.2", "mp4a.40.02", "mp4a.40.5",
+                    "mp4a.40.05", "mp4a.40.29") else codec
+            return codec.split(".")[0]
+        if kind == "video" and codec.startswith(
+                ("avc1", "avc3", "vp9", "vp09", "av01")):
             return codec
     return "none"
 
@@ -1351,18 +1957,289 @@ def _ext_for(mime: str, media_type: str) -> str:
     return "m4a" if media_type == "audio" else "mp4"
 
 
+
+def _codec_list(mime: str):
+    match = re.search(r'codecs="([^"]+)"', mime or "")
+    return [part.strip() for part in (match.group(1).split(",")
+                                      if match else [])]
+
+
+def _aac_rank(fmt: Dict[str, Any]) -> int:
+    """AAC profile rank: 0 = not eligible AAC here, higher = safer.
+
+    LC (mp4a.40.2) is what every player here decodes. HE-AAC /
+    HE-AACv2 (40.5/40.29) are eligible fallbacks, never preferred
+    over LC. Every other object type (Main 40.1, SSR 40.3, LTP
+    40.4, Scalable 40.6, ER/LD/ELD...) and every non-AAC mp4a
+    (MP3 6b/69, AC-3 a5, E-AC-3 a6) is ineligible: Chromium does
+    not decode them as AAC, so they must not qualify at all. A
+    bare "mp4a" with no object type is unknown, ranked below a
+    proven LC but above a proven HE.
+    """
+    for codec in _codec_list(str(fmt.get("mimeType") or "")):
+        if codec.startswith("mp4a"):
+            if codec in ("mp4a.40.2", "mp4a.40.02"):
+                return 4
+            if codec == "mp4a":
+                return 2
+            if codec in ("mp4a.40.5", "mp4a.40.05", "mp4a.40.29"):
+                return 1
+            return 0
+    return 0
+
+
+def _avc_profile_level(fmt: Dict[str, Any]):
+    """(entry, profile_idc, level_idc) from avc1/avc3.PPCCLL, or
+    (entry, 0, 0) when the suffix is absent/unparseable, or
+    ("", 0, 0) when there is no AVC codec at all."""
+    for codec in _codec_list(str(fmt.get("mimeType") or "")):
+        if codec.startswith(("avc1", "avc3")):
+            entry = codec[:4]
+            suffix = codec.split(".", 1)[1] if "." in codec else ""
+            if len(suffix) >= 6:
+                try:
+                    return entry, int(suffix[:2], 16), int(suffix[4:6], 16)
+                except ValueError:
+                    return entry, 0, 0
+            return entry, 0, 0
+    return "", 0, 0
+
+
+def _avc_rank(fmt: Dict[str, Any]) -> int:
+    """0 = not decodable AVC here, higher = safer profile.
+
+    avc1.PPCCLL carries profile_idc/level_idc in hex: Baseline/
+    Main/Extended/High (66/77/88/100) decode in Chromium/
+    ExoPlayer/MediaPlayer; High10/4:2:2/4:4:4 (110/122/244) do
+    not, so they must never be selected as the "AVC" clip. Level
+    matters too: level_idc is level*10 (0x28 = 4.0, 0x33 = 5.1);
+    levels above 5.1 are ineligible and 5.x ranks below 4.x. No
+    suffix is unknown -- eligible, never full rank. avc3 ranks
+    below avc1 at the same profile/level (the remux output entry
+    is avc1, and some progressive players reject avc3).
+    """
+    entry, profile, level = _avc_profile_level(fmt)
+    if not entry:
+        return 0
+    if profile and profile not in (66, 77, 88, 100):
+        return 0
+    if level > 51:
+        return 0
+    rank = 3 if entry == "avc1" else 1
+    if not profile:
+        rank -= 1  # unknown profile/level: no full-rank credit
+    elif level > 42:
+        rank -= 1  # 5.x level at clip resolutions: heavier decode
+    return max(1, rank)
+
+
+def _audio_track_rank(fmt: Dict[str, Any]) -> int:
+    """Default/original audio track over dubbed alternates.
+
+    Multi-audio formats carry audioTrack.audioIsDefault; picking by
+    bitrate alone could hand the player a dubbed track. No track
+    metadata (the common case) ranks between the two.
+    """
+    track = fmt.get("audioTrack")
+    if isinstance(track, dict) and "audioIsDefault" in track:
+        return 2 if track.get("audioIsDefault") else 0
+    return 1
+
+
+def _fmt_int(value) -> Optional[int]:
+    """Int from a format field, 0 when absent, None when garbage.
+
+    Format metadata is server-shaped, not trusted: fps/bitrate/
+    width arriving as "fast", a list, NaN or a bool used to crash
+    int() inside selection and kill the whole extraction instead
+    of rejecting that one format. Numeric strings/floats parse.
+    """
+    if value is None or value == "":
+        return 0
+    if isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        pass
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if number != number or number in (float("inf"), float("-inf")):
+        return None
+    return int(number)
+
+
+def _effective_height(fmt: Dict[str, Any]) -> int:
+    """Resolution class of a format: the short side.
+
+    A 1080x1920 portrait clip is a 1080p clip, not a 1920p one:
+    capping/ranking by height alone excluded every portrait format
+    above the cap and ranked portrait above landscape of the same
+    class. Landscape is unchanged (height is the short side).
+    """
+    width = _fmt_int(fmt.get("width")) or 0
+    height = _fmt_int(fmt.get("height")) or 0
+    if width and height:
+        return min(width, height)
+    return height or width
+
+
+def _format_duration(fmt: Dict[str, Any]) -> float:
+    """Declared duration of one format in seconds, or 0."""
+    try:
+        return int(fmt.get("approxDurationMs") or 0) / 1000.0
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _format_rejection(fmt: Dict[str, Any]) -> str:
+    """Why a format can never be a Windows clip candidate, or "".
+
+    Beyond codec/container: OTF (on-the-fly, partial by design),
+    DRM-protected, VR projection (deformed as a flat clip), HDR
+    colour (washed/black through this surface), spatial audio,
+    absurd fps/bitrate for the resolution class, and a foreign
+    stream host. Each of these used to enter selection as a plain
+    avc1/mp4a candidate and fail only in the player.
+    """
+    if not is_googlevideo_url(str(fmt.get("url") or "")):
+        return "host"
+    fmt_type = str(fmt.get("type") or "")
+    if "OTF" in fmt_type or fmt.get("isOtf"):
+        return "otf"
+    if fmt.get("drmFamilies") or fmt.get("licenseInfos") \
+            or fmt.get("drm"):
+        return "drm"
+    projection = str(fmt.get("projectionType") or "")
+    if projection and projection != "RECTANGULAR":
+        return "projection"
+    if fmt.get("spatialAudioType"):
+        return "spatial-audio"
+    color = fmt.get("colorInfo") or {}
+    if isinstance(color, dict):
+        transfer = str(color.get("transferCharacteristics") or "")
+        primaries = str(color.get("primaries") or "")
+        if transfer in ("SMPTE2084", "ARIB_STD_B67") \
+                or primaries == "BT2020":
+            return "hdr"
+    if "HDR" in str(fmt.get("qualityLabel") or "").upper():
+        return "hdr"
+    fps = _fmt_int(fmt.get("fps"))
+    if fps is None or fps > 60:
+        return "fps"
+    bitrate = _fmt_int(fmt.get("bitrate"))
+    if bitrate is None:
+        return "bitrate"
+    mime = str(fmt.get("mimeType") or "")
+    if mime.startswith("video/") and bitrate > 40_000_000:
+        return "bitrate"
+    if mime.startswith("audio/") and bitrate > 640_000:
+        return "bitrate"
+    return ""
+
+
+def _durations_agree(first: float, second: float) -> bool:
+    """Two declared durations describe the same cut (or unknown)."""
+    if not first or not second:
+        return True
+    return abs(first - second) <= max(2.0, max(first, second) * 0.02)
+
+
+def _is_live(data: Dict[str, Any]) -> bool:
+    # isLiveContent alone is a finished live replay (VOD): only a
+    # stream live NOW is unpreparable. Rejecting replays broke
+    # every counterpart that was originally a live performance.
+    details = data.get("videoDetails") or {}
+    if details.get("isLive"):
+        return True
+    micro = ((data.get("microformat") or {})
+             .get("microformatDataRenderer") or {})
+    live = micro.get("liveBroadcastDetails") or {}
+    return bool(live.get("isLiveNow"))
+
+
+# Last successful extraction identity per (video, media), so an
+# alternate/recovery extraction can be truly different from the
+# source that just failed in the player instead of re-minting the
+# same client+format and calling it a rotation. Identity only
+# (client + format id + preparation), never a signed URL.
+_LAST_EXTRACTION = {}
+_LAST_EXTRACTION_LOCK = _threading.Lock()
+_LAST_EXTRACTION_TTL = 600.0
+
+
+def _remember_extraction(video_id: str, media_type: str,
+                         client_name: str, format_id: str,
+                         preparation: str = "") -> None:
+    with _LAST_EXTRACTION_LOCK:
+        _LAST_EXTRACTION[(video_id, media_type)] = (
+            str(client_name or "").lower(), str(format_id or ""),
+            str(preparation or ""), time.monotonic())
+        if len(_LAST_EXTRACTION) > 64:
+            oldest = min(_LAST_EXTRACTION,
+                         key=lambda key: _LAST_EXTRACTION[key][3])
+            del _LAST_EXTRACTION[oldest]
+
+
+def _previous_extraction(video_id: str, media_type: str):
+    with _LAST_EXTRACTION_LOCK:
+        entry = _LAST_EXTRACTION.get((video_id, media_type))
+    if not entry or time.monotonic() - entry[3] > _LAST_EXTRACTION_TTL:
+        return None
+    return entry[:3]
+
+
+def _extraction_deadline(purpose: str, deadline, started: float) -> float:
+    """Absolute monotonic deadline for one extraction ladder.
+
+    Prefetch is background work and gets the smaller budget; a
+    playing track gets enough for the full anonymous ladder plus
+    the account reserve on a slow network, but never unbounded:
+    four clients x two hosts x 12 s, twice, plus HEAD checks was
+    minutes of spinning player before this bound existed.
+    """
+    if deadline is not None:
+        try:
+            # Exactly the caller's remaining budget: a fresh 1 s
+            # floor per stage let a ladder that had already spent
+            # its deadline spend another second on every retry.
+            # A spent/negative budget yields a past deadline and
+            # the ladders' remaining checks stop immediately.
+            return started + float(deadline)
+        except (TypeError, ValueError):
+            pass
+    return started + (30.0 if purpose == "prefetch" else 75.0)
+
+def _with_cpn(url: str, data: Dict[str, Any]) -> str:
+    """Stream URL carrying the extraction's cpn, exactly once.
+
+    Progressive results always carried it; the remux sides did
+    not, so the two halves of one clip presented different
+    playback identities to the CDN.
+    """
+    cpn = str(data.get("_cpn") or "")
+    if cpn and "cpn=" not in url:
+        return url + ("&" if "?" in url else "?") + "cpn=" + cpn
+    return url
+
+
 def _result(fmt: Dict[str, Any], data: Dict[str, Any], media_type: str,
             client_name: str, started: float) -> Dict[str, Any]:
     mime = str(fmt.get("mimeType") or "")
     ext = _ext_for(mime, media_type)
     details = data.get("videoDetails") or {}
-    url = fmt["url"]
-    cpn = data.get("_cpn")
-    if cpn and "cpn=" not in url:
-        url = url + ("&" if "?" in url else "?") + "cpn=" + cpn
+    url = _with_cpn(fmt["url"], data)
     return {
         "success": True,
         "url": url,
+        # Identity travels with every result, not only the Windows
+        # clip: the bridge/player can prove this stream is the
+        # track that was asked for (ATV vs OMV included).
+        "video_id": _response_video_id(data),
+        "videoId": _response_video_id(data),
+        "expiresAt": stream_url_expiry(url),
         "title": details.get("title", ""),
         "duration": int(details.get("lengthSeconds") or 0),
         "format": str(fmt.get("itag", "")),
@@ -1379,9 +2256,18 @@ def _result(fmt: Dict[str, Any], data: Dict[str, Any], media_type: str,
         "abr": round(int(fmt.get("bitrate") or 0) / 1000),
         "acodec": _codec(mime, "audio"),
         "vcodec": _codec(mime, "video"),
+        # Raw codec list: acodec collapses mp4a.40.5 (HE-AAC) to
+        # "aac", so profile checks need the detailed form.
+        "codecs": ",".join(_codec_list(mime)),
         "height": int(fmt.get("height") or 0),
         "width": int(fmt.get("width") or 0),
         "fps": int(fmt.get("fps") or 0),
+        "bitrate": int(fmt.get("bitrate") or 0),
+        "approxDurationMs": int(fmt.get("approxDurationMs") or 0),
+        "audioIsDefault": (
+            fmt["audioTrack"].get("audioIsDefault")
+            if isinstance(fmt.get("audioTrack"), dict)
+            and "audioIsDefault" in fmt["audioTrack"] else None),
         "extraction_ms": int((time.monotonic() - started) * 1000),
         # Expected byte count so a file download can prove it is
         # complete instead of renaming a truncated body.
@@ -1390,10 +2276,67 @@ def _result(fmt: Dict[str, Any], data: Dict[str, Any], media_type: str,
     }
 
 
-def _pick_audio(formats: List[Dict[str, Any]], quality: str) -> Optional[Dict[str, Any]]:
-    audio = [f for f in formats if str(f.get("mimeType", "")).startswith("audio/")]
+def _height_points(height: int) -> float:
+    """Resolution-class value, diminishing above 720p.
+
+    Ranking is a balance, not lexicographic height: a clean 720p
+    must be able to beat a risky 1080p (HE-AAC/avc3/high level),
+    and a muxed file that plays instantly must be able to beat a
+    separate pair of a slightly higher class that needs a whole
+    download+remux. Points make those trade-offs explicit.
+    """
+    points = ((144, 8.0), (240, 16.0), (360, 28.0), (480, 42.0),
+              (720, 64.0), (1080, 86.0), (1440, 100.0), (2160, 112.0))
+    if height <= points[0][0]:
+        return points[0][1] * max(0, height) / points[0][0]
+    for (low_h, low_p), (high_h, high_p) in zip(points, points[1:]):
+        if height <= high_h:
+            return low_p + (high_p - low_p) * (height - low_h) / (high_h - low_h)
+    return points[-1][1]
+
+
+def _codec_safety_points(video_fmt, audio_fmt) -> float:
+    """Decode-safety value of an AVC+AAC pair (either may be None
+    for audio-only/video-only scoring). LC + avc1 at a sane level
+    is the safe pair; HE-AAC, avc3, unknown profile and 5.x levels
+    each cost enough that a clean lower resolution can win."""
+    points = 0.0
+    if audio_fmt is not None:
+        points += {4: 14.0, 2: 6.0, 1: -14.0}.get(_aac_rank(audio_fmt), -30.0)
+    if video_fmt is not None:
+        points += {3: 10.0, 2: 2.0, 1: -10.0}.get(_avc_rank(video_fmt), -30.0)
+    return points
+
+
+def _original_audio_tier(fmt) -> int:
+    """0 only for a proven non-default (dubbed) track.
+
+    No audioTrack metadata is the common single-track case and is
+    the original; ranking it below an explicitly-default track
+    let a default 720p remux pair beat an unknown-track muxed
+    1080p and forced the slow route for nothing.
+    """
+    return 0 if _audio_track_rank(fmt) == 0 else 1
+
+
+def _pick_audio(formats: List[Dict[str, Any]], quality: str,
+                exclude_format_id: str = "") -> Optional[Dict[str, Any]]:
+    audio = [f for f in formats
+             if str(f.get("mimeType", "")).startswith("audio/")
+             and not _format_rejection(f)]
     if not audio:
         return None
+    if exclude_format_id:
+        # Recovery after the player refused the previous format
+        # (e.g. AAC 140 took a googlevideo 403 in the engine while
+        # the probe passed): a different format (opus 251, which
+        # the engine decodes) is a genuinely different route, while
+        # the same format from a sibling client is not. Only when
+        # an alternative exists -- never leave the track formatless.
+        different = [f for f in audio
+                     if str(f.get("itag", "")) != str(exclude_format_id)]
+        if different:
+            audio = different
     floor = {"low": 0, "medium": 96_000, "high": 128_000, "best": 0}.get(quality, 128_000)
 
     def score(fmt):
@@ -1401,73 +2344,118 @@ def _pick_audio(formats: List[Dict[str, Any]], quality: str) -> Optional[Dict[st
         bitrate = int(fmt.get("bitrate") or 0)
         aac = 1 if "audio/mp4" in mime else 0
         meets = 1 if bitrate >= floor else 0
-        # AAC first (player compatibility), then the quality floor, then
-        # closest bitrate above the floor for low/medium, highest for best.
+        # Original/default track first (a dubbed track at a higher
+        # bitrate is still the wrong audio), then AAC-LC for player
+        # compatibility, then the quality floor, then closest
+        # bitrate above the floor for low/medium, highest for best.
         closeness = -abs(bitrate - max(floor, 128_000)) if quality in ("low", "medium") else bitrate
-        return (aac, meets, closeness)
+        return (_original_audio_tier(fmt), aac, _aac_rank(fmt),
+                meets, closeness)
 
     return max(audio, key=score)
 
 
 def _pick_video(formats: List[Dict[str, Any]], data: Dict[str, Any],
                 max_height: int) -> Optional[Dict[str, Any]]:
+    # Portrait-aware cap/rank (short side), decodable AVC only for
+    # the preferred tier, and the default audio track / AAC-LC
+    # inside a muxed format before raw bitrate.
     muxed = [f for f in formats
              if str(f.get("mimeType", "")).startswith("video/")
              and _codec(str(f.get("mimeType", "")), "audio") != "none"
-             and int(f.get("height") or 0) <= max_height]
+             and _effective_height(f) <= max_height
+             and not _format_rejection(f)]
     avc = [f for f in muxed
-           if _codec(str(f.get("mimeType", "")), "video").startswith("avc1")]
+           if _avc_rank(f) > 0 and _aac_rank(f) > 0]
+
+    def score(fmt):
+        # Balance, not height-first: codec safety can outweigh a
+        # resolution class (clean 720p over HE-AAC/avc3 1080p),
+        # fps/bitrate are capped tie-breakers, and a proven dubbed
+        # track loses to the original at any resolution.
+        fps = min(int(fmt.get("fps") or 0), 60)
+        bitrate = min(int(fmt.get("bitrate") or 0), 16_000_000)
+        return (_original_audio_tier(fmt),
+                _height_points(_effective_height(fmt))
+                + _codec_safety_points(fmt, fmt)
+                + fps / 30.0 + bitrate / 4_000_000.0)
+
     if avc:
-        return max(avc, key=lambda f: (int(f.get("height") or 0),
-                                       int(f.get("bitrate") or 0)))
+        return max(avc, key=score)
     hls = (data.get("streamingData") or {}).get("hlsManifestUrl")
-    if hls:
+    # The manifest URL bypasses _format_rejection (it is not a
+    # format), so validate its host here: a foreign-host manifest
+    # must never reach the player as a trusted stream.
+    if hls and is_googlevideo_url(str(hls)):
         return {"url": hls, "mimeType": 'video/mp4; codecs="avc1.640028, mp4a.40.2"',
                 "itag": "hls", "height": 0, "width": 0, "fps": 0, "bitrate": 0}
     if muxed:
-        return max(muxed, key=lambda f: (int(f.get("height") or 0),
-                                         int(f.get("bitrate") or 0)))
+        return max(muxed, key=score)
     return None
 
 
 def get_stream(url: str, media_type: str = "audio", quality: str = "high",
-               alternate_first: bool = False) -> Dict[str, Any]:
-    """Direct stream via InnerTube, same shape the yt-dlp extractor returned."""
-    video_id = video_id_from_url(url)
+               alternate_first: bool = False,
+               purpose: str = "playback", deadline=None,
+               cancelled=None, expected_video_id: str = "") -> Dict[str, Any]:
+    """Direct stream via InnerTube, same shape the yt-dlp extractor returned.
+
+    Ladder: anonymous clients; on a bot/auth/network refusal a
+    second anonymous pass with a fresh visitor/cpn, the alternate
+    host and a rotated client order; only then the connected
+    account as reserve, and only when no anonymous candidate (a
+    deferred HLS/non-AVC clip counts) exists. Prefetch never spends
+    the account, but it does get the second anonymous pass inside
+    its own smaller deadline: a prefetched track that only failed
+    the first identity otherwise re-ran the whole ladder at play
+    time, which is exactly the stall prefetch exists to avoid.
+    """
+    video_id = _expected_video_id(url, expected_video_id)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
+    purpose = _normalize_purpose(purpose)
     max_height = {"360p": 360, "480p": 480, "720p": 720,
                   "1080p": 1080, "1440p": 1440}.get(quality, 1080)
-    clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
-               else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
-    # Anonymous first (works without login); if every anonymous client
-    # is refused and the user connected their Google account, the
-    # account session is the last resort, on the client that accepts
-    # it: TVHTML5 for the OAuth device token, web for a cookie session.
-    attempts = [(name, False) for name in clients]
-    # Logged in: account reserve after every anonymous client, so
-    # playback never depends on an account existing.
-    if _auth.web_session_snapshot()["state"] in ("connected", "expired"):
-        attempts += [("WEB", True)]
-    if _auth.access_token():
-        attempts += [("TVHTML5", True)]
+    clients = _rotation_clients(alternate_first)
+    # Second pass leads with the other principal client.
+    second_clients = [clients[1], clients[0]] + clients[2:]
     errors = []  # (error, client_name, use_account), ranked at the end
     deferred_video = None  # (result, client_name, use_account, data)
     # Safe per-client diagnostics (client/code/format only -- never
     # URLs, tokens or cookies) so a failure on the user's machine says
     # which client refused and why, instead of one bare error code.
     attempt_log = []
+    attempt_started = time.monotonic()
+    deadline_at = _extraction_deadline(purpose, deadline, attempt_started)
+    # Alternate/recovery must differ from the source that just
+    # failed: same client + same format is deferred (kept only as
+    # the last resort), not returned as a "rotation".
+    previous = (_previous_extraction(video_id, media_type)
+                if alternate_first else None)
+    same_as_previous = None
 
-    def _log_attempt(client_name, use_account, outcome, **extra):
+    def _remaining():
+        return deadline_at - time.monotonic()
+
+    def _check_stop():
+        if cancelled and cancelled():
+            error = InnerTubeError("Extração cancelada", "CANCELLED")
+            error.attempts = attempt_log
+            raise error
+        return _remaining() <= 0
+
+    def _log_attempt(client_name, use_account, outcome, pass_number=1,
+                     **extra):
         entry = {"client": client_name.lower(), "account": bool(use_account),
-                 "outcome": outcome,
+                 "outcome": outcome, "pass": pass_number,
                  "ms": int((time.monotonic() - attempt_started) * 1000)}
         entry.update(extra)
         attempt_log.append(entry)
         print(f"[InnerTube] extract type={media_type} "
               f"client={client_name.lower()} account={bool(use_account)} "
-              f"outcome={outcome} " +
+              f"pass={pass_number} outcome={outcome} " +
               " ".join(f"{k}={v}" for k, v in extra.items()), flush=True)
+
     # Error precedence lives in _pick_extraction_error: the account
     # fallback's failure never masks the anonymous failure, and an
     # IOS/ANDROID AUTH_REQUIRED never masks the VISIONOS/ANDROID_VR
@@ -1476,82 +2464,164 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
         if error is not None:
             errors.append((error, client_name, bool(use_account)))
 
-    for client_name, use_account in attempts:
-        started = time.monotonic()
-        attempt_started = started
-        try:
-            data = (_account_player(video_id, client_name) if use_account
-                    else _player(video_id, client_name))
-        except InnerTubeError as exc:
-            _log_attempt(client_name, use_account, exc.code,
-                         category=error_category(exc.code, exc),
-                         httpStatus=int(getattr(exc, "http_status", 0) or 0))
-            _remember(exc, client_name, use_account)
-            continue
-        error = _playability_error(data)
-        if error:
-            _log_attempt(client_name, use_account, error.code,
-                         playabilityStatus=error.playability_status,
-                         reasonCategory=error.reason_category)
-            _remember(error, client_name, use_account)
-            # No anonymous-visitor refresh here: none of the extraction
-            # clients (VISIONOS mints its own, ANDROID_VR/IOS/ANDROID/
-            # TVHTML5 never send it) consumes that visitor, so forcing
-            # a sw.js_data fetch after every bot/auth refusal was a
-            # pure extra request that kept the antibot surface hot
-            # while prefetch walked the next tracks.
-            continue
-        formats = _formats(data)
-        fmt = (_pick_audio(formats, quality) if media_type == "audio"
-               else _pick_video(formats, data, max_height))
-        if fmt:
-            result = _result(fmt, data, media_type, client_name, started)
-            if not _url_ok(result["url"],
-                           _CLIENTS[client_name]["user_agent"]):
-                _log_attempt(client_name, use_account, "url-refused",
-                             format_id=result["format_id"],
-                             category="url-refused")
-                refused = InnerTubeError(
-                    "InnerTube stream URL refused", "YTDLP_PROVIDER_BLOCKED")
-                refused.reason_category = "url-refused"
-                _remember(refused, client_name, use_account)
+    def _run_attempts(attempts, pass_number, fresh_identity=False,
+                      reserve_s=0.0):
+        """One ladder pass; returns a result dict or None."""
+        nonlocal deferred_video, attempt_started, same_as_previous
+        for client_name, use_account in attempts:
+            if reserve_s and _remaining() <= reserve_s:
+                break
+            if _check_stop():
+                _remember(InnerTubeError(
+                    "Extração excedeu o tempo limite", "INNERTUBE_TIMEOUT"),
+                    client_name, use_account)
+                break
+            started = time.monotonic()
+            attempt_started = started
+            try:
+                data = (_account_player(
+                            video_id, client_name,
+                            timeout=min(12.0, max(0.1, _remaining() - reserve_s)))
+                        if use_account else _player(
+                            video_id, client_name,
+                            fresh_identity=fresh_identity,
+                            timeout=min(12.0, max(
+                                0.1, _remaining() - reserve_s))))
+            except InnerTubeError as exc:
+                _log_attempt(client_name, use_account, exc.code,
+                             pass_number=pass_number,
+                             category=error_category(exc.code, exc),
+                             httpStatus=int(
+                                 getattr(exc, "http_status", 0) or 0))
+                _remember(exc, client_name, use_account)
                 continue
-            # VISIONOS (first client) usually offers only HLS, whose
-            # variants can be VP9/AV1 this PC cannot decode: audio with
-            # a gray surface. Keep it as fallback and keep trying the
-            # other clients for a muxed AVC MP4, which MediaPlayer and
-            # ExoPlayer both decode. Same for non-AVC muxed (WebM/VP9).
-            if media_type == "video" and deferred_video is None and (
-                    fmt.get("itag") == "hls"
-                    or not str(result.get("vcodec", "")).startswith("avc1")):
-                deferred_video = (result, client_name, use_account, data)
-                _log_attempt(client_name, use_account, "deferred",
-                             format_id=result["format_id"],
-                             vcodec=result.get("vcodec", ""))
+            error = _playability_error(data)
+            if error:
+                _log_attempt(client_name, use_account, error.code,
+                             pass_number=pass_number,
+                             playabilityStatus=error.playability_status,
+                             reasonCategory=error.reason_category)
+                _remember(error, client_name, use_account)
+                # No anonymous-visitor refresh here: the shared web
+                # visitor is not what these clients consume, and
+                # forcing a sw.js_data fetch after every refusal
+                # kept the antibot surface hot while prefetch walked
+                # the next tracks. The second pass mints its own
+                # one-shot visitor per client instead.
                 continue
-            _capture_tracking(video_id, data, authenticated=use_account)
-            if fmt.get("itag") == "hls":
-                # Real HLS identity: the Windows player must take the
-                # adaptive path, not progressive MP4.
-                result.update({"protocol": "m3u8", "playback_ext": "m3u8",
-                               "ext": "mp4",
-                               "mime_type": "application/vnd.apple.mpegurl"})
-            # extraction_ms includes the HEAD validation above.
-            result["extraction_ms"] = int(
-                (time.monotonic() - started) * 1000)
-            _log_attempt(client_name, use_account, "ok",
-                         format_id=result["format_id"],
-                         height=result["height"])
-            result["extraction_attempts"] = attempt_log
-            return result
-        _log_attempt(client_name, use_account, "no-format",
-                     formats=len(formats),
-                     hls=bool((data.get("streamingData") or {})
-                              .get("hlsManifestUrl")))
-        _remember(InnerTubeError("Formato de stream não encontrado",
-                                 "YTDLP_FORMAT_NOT_FOUND"),
-                  client_name, use_account)
-    if deferred_video is not None:
+            identity_error = _identity_error(data, video_id)
+            if identity_error:
+                _log_attempt(client_name, use_account,
+                             identity_error.code,
+                             pass_number=pass_number,
+                             category="identity")
+                _remember(identity_error, client_name, use_account)
+                continue
+            formats = _formats(data)
+            fmt = (_pick_audio(
+                       formats, quality,
+                       exclude_format_id=(previous[1]
+                                          if previous and not use_account
+                                          else ""))
+                   if media_type == "audio"
+                   else _pick_video(formats, data, max_height))
+            if fmt:
+                result = _result(fmt, data, media_type, client_name,
+                                 started)
+                result["video_id"] = result["video_id"] or video_id
+                result["videoId"] = result["video_id"]
+                result["expectedVideoId"] = video_id
+                if fmt.get("itag") == "hls":
+                    # A manifest is not a media body; the GET-range
+                    # signature proof does not apply to it. It stays
+                    # deferred behind any progressive candidate.
+                    url_ok, url_status = True, 200
+                else:
+                    url_ok, url_status = _url_status(
+                        result["url"],
+                        _CLIENTS[client_name]["user_agent"],
+                        timeout=min(8.0, max(0.1, _remaining() - reserve_s)))
+                if not url_ok:
+                    _log_attempt(client_name, use_account, "url-refused",
+                                 pass_number=pass_number,
+                                 format_id=result["format_id"],
+                                 category="url-refused",
+                                 httpStatus=url_status)
+                    refused = InnerTubeError(
+                        "InnerTube stream URL refused",
+                        "INNERTUBE_PROVIDER_BLOCKED",
+                        http_status=url_status)
+                    refused.reason_category = "url-refused"
+                    _remember(refused, client_name, use_account)
+                    continue
+                if previous is not None and not use_account \
+                        and result["format_id"] == previous[1] \
+                        and (media_type == "audio"
+                             or client_name.lower() == previous[0]):
+                    # Audio: the same format from a sibling client
+                    # (visionos 140 -> ios 140) is the route that
+                    # just took the player's 403, not a rotation.
+                    # The account reserve is exempt: its identity is
+                    # genuinely different even at the same format.
+                    if same_as_previous is None:
+                        same_as_previous = (result, client_name,
+                                            use_account, data)
+                    _log_attempt(client_name, use_account,
+                                 "alternate-same-deferred",
+                                 pass_number=pass_number,
+                                 format_id=result["format_id"])
+                    continue
+                # VISIONOS (first client) usually offers only HLS,
+                # whose variants can be VP9/AV1 this PC cannot
+                # decode: audio with a gray surface. Keep it as
+                # fallback and keep trying the other anonymous
+                # clients for a muxed AVC MP4, which MediaPlayer
+                # and ExoPlayer both decode. Same for non-AVC muxed
+                # (WebM/VP9). A deferred anonymous candidate ends
+                # the ladder: the account is never spent improving
+                # a clip that already plays.
+                if media_type == "video" and deferred_video is None and (
+                        fmt.get("itag") == "hls"
+                        or not str(result.get("vcodec", ""))
+                        .startswith(("avc1", "avc3"))):
+                    deferred_video = (result, client_name, use_account,
+                                      data)
+                    _log_attempt(client_name, use_account, "deferred",
+                                 pass_number=pass_number,
+                                 format_id=result["format_id"],
+                                 vcodec=result.get("vcodec", ""))
+                    continue
+                _capture_tracking(video_id, data,
+                                  authenticated=use_account)
+                if fmt.get("itag") == "hls":
+                    # Real HLS identity: the Windows player must take
+                    # the adaptive path, not progressive MP4.
+                    result.update(
+                        {"protocol": "m3u8", "playback_ext": "m3u8",
+                         "ext": "mp4",
+                         "mime_type": "application/vnd.apple.mpegurl"})
+                # extraction_ms includes the HEAD validation above.
+                result["extraction_ms"] = int(
+                    (time.monotonic() - started) * 1000)
+                _log_attempt(client_name, use_account, "ok",
+                             pass_number=pass_number,
+                             format_id=result["format_id"],
+                             height=result["height"])
+                result["extraction_attempts"] = attempt_log
+                _remember_extraction(video_id, media_type, client_name,
+                                     result["format_id"])
+                return result
+            _log_attempt(client_name, use_account, "no-format",
+                         pass_number=pass_number,
+                         formats=len(formats),
+                         hls=bool((data.get("streamingData") or {})
+                                  .get("hlsManifestUrl")))
+            _remember(InnerTubeError("Formato de stream não encontrado",
+                                     "INNERTUBE_FORMAT_NOT_FOUND"),
+                      client_name, use_account)
+        return None
+
+    def _use_deferred(pass_number):
         result, client_name, use_account, data = deferred_video
         _capture_tracking(video_id, data, authenticated=use_account)
         if result.get("format_id") == "hls":
@@ -1559,9 +2629,61 @@ def get_stream(url: str, media_type: str = "audio", quality: str = "high",
                            "ext": "mp4",
                            "mime_type": "application/vnd.apple.mpegurl"})
         _log_attempt(client_name, use_account, "deferred-used",
+                     pass_number=pass_number,
                      format_id=result["format_id"])
         result["extraction_attempts"] = attempt_log
+        _remember_extraction(video_id, media_type, client_name,
+                             result["format_id"])
         return result
+
+    def _use_same_as_previous(pass_number):
+        # Nothing truly different exists: the same source, freshly
+        # minted, is still better than no playback at all.
+        nonlocal deferred_video
+        deferred_video = same_as_previous
+        return _use_deferred(pass_number)
+
+    # Reserve a slice for the account pass from the start: the
+    # anonymous passes used to be allowed to consume the whole
+    # budget, so the reserve never ran on a slow network and the
+    # final error was the anonymous 403 with no trace of the
+    # account. Anonymous still gets the larger share.
+    account_reserve_s = 25.0 if _account_attempts(purpose) else 0.0
+    result = _run_attempts([(name, False) for name in clients], 1,
+                           reserve_s=account_reserve_s)
+    if result is not None:
+        return result
+    if deferred_video is not None:
+        # Anonymous candidate in hand: no second pass, no account.
+        return _use_deferred(1)
+    if _remaining() > account_reserve_s and _retryable_anonymous(errors):
+        result = _run_attempts(
+            [(name, False) for name in second_clients], 2,
+            fresh_identity=True, reserve_s=account_reserve_s)
+        if result is not None:
+            return result
+        if deferred_video is not None:
+            return _use_deferred(2)
+    # Account reserve: only with no anonymous candidate at all, and
+    # never for prefetch or with an expired web session (both are
+    # filtered inside _account_attempts).
+    account_attempts = _account_attempts(purpose) \
+        if _remaining() > 0 else []
+    if not account_attempts:
+        _log_attempt("account", True, "account-skipped",
+                     pass_number=3,
+                     reason=_account_skip_reason(purpose)
+                     or "deadline",
+                     playabilityStatus="",
+                     reasonCategory="account")
+    if account_attempts:
+        result = _run_attempts(account_attempts, 3)
+        if result is not None:
+            return result
+        if deferred_video is not None:
+            return _use_deferred(3)
+    if same_as_previous is not None:
+        return _use_same_as_previous(3)
     failure = (_pick_extraction_error(errors)
                or InnerTubeError("InnerTube extraction failed"))
     failure.attempts = attempt_log
@@ -1601,13 +2723,25 @@ def _windows_candidates(client_name, use_account, data, max_height,
 
     Returns (muxed, video_only, audio_only); each entry carries its
     format, client and response so headers/title stay with the URL
-    they belong to. Compatible means MP4 container with avc1 video
-    and/or mp4a (AAC) audio -- VP9/AV1/WebM/opus never qualify, and
-    a format with no height cannot be proven within the cap.
+    they belong to. Compatible means MP4 container with decodable
+    AVC video (Baseline/Main/High, never High10/4:2:2) and/or AAC
+    audio -- VP9/AV1/WebM/opus never qualify. The cap is the short
+    side, so a 1080x1920 portrait clip is a 1080p candidate. A live
+    stream yields nothing: remuxing it would download forever, and
+    a live muxed URL is not the counterpart clip the flip wants.
     """
     muxed, video_only, audio_only = [], [], []
+    if _is_live(data):
+        return muxed, video_only, audio_only
+    details = data.get("videoDetails") or {}
+    try:
+        declared = float(details.get("lengthSeconds") or 0)
+    except (TypeError, ValueError):
+        declared = 0.0
     for fmt in _formats(data):
-        if _is_hls_url(fmt.get("url")):
+        if _is_hls_url(fmt.get("url")) or _format_rejection(fmt):
+            continue
+        if not _durations_agree(_format_duration(fmt), declared):
             continue
         mime = str(fmt.get("mimeType") or "")
         vcodec = _codec(mime, "video")
@@ -1615,37 +2749,73 @@ def _windows_candidates(client_name, use_account, data, max_height,
         entry = {"fmt": fmt, "client": client_name,
                  "account": bool(use_account), "data": data,
                  "client_rank": client_rank}
-        if mime.startswith("video/mp4") and vcodec.startswith("avc1"):
-            height = int(fmt.get("height") or 0)
-            if height <= 0 or height > max_height:
+        if mime.startswith("video/mp4") and _avc_rank(fmt) > 0:
+            effective = _effective_height(fmt)
+            if effective <= 0 or effective > max_height:
                 continue
-            (muxed if acodec == "aac" else video_only).append(entry)
+            if acodec == "aac" and _aac_rank(fmt) > 0:
+                muxed.append(entry)
+            elif acodec == "none":
+                video_only.append(entry)
+            # A muxed format whose audio is MP3/AC-3/AAC-Main is
+            # neither: it cannot be split, and its audio is not
+            # the AAC the clip is promised.
         elif mime.startswith("audio/mp4") and acodec == "aac" \
-                and vcodec == "none":
+                and _aac_rank(fmt) > 0 and vcodec == "none":
             audio_only.append(entry)
     return muxed, video_only, audio_only
 
 
+def _candidate_audio_fmt(candidate):
+    if candidate["audio"] is not None:
+        return candidate["audio"]["fmt"]
+    return candidate["video"]["fmt"]
+
+
 def _candidate_rank(candidate):
-    """Highest height first; at equal height a muxed progressive
-    MP4 beats a separate pair (it plays instantly, no download or
-    remux); then fps, then total bitrate, then client order. A
-    separate pair at a higher height therefore beats a lower muxed
-    one, and nothing above the requested cap is ever a candidate.
+    """Best Windows clip first, as a balance of points.
+
+    A proven dubbed track loses to the original at any resolution
+    (tier, not points). Everything else trades off: resolution
+    class (short side, portrait-aware, diminishing above 720p),
+    codec safety (AAC-LC + avc1 at a sane level over HE-AAC /
+    avc3 / unknown profile / 5.x level -- a clean 720p beats a
+    risky 1080p), a muxed bonus (plays instantly; it outweighs a
+    small quality gap to a separate pair that needs a whole
+    download+remux, but not a full class gap at equal safety:
+    separate clean 1080p still beats muxed clean 720p, Davi's
+    1080p-first flip), capped fps/bitrate, and client reliability
+    (principal anonymous clients over secondary, anonymous over
+    account -- an account URL fetched without its cookies is the
+    likeliest 403 of the set). Nothing above the requested cap is
+    ever a candidate.
     """
     fmt = candidate["video"]["fmt"]
+    audio_fmt = _candidate_audio_fmt(candidate)
     bitrate = int(fmt.get("bitrate") or 0)
     if candidate["audio"] is not None:
-        bitrate += int(candidate["audio"]["fmt"].get("bitrate") or 0)
-    return (int(fmt.get("height") or 0),
-            1 if candidate["audio"] is None else 0,
-            int(fmt.get("fps") or 0),
-            bitrate,
-            -candidate["video"]["client_rank"])
+        bitrate += int(audio_fmt.get("bitrate") or 0)
+    fps = min(int(fmt.get("fps") or 0), 60)
+    client = candidate["video"]["client"]
+    reliability = 3.0 if client in _PRINCIPAL_CLIENTS else 0.0
+    if candidate["video"].get("account"):
+        reliability -= 4.0
+    points = (
+        _height_points(_effective_height(fmt))
+        + _codec_safety_points(fmt, audio_fmt)
+        + (12.0 if candidate["audio"] is None else 0.0)
+        + fps / 30.0
+        + min(bitrate, 16_000_000) / 4_000_000.0
+        + reliability
+        - candidate["video"]["client_rank"] * 0.01)
+    return (_original_audio_tier(audio_fmt), points)
 
 
 def get_windows_video_stream(url: str, quality: str = "1080p",
-                             alternate_first: bool = False) -> Dict[str, Any]:
+                             alternate_first: bool = False,
+                             purpose: str = "playback", deadline=None,
+                             cancelled=None,
+                             expected_video_id: str = "") -> Dict[str, Any]:
     """Best Windows-playable MP4 at or below the requested height.
 
     Returns either a progressive muxed result (the _result shape
@@ -1653,161 +2823,385 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
     (preparation='ffmpeg-remux' with video_url/audio_url and their
     headers) for stream.get_windows_video_stream_url to prepare.
     The plan is internal: its signed URLs never reach JS or a log.
+
+    Route per profile (Davi 2026-12-29): a profile logged in to
+    the person's own account goes straight through that account
+    (WEB/TVHTML5) and never generates an anonymous PO token; the
+    proof-exempt anonymous clients are only the fallback when the
+    account itself is refused. A logged-out profile uses the
+    exempt clients in flow (visionos -> ios_producer first) with
+    its own isolated anonymous token generated alongside (held by
+    po_token.py as the SABR reserve; it is not attached to exempt
+    URLs, where it would do nothing). Prefetch never spends the
+    account and never mints: exempt clients only, so nothing
+    searched/prefetched lands in the person's history. Every
+    player/probe call here counts on Davi's abuse limiter
+    (50/minute per profile, then the clip path blocks for 1 hour).
+    An expired web session is never sent.
     """
-    video_id = video_id_from_url(url)
+    video_id = _expected_video_id(url, expected_video_id)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
+    purpose = _normalize_purpose(purpose)
+    logged_in = clip_logged_in()
+    account_first = logged_in and purpose != "prefetch"
+    route = ("account" if account_first else
+             "prefetch-exempt" if purpose == "prefetch" else
+             "anonymous-token" if not logged_in else "account")
+    print(f"[ClipRoute] route={route} profile={_auth.profile_id()} "
+          f"purpose={purpose} video={video_id}", flush=True)
     max_height = {"360p": 360, "480p": 480, "720p": 720,
                   "1080p": 1080, "1440p": 1440}.get(str(quality).strip(), 0)
     if not max_height:
         digits = re.sub(r"[^0-9]", "", str(quality or ""))
         max_height = int(digits) if digits in (
             "360", "480", "720", "1080", "1440") else 1080
-    clients = (["ANDROID_VR", "VISIONOS", "IOS", "ANDROID"] if alternate_first
-               else ["VISIONOS", "ANDROID_VR", "IOS", "ANDROID"])
-    attempts = [(name, False) for name in clients]
-    # Logged in: account reserve after every anonymous client, so
-    # playback never depends on an account existing.
-    if _auth.web_session_snapshot()["state"] in ("connected", "expired"):
-        attempts += [("WEB", True)]
-    if _auth.access_token():
-        attempts += [("TVHTML5", True)]  # account client always last
+    clients = _rotation_clients(alternate_first)
+    second_clients = [clients[1], clients[0]] + clients[2:]
     errors = []
     attempt_log = []
     muxed, video_only, audio_only = [], [], []
     started = time.monotonic()
+    attempt_started = started
+    next_rank = 0
+    refused_sides = set()
+    tried_candidates = set()
+    unvalidated_anonymous = False
+    deadline_at = _extraction_deadline(purpose, deadline, started)
+    previous = (_previous_extraction(video_id, "windows-video")
+                if alternate_first else None)
+    head_cache = {}  # url -> (ok, http_status), deduped across passes
+    refused_http_status = 0
+    live_seen = False
 
-    def _log_attempt(client_name, use_account, outcome, **extra):
+    def _remaining():
+        return deadline_at - time.monotonic()
+
+    def _check_cancelled():
+        if cancelled and cancelled():
+            error = InnerTubeError("Extração cancelada", "CANCELLED")
+            error.attempts = attempt_log
+            raise error
+
+    def _log_attempt(client_name, use_account, outcome, pass_number=1,
+                     **extra):
         entry = {"client": client_name.lower(), "account": bool(use_account),
-                 "outcome": outcome,
+                 "outcome": outcome, "pass": pass_number,
                  "ms": int((time.monotonic() - attempt_started) * 1000)}
         entry.update(extra)
         attempt_log.append(entry)
         print(f"[InnerTube] extract type=windows-video "
               f"client={client_name.lower()} account={bool(use_account)} "
-              f"outcome={outcome} " +
+              f"pass={pass_number} outcome={outcome} " +
               " ".join(f"{k}={v}" for k, v in extra.items()), flush=True)
 
-    for rank, (client_name, use_account) in enumerate(attempts):
-        attempt_started = time.monotonic()
-        try:
-            data = (_account_player(video_id, client_name) if use_account
-                    else _player(video_id, client_name))
-        except InnerTubeError as exc:
-            _log_attempt(client_name, use_account, exc.code,
-                         category=error_category(exc.code, exc),
-                         httpStatus=int(getattr(exc, "http_status", 0) or 0))
-            errors.append((exc, client_name, bool(use_account)))
-            continue
-        error = _playability_error(data)
-        if error:
-            _log_attempt(client_name, use_account, error.code,
-                         playabilityStatus=error.playability_status,
-                         reasonCategory=error.reason_category)
-            errors.append((error, client_name, bool(use_account)))
-            continue
-        found_muxed, found_video, found_audio = _windows_candidates(
-            client_name, use_account, data, max_height, rank)
-        muxed += found_muxed
-        video_only += found_video
-        audio_only += found_audio
-        _log_attempt(client_name, use_account, "candidates",
-                     muxed=len(found_muxed), video=len(found_video),
-                     audio=len(found_audio),
-                     hls=bool((data.get("streamingData") or {})
-                              .get("hlsManifestUrl")))
+    def _has_candidate():
+        return bool(muxed or (video_only and audio_only))
 
-    # Build the candidate list: every muxed format, plus each
-    # video-only format paired with the best AAC audio (same client
-    # preferred; the best other-client audio is kept as a second
-    # pairing so a refused audio URL falls back instead of failing
-    # the whole clip). Headers travel per URL, so a cross-client
-    # pair is still fetched with each side's own identity.
-    def _audio_rank(entry, video_client):
-        return (1 if entry["client"] == video_client else 0,
-                int(entry["fmt"].get("bitrate") or 0),
-                -entry["client_rank"])
+    def _has_perfect_muxed():
+        # A clean muxed MP4 at the requested class cannot be beaten
+        # by another client in any way that matters: collecting the
+        # remaining clients only spends antibot surface and flip
+        # latency. (On an alternate/recovery extraction the exact
+        # previous source does not count -- a different one is the
+        # whole point.)
+        for entry in muxed:
+            fmt = entry["fmt"]
+            if _effective_height(fmt) < max_height:
+                continue
+            if _aac_rank(fmt) < 4 or _avc_rank(fmt) < 3:
+                continue
+            if not _original_audio_tier(fmt):
+                continue
+            if previous is not None and (
+                    entry["client"].lower(),
+                    str(fmt.get("itag", "")), "progressive-mp4") == previous:
+                continue
+            return True
+        return False
 
-    candidates = [{"video": entry, "audio": None} for entry in muxed]
-    for entry in video_only:
-        ranked_audio = sorted(
-            audio_only, key=lambda a: _audio_rank(a, entry["client"]),
-            reverse=True)
-        pairings = []
-        for audio in ranked_audio:
-            if not pairings or (len(pairings) == 1
-                                and audio["client"] != pairings[0]["client"]):
-                pairings.append(audio)
-            if len(pairings) >= 2:
+    def _has_exempt_candidate():
+        # Both PO-exempt principals already answered and one of
+        # them delivered a pair at the requested class (cinematic
+        # 1080p is ~818 effective): collecting the gated clients
+        # after that only spends antibot surface and flip latency.
+        # Selection still probes visionos first and falls to the
+        # producer candidate in the same round if its URL is the
+        # refused one. A lone previous-source candidate does not
+        # count on a recovery extraction.
+        threshold = max_height * 3 // 4
+        entries = [entry for entry in muxed + video_only
+                   if entry["client"] in ("VISIONOS", "IOS_PRODUCER")
+                   and _effective_height(entry["fmt"]) >= threshold]
+        if not entries or not (muxed or audio_only):
+            return False
+        if previous is None:
+            return True
+        return any(
+            (entry["client"].lower(),
+             str(entry["fmt"].get("itag", ""))) != previous[:2]
+            for entry in entries)
+
+    def _collect(attempts, pass_number, fresh_identity=False,
+                 reserve_s=0.0):
+        nonlocal attempt_started, next_rank, live_seen
+        collected = 0
+        for client_name, use_account in attempts:
+            _check_cancelled()
+            if _has_perfect_muxed():
                 break
-        for audio in pairings:
-            candidates.append({"video": entry, "audio": audio})
-    candidates.sort(key=_candidate_rank, reverse=True)
+            if collected >= 2 and not use_account \
+                    and _has_exempt_candidate():
+                break
+            collected += 1
+            # Reserve validation time once a candidate is in hand:
+            # collecting all four clients used to eat the whole
+            # deadline, after which selection discarded the valid
+            # candidate it already had for lack of probe budget.
+            reserve = max(reserve_s, 4.0 if _has_candidate() else 0.0)
+            if _remaining() <= reserve:
+                if not _has_candidate():
+                    errors.append((InnerTubeError(
+                        "Extração excedeu o tempo limite",
+                        "INNERTUBE_TIMEOUT"),
+                        client_name, bool(use_account)))
+                break
+            attempt_started = time.monotonic()
+            rank = next_rank
+            next_rank += 1
+            # _remaining() > reserve is proven above; exactly
+            # that difference is this client's budget. Per-client
+            # cap 6 s: one stalled client must not eat the whole
+            # clip attempt (37 s attempts in Davi's 0.4.82 log).
+            client_timeout = min(6.0, _remaining() - reserve)
+            # Davi's abuse limiter: every player call on the clip
+            # path counts (account route included). A block raises
+            # CLIP_ABUSE_BLOCKED before any network call happens.
+            _clip_acquire("account-player" if use_account else "player")
+            try:
+                data = (_account_player(
+                            video_id, client_name,
+                            timeout=client_timeout)
+                        if use_account else _player(
+                            video_id, client_name,
+                            fresh_identity=fresh_identity,
+                            timeout=client_timeout))
+            except InnerTubeError as exc:
+                _log_attempt(client_name, use_account, exc.code,
+                             pass_number=pass_number,
+                             category=error_category(exc.code, exc),
+                             httpStatus=int(
+                                 getattr(exc, "http_status", 0) or 0))
+                errors.append((exc, client_name, bool(use_account)))
+                continue
+            error = _playability_error(data)
+            if error:
+                _log_attempt(client_name, use_account, error.code,
+                             pass_number=pass_number,
+                             playabilityStatus=error.playability_status,
+                             reasonCategory=error.reason_category)
+                errors.append((error, client_name, bool(use_account)))
+                continue
+            identity_error = _identity_error(data, video_id)
+            if identity_error:
+                _log_attempt(client_name, use_account,
+                             identity_error.code,
+                             pass_number=pass_number,
+                             category="identity")
+                errors.append((identity_error, client_name,
+                               bool(use_account)))
+                continue
+            if _is_live(data):
+                live_seen = True
+            found_muxed, found_video, found_audio = _windows_candidates(
+                client_name, use_account, data, max_height, rank)
+            muxed.extend(found_muxed)
+            video_only.extend(found_video)
+            audio_only.extend(found_audio)
+            _log_attempt(client_name, use_account, "candidates",
+                         pass_number=pass_number,
+                         muxed=len(found_muxed), video=len(found_video),
+                         audio=len(found_audio),
+                         hls=bool((data.get("streamingData") or {})
+                                  .get("hlsManifestUrl")))
 
-    # Cap HEAD validation: comparing every client can yield a dozen
-    # near-duplicate candidates, and when the CDN is refusing this
-    # extraction, HEADing all of them is a slow storm that only
-    # delays the specific unavailable error (measured: 12 refused
-    # candidates in a row). The best few are enough -- if they are
-    # all refused, the rest, minted the same way, would be too.
-    _MAX_HEAD_CANDIDATES = 4
-    if len(candidates) > _MAX_HEAD_CANDIDATES:
-        _log_attempt("windows", False, "head-validation-capped",
-                     candidates=len(candidates),
-                     validated=_MAX_HEAD_CANDIDATES)
-    refused_sides = set()
-    for candidate in candidates[:_MAX_HEAD_CANDIDATES]:
+    def _candidate_identity(candidate):
+        audio = candidate["audio"]
+        format_id = str(candidate["video"]["fmt"].get("itag", ""))
+        if audio is not None:
+            format_id += "+" + str(audio["fmt"].get("itag", ""))
+        return (candidate["video"]["client"].lower(), format_id,
+                "ffmpeg-remux" if audio is not None
+                else "progressive-mp4")
+
+    def _build_candidates():
+        # Every muxed format, plus each video-only format paired
+        # with up to four distinct AAC audios (default track and
+        # AAC-LC first, same client preferred): a refused audio URL
+        # falls back to another pairing instead of failing the
+        # whole clip, and two pairings were not enough when both
+        # the same-client and other-client audios were refused.
+        # Headers travel per URL, so a cross-client pair is still
+        # fetched with each side's own identity. Exact duplicate
+        # URL pairs (the same format listed twice) are deduped so
+        # they never consume HEAD budget twice.
+        def _audio_rank(entry, video_client):
+            return (_original_audio_tier(entry["fmt"]),
+                    _aac_rank(entry["fmt"]),
+                    1 if entry["client"] == video_client else 0,
+                    min(int(entry["fmt"].get("bitrate") or 0), 320_000),
+                    -entry["client_rank"])
+
+        candidates = [{"video": entry, "audio": None} for entry in muxed]
+        for entry in video_only:
+            # Sides of different cuts never pair: a 3:00 video with
+            # a 3:40 audio remuxes into an invalid MP4 or audio
+            # over black, discovered only after downloading both.
+            compatible_audio = [
+                audio for audio in audio_only
+                if _durations_agree(
+                    _format_duration(entry["fmt"]),
+                    _format_duration(audio["fmt"]))]
+            ranked_audio = sorted(
+                compatible_audio,
+                key=lambda a: _audio_rank(a, entry["client"]),
+                reverse=True)
+            pairings = []
+            seen_audio = set()
+            for audio in ranked_audio:
+                identity = (audio["client"],
+                            str(audio["fmt"].get("itag", "")),
+                            _audio_track_rank(audio["fmt"]))
+                if identity in seen_audio:
+                    continue
+                seen_audio.add(identity)
+                pairings.append(audio)
+                if len(pairings) >= 4:
+                    break
+            for audio in pairings:
+                candidates.append({"video": entry, "audio": audio})
+        deduped = []
+        seen_keys = set()
+        for candidate in candidates:
+            key = _candidate_key(candidate)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            deduped.append(candidate)
+        deduped.sort(key=_candidate_rank, reverse=True)
+        if previous is not None:
+            # Alternate/recovery: the exact source that just failed
+            # (same client, format and preparation) goes last, so a
+            # truly different candidate wins whenever one exists.
+            deduped.sort(
+                key=lambda c: _candidate_identity(c) == previous)
+        return deduped
+
+    def _candidate_key(candidate):
+        audio = candidate["audio"]
+        return (candidate["video"]["fmt"].get("url", ""),
+                audio["fmt"].get("url", "") if audio else "")
+
+    def _probe(entry, budget):
+        """Deduped GET-range proof: (ok, http_status, spent_budget).
+
+        The same URL appears in many candidates (one video paired
+        with several audios, the same format from two passes):
+        its probe answer is cached, so a refused video side skips
+        every pairing using it without another request, and the
+        budget counts real probe requests, not candidates. The
+        probed URL is the delivered one (cpn included), and an MP4
+        signature is required -- a 200 error page is not a clip.
+
+        ok=None with spent=True is UNVALIDATED, not refused: a
+        status-0 probe (network trouble, spent deadline) proved
+        nothing about the URL, so it is never cached and the
+        candidate is never marked tried -- a later round/pass
+        reprobes it. Caching (False, 0) turned one transient
+        reset into a permanently refused candidate. ok=None with
+        spent=False is the probe budget running out.
+        """
+        url = _with_cpn(entry["fmt"]["url"], entry["data"])
+        if url in head_cache:
+            ok, status = head_cache[url]
+            return ok, status, False
+        if budget[0] <= 0:
+            return None, 0, False
+        budget[0] -= 1
+        _clip_acquire("probe")
+        ok, status = _url_status(
+            url, _CLIENTS[entry["client"]]["user_agent"],
+            timeout=min(5.0, _remaining()),
+            require_mp4=True)
+        if not ok and not status:
+            return None, 0, True
+        head_cache[url] = (ok, status)
+        return ok, status, True
+
+    def _progressive_result(candidate, pass_number):
+        video = candidate["video"]
+        result = _result(video["fmt"], video["data"], "video",
+                         video["client"], started)
+        result.update({
+            "preparation": "progressive-mp4",
+            "protocol": "https", "playback_ext": "mp4",
+            "ext": "mp4", "container": "mp4",
+            "mime_type": "video/mp4",
+            "http_headers": _windows_headers(video["client"]),
+            "video_id": video_id,
+            "videoId": video_id,
+            "expectedVideoId": video_id,
+            "requestedHeight": max_height,
+            "extraction_attempts": attempt_log,
+        })
+        return result
+
+    def _candidate_result(candidate, pass_number, budget,
+                          validated=True):
+        """Progressive result or remux plan for one candidate.
+
+        The fallback muxed rides along with a remux plan: the best
+        progressive MP4 from the same responses, probe-validated
+        now (deduped, so usually free). If preparation later fails
+        or runs long, stream.py revalidates and plays it instead
+        of losing the clip when a lower muxed MP4 was in hand.
+        """
         video, audio = candidate["video"], candidate["audio"]
         video_fmt = video["fmt"]
-        if not _url_ok(video_fmt["url"],
-                       _CLIENTS[video["client"]]["user_agent"]):
-            refused_sides.add("video")
-            _log_attempt(video["client"], video["account"], "url-refused",
-                         format_id=str(video_fmt.get("itag", "")),
-                         category="url-refused", side="video")
-            continue
-        if audio is not None and not _url_ok(
-                audio["fmt"]["url"],
-                _CLIENTS[audio["client"]]["user_agent"]):
-            refused_sides.add("audio")
-            _log_attempt(audio["client"], audio["account"], "url-refused",
-                         format_id=str(audio["fmt"].get("itag", "")),
-                         category="url-refused", side="audio")
-            continue
         _capture_tracking(video_id, video["data"],
                           authenticated=video["account"])
         if audio is None:
-            result = _result(video_fmt, video["data"], "video",
-                             video["client"], started)
-            result.update({
-                "preparation": "progressive-mp4",
-                "protocol": "https", "playback_ext": "mp4",
-                "ext": "mp4", "container": "mp4",
-                "mime_type": "video/mp4",
-                "http_headers": _windows_headers(video["client"]),
-                "video_id": video_id,
-                "extraction_attempts": attempt_log,
-            })
+            result = _progressive_result(candidate, pass_number)
+            result["validated"] = bool(validated)
             _log_attempt(video["client"], video["account"], "ok",
+                         pass_number=pass_number,
                          format_id=result["format_id"],
                          height=result["height"],
-                         preparation="progressive-mp4")
+                         preparation="progressive-mp4",
+                         validated=bool(validated))
+            _remember_extraction(video_id, "windows-video",
+                                 video["client"],
+                                 result["format_id"],
+                                 "progressive-mp4")
             return result
         audio_fmt = audio["fmt"]
         details = video["data"].get("videoDetails") or {}
         format_id = "%s+%s" % (video_fmt.get("itag", ""),
                                audio_fmt.get("itag", ""))
+        video_url = _with_cpn(video_fmt["url"], video["data"])
+        audio_url = _with_cpn(audio_fmt["url"], audio["data"])
         plan = {
             "success": True,
             "preparation": "ffmpeg-remux",
-            "video_url": video_fmt["url"],
-            "audio_url": audio_fmt["url"],
+            "video_url": video_url,
+            "audio_url": audio_url,
             "video_headers": _windows_headers(video["client"]),
             "audio_headers": _windows_headers(audio["client"]),
             "title": details.get("title", ""),
             "duration": int(details.get("lengthSeconds") or 0),
             "format": format_id, "format_id": format_id,
-            "ext": "mp4", "container": "mp4", "mime_type": "video/mp4",
+            "ext": "mp4", "container": "mp4",
+            "mime_type": "video/mp4",
             "type": "video",
             "player_client": video["client"].lower(),
             "audio_player_client": audio["client"].lower(),
@@ -1815,26 +3209,279 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
             "height": int(video_fmt.get("height") or 0),
             "width": int(video_fmt.get("width") or 0),
             "fps": int(video_fmt.get("fps") or 0),
-            "vcodec": _codec(str(video_fmt.get("mimeType") or ""), "video"),
-            "acodec": _codec(str(audio_fmt.get("mimeType") or ""), "audio"),
+            "bitrate": int(video_fmt.get("bitrate") or 0),
+            "vcodec": _codec(str(video_fmt.get("mimeType") or ""),
+                             "video"),
+            "acodec": _codec(str(audio_fmt.get("mimeType") or ""),
+                             "audio"),
+            "codecs": ",".join(
+                _codec_list(str(video_fmt.get("mimeType") or ""))
+                + _codec_list(str(audio_fmt.get("mimeType") or ""))),
             "abr": round(int(audio_fmt.get("bitrate") or 0) / 1000),
+            "audioIsDefault": (
+                audio_fmt["audioTrack"].get("audioIsDefault")
+                if isinstance(audio_fmt.get("audioTrack"), dict)
+                and "audioIsDefault" in audio_fmt["audioTrack"]
+                else None),
             "video_id": video_id,
+            "videoId": video_id,
+            "expectedVideoId": video_id,
+            "requestedHeight": max_height,
+            "validated": bool(validated),
+            "expiresAt": min(
+                [value for value in (stream_url_expiry(video_url),
+                                     stream_url_expiry(audio_url))
+                 if value] or [0]),
             "extraction_ms": int((time.monotonic() - started) * 1000),
             "extraction_attempts": attempt_log,
+            # In-flow DASH metadata (SegmentBase ranges/codecs, no
+            # URL): stream.py builds the local MPD from these and
+            # the clip plays without remux when both sides carry
+            # them. Missing ranges -> remux fallback, as before.
+            "dash_video": _dash.dash_format(video_fmt),
+            "dash_audio": _dash.dash_format(audio_fmt),
+            "clipRoute": route,
         }
+        fallback_tries = 0
+        candidates = _build_candidates()
+        ordered_fallbacks = sorted(
+            candidates,
+            key=lambda c: previous is not None
+            and _candidate_identity(c) == previous)
+        for fallback in ordered_fallbacks:
+            if fallback["audio"] is not None or fallback_tries >= 3:
+                continue
+            fallback_tries += 1
+            ok, _status, _spent = _probe(fallback["video"], budget)
+            if ok:
+                plan["fallback_muxed"] = _progressive_result(
+                    fallback, pass_number)
+                plan["fallback_muxed"]["validated"] = True
+                break
+            if ok is None and not _spent:
+                break  # probe budget out; unvalidated tries the next
         _log_attempt(video["client"], video["account"], "ok",
+                     pass_number=pass_number,
                      format_id=format_id, height=plan["height"],
-                     preparation="ffmpeg-remux")
+                     preparation="ffmpeg-remux",
+                     validated=bool(validated))
+        _remember_extraction(video_id, "windows-video",
+                             video["client"], format_id,
+                             "ffmpeg-remux")
         return plan
 
+    def _select(pass_number):
+        """Validate untried candidates; result/plan or None.
+
+        GET-range probe validation is budgeted per pass (12 real
+        requests): comparing every client can yield many
+        near-duplicate candidates, and when the CDN is refusing
+        this extraction, probing all of them is a slow storm. Probe
+        answers are deduped by URL, and if the budget stops
+        selection with anonymous candidates still untried, that is
+        reported via unvalidated_anonymous so the ladder tries them
+        in a later round -- and the account reserve still runs
+        after those rounds, because an unvalidated (or dead)
+        anonymous candidate must never block it. If the deadline
+        itself is exhausted with a candidate in hand, the best
+        untried candidate is returned unvalidated rather than
+        discarded: the download/player GET is the next proof, and
+        a certain timeout error helps nobody.
+        """
+        nonlocal unvalidated_anonymous, refused_http_status
+        unvalidated_anonymous = False
+        candidates = _build_candidates()
+        untried = [candidate for candidate in candidates
+                   if _candidate_key(candidate) not in tried_candidates]
+        budget = [12]
+        probe_requests = 0
+        stopped_early = False
+        # URLs whose probe came back status-0 in THIS round: skip
+        # their other pairings without reprobing, but leave every
+        # such candidate untried so the next round/pass reprobes.
+        unvalidated_urls = set()
+        skipped_unvalidated = False
+        for candidate in untried:
+            _check_cancelled()
+            if _remaining() <= 0:
+                stopped_early = True
+                break
+            video, audio = candidate["video"], candidate["audio"]
+            video_fmt = video["fmt"]
+            video_url = _with_cpn(video_fmt["url"], video["data"])
+            if video_url in unvalidated_urls:
+                skipped_unvalidated = True
+                continue
+            ok, status, spent = _probe(video, budget)
+            probe_requests += 1 if spent else 0
+            if ok is None:
+                if not spent:
+                    stopped_early = True
+                    break
+                # Status-0: unvalidated, not refused. Not cached,
+                # not tried, no refused side -- other candidates
+                # still get their chance this round.
+                unvalidated_urls.add(video_url)
+                skipped_unvalidated = True
+                _log_attempt(video["client"], video["account"],
+                             "url-unvalidated", pass_number=pass_number,
+                             format_id=str(video_fmt.get("itag", "")),
+                             category="url-unvalidated", side="video",
+                             httpStatus=0)
+                continue
+            tried_candidates.add(_candidate_key(candidate))
+            if not ok:
+                refused_sides.add("video")
+                refused_http_status = status or refused_http_status
+                _log_attempt(video["client"], video["account"],
+                             "url-refused", pass_number=pass_number,
+                             format_id=str(video_fmt.get("itag", "")),
+                             category="url-refused", side="video",
+                             httpStatus=status)
+                continue
+            if audio is not None:
+                audio_url = _with_cpn(audio["fmt"]["url"], audio["data"])
+                if audio_url in unvalidated_urls:
+                    tried_candidates.discard(_candidate_key(candidate))
+                    skipped_unvalidated = True
+                    continue
+                ok, status, spent = _probe(audio, budget)
+                probe_requests += 1 if spent else 0
+                if ok is None:
+                    # Budget spent or status-0 between the sides:
+                    # this pair is not refused, just unvalidated --
+                    # retry it in the next round instead of
+                    # dropping it. Status-0 still lets other
+                    # pairings try this round; budget-out stops.
+                    tried_candidates.discard(_candidate_key(candidate))
+                    if not spent:
+                        stopped_early = True
+                        break
+                    unvalidated_urls.add(audio_url)
+                    skipped_unvalidated = True
+                    _log_attempt(audio["client"], audio["account"],
+                                 "url-unvalidated",
+                                 pass_number=pass_number,
+                                 format_id=str(audio["fmt"].get(
+                                     "itag", "")),
+                                 category="url-unvalidated",
+                                 side="audio", httpStatus=0)
+                    continue
+                if not ok:
+                    refused_sides.add("audio")
+                    refused_http_status = status or refused_http_status
+                    _log_attempt(audio["client"], audio["account"],
+                                 "url-refused", pass_number=pass_number,
+                                 format_id=str(audio["fmt"].get("itag", "")),
+                                 category="url-refused", side="audio",
+                                 httpStatus=status)
+                    continue
+            return _candidate_result(candidate, pass_number, budget)
+        remaining = [candidate for candidate in candidates
+                     if _candidate_key(candidate) not in tried_candidates]
+        if (stopped_early or skipped_unvalidated) and remaining:
+            _log_attempt("windows", False, "probe-validation-capped",
+                         pass_number=pass_number,
+                         candidates=len(untried),
+                         validated=probe_requests)
+            if any(not candidate["video"]["account"]
+                   for candidate in remaining):
+                unvalidated_anonymous = True
+            if _remaining() <= 0:
+                # Deadline exhausted with a candidate in hand: keep
+                # it (best ranked, previous source last) instead of
+                # throwing it away for a timeout error.
+                return _candidate_result(
+                    remaining[0], pass_number, [0], validated=False)
+        return None
+
+    def _select_rounds(pass_number):
+        """Fresh-budget rounds for candidates the probe cap left
+        untried, before any new client/account is spent."""
+        for _round in range(2):
+            if not unvalidated_anonymous or _remaining() <= 0:
+                return None
+            result = _select(pass_number)
+            if result is not None:
+                return result
+        return None
+
+    # Logged-in profile (Davi 2026-12-29): the person's own
+    # account is the route, first -- no anonymous token is
+    # generated for this profile, ever. Only if the account
+    # itself yields nothing playable do the proof-exempt
+    # anonymous clients run as fallback (still no token: exempt
+    # URLs need no proof and a web token would not unlock them).
+    if account_first:
+        _collect(_account_attempts(purpose), 1)
+        result = _select(1) or _select_rounds(1)
+        if result is not None:
+            result["clipRoute"] = "account"
+            return result
+        print(f"[ClipRoute] account yielded nothing; exempt "
+              f"fallback profile={_auth.profile_id()}", flush=True)
+    # Account time is reserved from the first pass, not just
+    # gated before the second: collecting every anonymous client
+    # on a slow network could eat the whole deadline and the
+    # reserve never ran. (Logged-out profiles have no account to
+    # reserve; logged-in ones already ran it above.)
+    # Reserve scales with the extraction budget actually granted:
+    # a fixed 25 s inside the new 20 s clip extraction cap would
+    # reserve more than exists and no anonymous client would run.
+    account_reserve_s = (min(25.0, max(0.0, _remaining() * 0.4))
+                         if _account_attempts(purpose)
+                         and not account_first else 0.0)
+    _collect([(name, False) for name in clients], 1,
+             reserve_s=account_reserve_s)
+    result = _select(1) or _select_rounds(1)
+    if result is not None:
+        result["clipRoute"] = route
+        return result
+    # Second anonymous pass before the account, for bot/auth/
+    # network refusals -- including every anonymous candidate URL
+    # being refused, which is the same antibot answering the CDN.
+    # Prefetch gets this pass too (anonymous only, inside its own
+    # deadline); it never gets the account.
+    if _remaining() > account_reserve_s and (_retryable_anonymous(errors)
+                             or refused_sides
+                             or unvalidated_anonymous):
+        _collect([(name, False) for name in second_clients], 2,
+                 fresh_identity=True, reserve_s=account_reserve_s)
+        result = _select(2) or _select_rounds(2)
+        if result is not None:
+            result["clipRoute"] = route
+            return result
+    # Account reserve when no viable anonymous candidate was found.
+    # Anonymous candidates that were all URL-refused, a partial
+    # pair, and even candidates still unvalidated after the rounds
+    # above do not block the reserve: selection after collecting
+    # the account tries the untried anonymous candidates first
+    # (ranked), then the account's, in one fresh budget.
+    if not account_first:
+        account_attempts = _account_attempts(purpose) \
+            if _remaining() > 0 else []
+        if not account_attempts:
+            _log_attempt("account", True, "account-skipped",
+                         pass_number=3,
+                         reason=_account_skip_reason(purpose)
+                         or "deadline",
+                         playabilityStatus="",
+                         reasonCategory="account")
+        if account_attempts:
+            _collect(account_attempts, 3)
+            result = _select(3) or _select_rounds(3)
+            if result is not None:
+                result["clipRoute"] = route
+                return result
+    candidates = _build_candidates()
     # No candidate survived. If extraction itself was refused
     # (bot/auth/unavailable), that refusal -- ranked exactly as in
     # get_stream -- is the diagnosis: the missing MP4 may simply be
     # behind the refusal, and the retry ladder keys off those codes.
     failure = _pick_extraction_error(errors)
     if failure is not None and failure.code in (
-            "YTDLP_PROVIDER_BLOCKED", "YTDLP_AUTH_REQUIRED",
-            "YTDLP_VIDEO_UNAVAILABLE"):
+            "INNERTUBE_PROVIDER_BLOCKED", "INNERTUBE_AUTH_REQUIRED",
+            "INNERTUBE_VIDEO_UNAVAILABLE"):
         failure.attempts = attempt_log
         raise failure
     if candidates:
@@ -1855,16 +3502,20 @@ def get_windows_video_stream(url: str, quality: str = "1080p",
         # HLS-only, VP9/AV1/WebM/opus-only, or nothing at all.
         code = "WINDOWS_MP4_NOT_FOUND"
         message = "Nenhum MP4 compatível encontrado para o videoclipe"
-    failure = InnerTubeError(message, code)
+    if live_seen and not candidates and not video_only \
+            and not audio_only and not muxed:
+        message = "Videoclipe ao vivo não é preparado para o Windows"
+    failure = InnerTubeError(message, code,
+                             http_status=refused_http_status)
     failure.reason_category = "windows-mp4"
     failure.attempts = attempt_log
     raise failure
 
 
-def extract_info(url: str) -> Dict[str, Any]:
-    video_id = video_id_from_url(url)
+def extract_info(url: str, expected_video_id: str = "") -> Dict[str, Any]:
+    video_id = _expected_video_id(url, expected_video_id)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
     last_error = None
     for client_name in ("WEB_REMIX", "VISIONOS", "WEB"):
         host = "music.youtube.com" if client_name == "WEB_REMIX" else "www.youtube.com"
@@ -1878,11 +3529,16 @@ def extract_info(url: str) -> Dict[str, Any]:
         if not details.get("title"):
             last_error = _playability_error(data) or InnerTubeError("Video unavailable")
             continue
+        identity_error = _identity_error(data, video_id)
+        if identity_error:
+            last_error = identity_error
+            continue
         micro = ((data.get("microformat") or {}).get("microformatDataRenderer") or {})
         duration = int(details.get("lengthSeconds") or 0)
         author = _clean_artist_name(details.get("author", ""))
         return {
             "id": video_id,
+            "videoId": video_id,
             "title": details.get("title", ""),
             "artist": author,
             "artists": [{"name": author}] if author else [],
@@ -1903,55 +3559,124 @@ def extract_info(url: str) -> Dict[str, Any]:
             "tags": details.get("keywords") or [],
             "is_live": bool(details.get("isLiveContent")),
         }
-    raise last_error or InnerTubeError("Video unavailable", "YTDLP_VIDEO_UNAVAILABLE")
+    raise last_error or InnerTubeError("Video unavailable", "INNERTUBE_VIDEO_UNAVAILABLE")
 
 
-def list_formats(url: str) -> List[Dict[str, Any]]:
-    video_id = video_id_from_url(url)
+def list_formats(url: str, expected_video_id: str = "") -> List[Dict[str, Any]]:
+    video_id = _expected_video_id(url, expected_video_id)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
-    for client_name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID"):
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
+    for client_name in _rotation_clients():
         data = _player(video_id, client_name)
+        if _identity_error(data, video_id):
+            continue
         formats = _formats(data)
         if formats:
             return formats
-    raise InnerTubeError("Formato de stream não encontrado", "YTDLP_FORMAT_NOT_FOUND")
+    raise InnerTubeError("Formato de stream não encontrado", "INNERTUBE_FORMAT_NOT_FOUND")
 
 
-def get_stream_by_format(url: str, format_id: Any, media_type: str = "audio") -> Dict[str, Any]:
-    """Return one exact InnerTube format (itag) in the stream-result shape."""
-    video_id = video_id_from_url(url)
+def get_stream_by_format(url: str, format_id: Any,
+                         media_type: str = "audio",
+                         purpose: str = "playback", deadline=None,
+                         cancelled=None,
+                         expected_video_id: str = "") -> Dict[str, Any]:
+    """Return one exact InnerTube format (itag) in the stream-result shape.
+
+    Same ladder as get_stream: anonymous, a second fresh anonymous
+    pass on bot/auth/network (prefetch included, anonymous only),
+    then the account reserve (never for prefetch, never an
+    expired web session).
+    """
+    video_id = _expected_video_id(url, expected_video_id)
     if not video_id:
-        raise InnerTubeError("Unsupported URL", "YTDLP_EXTRACTION_ERROR")
+        raise InnerTubeError("Unsupported URL", "INNERTUBE_EXTRACTION_ERROR")
+    purpose = _normalize_purpose(purpose)
     wanted = str(format_id)
     errors = []  # ranked by _pick_extraction_error, as in get_stream
-    attempts = [(name, False)
-                for name in ("VISIONOS", "ANDROID_VR", "IOS", "ANDROID")]
-    if _auth.access_token():
-        attempts.append(("TVHTML5", True))
-    for client_name, use_account in attempts:
-        started = time.monotonic()
-        attempt_started = started
-        try:
-            data = (_account_player(video_id, client_name) if use_account
-                    else _player(video_id, client_name))
-        except InnerTubeError as exc:
-            errors.append((exc, client_name, bool(use_account)))
-            continue
-        error = _playability_error(data)
-        if error:
-            errors.append((error, client_name, bool(use_account)))
-            continue
-        for fmt in _formats(data):
-            if str(fmt.get("itag")) == wanted:
-                kind = "audio" if str(fmt.get("mimeType", "")).startswith("audio/") else "video"
-                return _result(fmt, data, kind or media_type, client_name, started)
-        errors.append((InnerTubeError(
-            "Formato de stream não encontrado",
-            "YTDLP_FORMAT_NOT_FOUND"), client_name, bool(use_account)))
+    clients = _rotation_clients()
+    deadline_at = _extraction_deadline(
+        purpose, deadline, time.monotonic())
+
+    def _run(attempts, fresh_identity=False):
+        for client_name, use_account in attempts:
+            if cancelled and cancelled():
+                raise InnerTubeError("Extração cancelada", "CANCELLED")
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                errors.append((InnerTubeError(
+                    "Extração excedeu o tempo limite", "INNERTUBE_TIMEOUT"),
+                    client_name, bool(use_account)))
+                break
+            started = time.monotonic()
+            try:
+                data = (_account_player(
+                            video_id, client_name,
+                            timeout=min(12.0, remaining))
+                        if use_account else _player(
+                            video_id, client_name,
+                            fresh_identity=fresh_identity,
+                            timeout=min(12.0, remaining)))
+            except InnerTubeError as exc:
+                errors.append((exc, client_name, bool(use_account)))
+                continue
+            error = _playability_error(data) or _identity_error(data, video_id)
+            if error:
+                errors.append((error, client_name, bool(use_account)))
+                continue
+            for fmt in _formats(data):
+                if str(fmt.get("itag")) == wanted:
+                    kind = ("audio" if str(fmt.get("mimeType", ""))
+                            .startswith("audio/") else "video")
+                    result = _result(fmt, data, kind or media_type,
+                                     client_name, started)
+                    result["video_id"] = result["video_id"] or video_id
+                    result["videoId"] = result["video_id"]
+                    result["expectedVideoId"] = video_id
+                    # An exact-format URL is GET-probe-validated like
+                    # every other extraction: a refused/throttled
+                    # link rotates to the next client instead of
+                    # failing in the player with no diagnosis.
+                    ok, status = _url_status(
+                        result["url"],
+                        _CLIENTS[client_name]["user_agent"],
+                        timeout=min(
+                            8.0, deadline_at - time.monotonic()))
+                    if not ok:
+                        refused = InnerTubeError(
+                            "InnerTube stream URL refused",
+                            "INNERTUBE_PROVIDER_BLOCKED",
+                            http_status=status)
+                        refused.reason_category = "url-refused"
+                        errors.append((refused, client_name,
+                                       bool(use_account)))
+                        break
+                    return result
+            errors.append((InnerTubeError(
+                "Formato de stream não encontrado",
+                "INNERTUBE_FORMAT_NOT_FOUND"),
+                client_name, bool(use_account)))
+        return None
+
+    result = _run([(name, False) for name in clients])
+    if result is not None:
+        return result
+    if deadline_at > time.monotonic() \
+            and _retryable_anonymous(errors):
+        result = _run([(name, False) for name in
+                       [clients[1], clients[0]] + clients[2:]],
+                      fresh_identity=True)
+        if result is not None:
+            return result
+    account_attempts = _account_attempts(purpose) \
+        if deadline_at > time.monotonic() else []
+    if account_attempts:
+        result = _run(account_attempts)
+        if result is not None:
+            return result
     raise (_pick_extraction_error(errors)
            or InnerTubeError("Formato de stream não encontrado",
-                             "YTDLP_FORMAT_NOT_FOUND"))
+                             "INNERTUBE_FORMAT_NOT_FOUND"))
 
 
 # ---------------------------------------------------------------------------
@@ -1976,6 +3701,7 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         if parts and re.fullmatch(r"\d+(:\d{2})+", parts[-1]):
             duration = _duration_seconds(parts.pop())
         artist, _rest = _artist_from_parts(parts)
+        artist_refs = _artist_refs_from_columns(columns)
         if not duration:
             for column in item.get("fixedColumns") or []:
                 renderer = (column or {}).get("musicResponsiveListItemFixedColumnRenderer") or {}
@@ -1987,11 +3713,12 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
                   .get("thumbnail") or {}).get("thumbnails") or []
         title = texts[0]
     else:
-        endpoint = {}
         video_id = str(item.get("videoId") or "")
+        endpoint = _watch_endpoint_for(item, video_id)
         title = _runs_text(item.get("title"))
         artist = (_clean_artist_name(_runs_text(item.get("shortBylineText")))
                   or _clean_artist_name(_runs_text(item.get("longBylineText"))))
+        artist_refs = []
         duration = int(item.get("lengthSeconds") or 0) or _duration_seconds(_runs_text(item.get("lengthText")))
         thumbs = (item.get("thumbnail") or {}).get("thumbnails") or []
     if not _VIDEO_ID_RE.match(video_id or "") or not title:
@@ -2003,7 +3730,9 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         "videoId": video_id,
         "title": title,
         "artist": artist,
-        "artists": [{"name": artist}] if artist else [],
+        "artists": _merged_artists(artist_refs, artist),
+        "artistBrowseId": _primary_artist_browse_id(
+            artist_refs, artist),
         "duration": duration,
         "thumbnails": thumbs,
         "thumbnail": _best_thumbnail(thumbs),
@@ -2011,6 +3740,13 @@ def _playlist_track(item: Dict[str, Any], music: bool) -> Optional[Dict[str, Any
         "videoType": _endpoint_music_video_type(endpoint),
         "musicVideoType": _endpoint_music_video_type(endpoint),
         "queueContext": _queue_context(endpoint, "playlist"),
+        # Counterpart/contentType/live identity when the item
+        # carries it (history/playlist wrappers); the fields above
+        # stay authoritative for type/context.
+        **{key: value for key, value in _track_identity_fields(
+            item, video_id, "playlist").items()
+           if key in ("counterpart", "contentType",
+                      "isLive", "is_live")},
     }
 
 
@@ -2079,6 +3815,7 @@ def _lockup_track(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "thumbnail": _best_thumbnail(thumbs),
         "uri": f"https://www.youtube.com/watch?v={video_id}",
         "contentType": str(item.get("contentType") or ""),
+        **_track_identity_fields(item, video_id, "home"),
     }
 
 
@@ -2133,7 +3870,7 @@ def get_playlist(provider: str, playlist_id: str) -> Dict[str, Any]:
         seen_tokens.add(token)
         body = {"continuation": token}
     if not tracks:
-        raise InnerTubeError("Playlist unavailable or empty", "YTDLP_VIDEO_UNAVAILABLE")
+        raise InnerTubeError("Playlist unavailable or empty", "INNERTUBE_VIDEO_UNAVAILABLE")
     return {"title": title, "tracks": tracks, "thumbnails": thumbnails}
 
 
@@ -2461,7 +4198,8 @@ def _collect_home_tracks(data, limit):
                  "artist": artist, "artists": [{"name": artist}] if artist else [],
                  "duration": duration, "thumbnails": thumbs,
                  "thumbnail": _best_thumbnail(thumbs),
-                 "uri": f"https://www.youtube.com/watch?v={video_id}"})
+                 "uri": f"https://www.youtube.com/watch?v={video_id}",
+                 **_track_identity_fields(item, video_id, "home")})
         if len(tracks) >= limit:
             break
     return tracks[:limit]
@@ -2516,14 +4254,16 @@ def _shelf_title(shelf):
     return ""
 
 
-def _home_tracks_with_shelf(data, limit):
-    """(tracks, shelf_kind) for the Home recommendation shelf.
+def _listen_again_tracks(data, limit):
+    """Listen again tracks only, [] when absent/empty.
 
-    shelf_kind is "listen-again" when the account home's Listen
-    again shelf supplied the tracks, else "document-order" (the
-    honest fallback: no such shelf, or it parsed empty, so the
-    previous whole-response collection fills the shelf and the
-    diagnostics say so instead of claiming Listen again).
+    No document-order fallback here: home_recommendations_result
+    probes every page for a Listen again shelf the shelf parser
+    dropped, and only pays the whole-response document-order
+    collection when no shelf supplied tracks at all. Probing
+    through the fallback collected every page in document order,
+    discarded it, then collected it again -- duplicate CPU on
+    the largest responses the app parses.
     """
     seen_shelves = set()
     for node in _walk(data):
@@ -2538,7 +4278,22 @@ def _home_tracks_with_shelf(data, limit):
             tracks = _collect_home_tracks(
                 shelf.get("contents") or shelf, limit)
             if tracks:
-                return tracks, "listen-again"
+                return tracks
+    return []
+
+
+def _home_tracks_with_shelf(data, limit):
+    """(tracks, shelf_kind) for the Home recommendation shelf.
+
+    shelf_kind is "listen-again" when the account home's Listen
+    again shelf supplied the tracks, else "document-order" (the
+    honest fallback: no such shelf, or it parsed empty, so the
+    previous whole-response collection fills the shelf and the
+    diagnostics say so instead of claiming Listen again).
+    """
+    tracks = _listen_again_tracks(data, limit)
+    if tracks:
+        return tracks, "listen-again"
     return _collect_home_tracks(data, limit), "document-order"
 
 
@@ -2690,11 +4445,12 @@ def home_recommendations_result(limit=30):
         diag = {"source": source, "client": client, "browseId": browse_id,
                 "state": "error", "httpStatus": 0, "received": 0,
                 "kept": 0, "code": "", "authProof": "", "shelf": "",
-                "shelfCount": 0, "pages": 0}
+                "shelfCount": 0, "shelfItemCount": 0,
+                "shelfSongCount": 0, "pages": 0}
         try:
             data, meta = _post_with_metadata(
                 host, "browse", client, {"browseId": browse_id},
-                timeout=20, account_required=account_required,
+                timeout=10, account_required=account_required,
                 auth_mode=auth_mode)
             diag["httpStatus"] = meta.get("httpStatus", 0)
             diag["authProof"] = meta.get("authProof", "")
@@ -2713,7 +4469,7 @@ def home_recommendations_result(limit=30):
                     try:
                         more, _meta = _post_with_metadata(
                             host, "browse", client,
-                            {"continuation": token}, timeout=20,
+                            {"continuation": token}, timeout=10,
                             account_required=account_required,
                             auth_mode=auth_mode)
                     except InnerTubeError:
@@ -2732,9 +4488,18 @@ def home_recommendations_result(limit=30):
                     shelves.append(shelf)
             shelves = shelves[:24]
             diag["shelfCount"] = len(shelves)
+            diag["shelfItemCount"] = sum(
+                len(shelf["items"]) for shelf in shelves)
+            diag["shelfSongCount"] = sum(
+                1 for shelf in shelves for item in shelf["items"]
+                if item.get("kind") == "song")
             # Flat tracks stay for existing surfaces: the Listen
-            # again songs when that shelf exists, else the previous
-            # document-order collection.
+            # again songs when that shelf exists, else the songs of
+            # every shelf across every page in server order. The
+            # anonymous home's first page can be playlist cards only,
+            # with the songs arriving in continuation shelves; the
+            # old first-page document-order collection returned zero
+            # tracks for it while the shelves themselves were full.
             tracks = []
             for shelf in shelves:
                 if _shelf_label_key(shelf["title"]) in \
@@ -2745,8 +4510,49 @@ def home_recommendations_result(limit=30):
                         diag["shelf"] = "listen-again"
                         break
             if not tracks:
-                tracks, diag["shelf"] = _home_tracks_with_shelf(
-                    pages[0], limit)
+                # A Listen again shelf the shelf parser dropped
+                # (odd contents shape) still wins over the rest.
+                for page in pages:
+                    # Probe only: no document-order collection is
+                    # paid here (see _listen_again_tracks); the
+                    # fallback below collects once, if reached.
+                    page_tracks = _listen_again_tracks(page, limit)
+                    if page_tracks:
+                        tracks = page_tracks
+                        diag["shelf"] = "listen-again"
+                        break
+            if not tracks:
+                seen_ids = set()
+                for shelf in shelves:
+                    for item in shelf["items"]:
+                        video_id = item.get("videoId") or item.get("id")
+                        if item.get("kind") != "song" or not video_id \
+                                or video_id in seen_ids:
+                            continue
+                        seen_ids.add(video_id)
+                        tracks.append(item)
+                        if len(tracks) >= limit:
+                            break
+                    if len(tracks) >= limit:
+                        break
+                if tracks:
+                    diag["shelf"] = "shelves"
+            if not tracks:
+                # No shelf songs at all (e.g. the TV shape): the
+                # previous document-order collection, now over
+                # every page instead of only the first.
+                seen_ids = set()
+                for page in pages:
+                    for track in _collect_home_tracks(page, limit):
+                        if track["videoId"] in seen_ids:
+                            continue
+                        seen_ids.add(track["videoId"])
+                        tracks.append(track)
+                        if len(tracks) >= limit:
+                            break
+                    if len(tracks) >= limit:
+                        break
+                diag["shelf"] = "document-order"
             diag["received"] = len(tracks)
             diag["kept"] = len(tracks)
             diag["state"] = "ok" if tracks or shelves else "empty"
@@ -2776,6 +4582,8 @@ def home_recommendations_result(limit=30):
                     "diagnostics": {"source": "web-music", "state": "ok",
                                     "shelf": attempts[-1]["shelf"],
                                     "shelfCount": attempts[-1]["shelfCount"],
+                                    "shelfItemCount": attempts[-1]["shelfItemCount"],
+                                    "shelfSongCount": attempts[-1]["shelfSongCount"],
                                     "attempts": attempts}}
         last = attempts[-1]
         if last["state"] == "expired" or (
@@ -2794,6 +4602,8 @@ def home_recommendations_result(limit=30):
                     "diagnostics": {"source": "oauth-tv", "state": "ok",
                                     "shelf": attempts[-1]["shelf"],
                                     "shelfCount": attempts[-1]["shelfCount"],
+                                    "shelfItemCount": attempts[-1]["shelfItemCount"],
+                                    "shelfSongCount": attempts[-1]["shelfSongCount"],
                                     "attempts": attempts}}
     # No usable account home: anonymous Music home. This is the
     # no-YouTube path (Spotify/Deezer/Apple Music people, new users):
@@ -2817,6 +4627,9 @@ def home_recommendations_result(limit=30):
                 "accountState": account_state,
                 "shelf": attempts[-1]["shelf"] if attempts else "",
                 "shelfCount": attempts[-1]["shelfCount"] if attempts else 0,
+                "shelfItemCount": attempts[-1]["shelfItemCount"] if attempts else 0,
+                "shelfSongCount": attempts[-1]["shelfSongCount"] if attempts else 0,
+                "code": attempts[-1]["code"] if attempts else "",
                 "attempts": attempts}}
 
 
@@ -2959,11 +4772,15 @@ def account_playlist(playlist_id):
     """Tracks of an account playlist (may be private), authenticated."""
     pid = str(playlist_id or '').removeprefix('youtube:').removeprefix('VL')
     attempts = []
-    if _auth.access_token(): attempts.append(('www.youtube.com','TVHTML5',True))
-    attempts.append(('music.youtube.com','WEB_REMIX',False))
+    if pid.startswith('MPREb_'):
+        # Album browse id: browsed directly, never VL-prefixed.
+        attempts.append(('music.youtube.com','WEB_REMIX',False))
+    else:
+        if _auth.access_token(): attempts.append(('www.youtube.com','TVHTML5',True))
+        attempts.append(('music.youtube.com','WEB_REMIX',False))
     last = None
     for host, client, account in attempts:
-        body={'browseId':'VL'+pid}; tracks=[]; title=''; thumbs=[]; seen=set()
+        body={'browseId': pid if pid.startswith('MPREb_') else 'VL'+pid}; tracks=[]; title=''; thumbs=[]; seen=set()
         try:
             for _page in range(25):
                 data=_post(host,'browse',client,body,timeout=20,account_required=account,auth_mode='oauth' if account else 'none')
@@ -2990,7 +4807,7 @@ def account_playlist(playlist_id):
             last=exc; continue
         if tracks:
             return {'success':True,'title':title,'tracks':tracks,'thumbnails':thumbs}
-    raise last or InnerTubeError('Playlist unavailable or empty','YTDLP_VIDEO_UNAVAILABLE')
+    raise last or InnerTubeError('Playlist unavailable or empty','INNERTUBE_VIDEO_UNAVAILABLE')
 
 
 # Radio queue (next / RDAMVM): official YouTube Music automix. With a
@@ -4368,3 +6185,497 @@ def report_history(video_id, position, duration=0, state="playing"):
     if state == "ended":
         _TRACKING.pop(video_id, None)
     return {"success": True, "recorded": True, "position": position}
+
+
+
+def _audience_size(text: str) -> float:
+    """Magnitude of a PT/EN audience label ("84,2 mi", "5,68 mil",
+    "26M", "1.2B") for ranking same-name artist candidates."""
+    match = re.search(r"([\d][\d.,]*)\s*(bi|mi|mil|b|m|k)?\b",
+                      str(text or "").lower())
+    if not match:
+        return 0.0
+    raw = match.group(1)
+    if not match.group(2) and re.fullmatch(r"\d{1,3}([.,]\d{3})+", raw):
+        raw = re.sub(r"[.,]", "", raw)
+    elif "," in raw and "." in raw:
+        raw = raw.replace(".", "").replace(",", ".")
+    elif "," in raw:
+        raw = raw.replace(",", ".")
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.0
+    factor = {"bi": 1e9, "b": 1e9, "mi": 1e6, "m": 1e6,
+              "mil": 1e3, "k": 1e3}.get(match.group(2) or "", 1.0)
+    return value * factor
+
+
+def _artist_refs_from_columns(columns):
+    """Structured artist refs ({name, browseId}) from subtitle runs:
+    the run carrying a UC browse endpoint IS the artist channel, so
+    identity never depends on resolving the name again later."""
+    refs = []
+    seen = set()
+    for column in columns or []:
+        renderer = (column or {}).get(
+            "musicResponsiveListItemFlexColumnRenderer") or {}
+        runs = ((renderer.get("text") or {}).get("runs")) or []
+        for run in runs:
+            if not isinstance(run, dict):
+                continue
+            browse = ((run.get("navigationEndpoint") or {})
+                      .get("browseEndpoint") or {})
+            browse_id = str(browse.get("browseId") or "")
+            name = str(run.get("text") or "").strip()
+            if browse_id.startswith("UC") and name and browse_id not in seen:
+                seen.add(browse_id)
+                refs.append({"name": name, "browseId": browse_id})
+    return refs
+
+
+
+def _merged_artists(refs, artist):
+    """Refs plus any plain-text co-artist the runs did not link."""
+    merged = list(refs or [])
+    names = {_fold_label(entry.get("name")) for entry in merged}
+    if artist and _fold_label(artist) not in names:
+        merged.insert(0, {"name": artist})
+    return merged
+
+
+def _primary_artist_name(artist):
+    """First credited artist of a composite credit ("A feat. B",
+    "A & B", "A, B") -- resolution targets the primary official
+    channel instead of dead-ending on the composite string."""
+    text = str(artist or "").strip()
+    for separator in (" feat. ", " feat ", " ft. ", " featuring ",
+                      " & ", ", "):
+        index = text.lower().find(separator)
+        if index > 0:
+            return text[:index].strip()
+    return text
+
+
+def _primary_artist_browse_id(refs, artist):
+    """Browse id of the ref that IS this artist, or "".
+
+    Never refs[0] blindly: the first linked run can be a featured
+    artist or another channel, and opening that channel showed
+    incomplete/wrong artist data (Davi 2026-12-26). With no name
+    match the caller resolves the official channel by name."""
+    for wanted in (_fold_label(artist),
+                   _fold_label(_primary_artist_name(artist))):
+        if not wanted:
+            continue
+        for entry in refs or []:
+            if _fold_label(entry.get("name")) == wanted:
+                return entry.get("browseId") or ""
+    return ""
+
+def _has_official_badge(item) -> bool:
+    """Official/verified badge icon under a badge key only -- an
+    iconType elsewhere in the row (menu, overlay) proves nothing."""
+    stack = [item]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if "badge" in str(key).lower():
+                    for sub in _walk(value):
+                        if str(sub.get("iconType") or "") in (
+                                "OFFICIAL_ARTIST_BADGE",
+                                "CHECK_CIRCLE_THICK"):
+                            return True
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+        elif isinstance(node, list):
+            stack.extend(node)
+    return False
+
+
+def _artist_search_candidate(name: str):
+    candidate = _artist_search_candidate_exact(name)
+    if candidate:
+        return candidate
+    primary = _primary_artist_name(name)
+    if primary and _fold_label(primary) != _fold_label(name):
+        return _artist_search_candidate_exact(primary)
+    return None
+
+
+def _artist_search_candidate_exact(name: str):
+    """Resolve an artist name to its official YouTube Music channel.
+
+    Uses the Artists search filter (the unfiltered search omits the
+    official channel for big names) and ranks same-name candidates
+    by audience size, so a homonym never wins over the real artist.
+    Anonymous always: resolving an artist must not write into the
+    account search history."""
+    wanted = _fold_label(name)
+    for params in (_MUSIC_ARTISTS_PARAMS, None):
+        body = {"query": name}
+        if params:
+            body["params"] = params
+        try:
+            data = _post("music.youtube.com", "search", "WEB_REMIX",
+                         body, timeout=10, auth_mode="none")
+        except InnerTubeError:
+            continue
+        exact = []
+        for node in _walk(data):
+            item = node.get("musicResponsiveListItemRenderer")
+            if not isinstance(item, dict):
+                continue
+            browse = ((item.get("navigationEndpoint") or {})
+                      .get("browseEndpoint") or {})
+            browse_id = str(browse.get("browseId") or "")
+            if not browse_id.startswith("UC"):
+                continue
+            texts = []
+            for column in item.get("flexColumns") or []:
+                renderer = (column or {}).get(
+                    "musicResponsiveListItemFlexColumnRenderer") or {}
+                texts.append(_runs_text(renderer.get("text")))
+            if not texts or not texts[0]:
+                continue
+            subtitle = texts[1] if len(texts) > 1 else ""
+            if not _fold_label(subtitle).startswith(("artista", "artist")):
+                continue
+            thumbs = (((item.get("thumbnail") or {})
+                       .get("musicThumbnailRenderer") or {})
+                      .get("thumbnail") or {}).get("thumbnails") or []
+            # Official-artist / verified badge, when the server
+            # sends one, outranks any same-name homonym.
+            verified = _has_official_badge(item)
+            candidate = {
+                "browseId": browse_id, "name": texts[0],
+                "subtitle": subtitle,
+                "thumbnail": _best_thumbnail(thumbs),
+                "audience": _audience_size(subtitle),
+                "verified": verified,
+            }
+            # Exact name only: a substring match ("Stray Kids Fan",
+            # a label channel, a topic clone) is the wrong channel
+            # and produced incomplete data. No exact candidate
+            # means not found, never a guess.
+            if _fold_label(texts[0]) == wanted:
+                exact.append(candidate)
+        if exact:
+            by_id = {}
+            for candidate in exact:
+                known = by_id.get(candidate["browseId"])
+                if known is None:
+                    by_id[candidate["browseId"]] = candidate
+                else:
+                    known["verified"] = known["verified"] or candidate["verified"]
+                    if candidate["audience"] > known["audience"]:
+                        candidate["verified"] = known["verified"]
+                        by_id[candidate["browseId"]] = candidate
+            return max(by_id.values(),
+                       key=lambda c: (c["verified"], c["audience"]))
+    return None
+
+
+def artist_summary(name: str = "", browse_id: str = "") -> Dict[str, Any]:
+    """Lightweight artist identity (official photo, browseId,
+    audience subtitle) for Library/Search cards: one anonymous
+    Artists-filter search, no full page browse."""
+    name = str(name or "").strip()
+    browse_id = str(browse_id or "").strip()
+    candidate = _artist_search_candidate(name) if name else None
+    if candidate:
+        return {"success": True, "artist": {
+            "browseId": candidate["browseId"], "name": candidate["name"],
+            "subtitle": candidate["subtitle"],
+            "thumbnail": candidate["thumbnail"],
+            "avatar": candidate["thumbnail"],
+        }}
+    if browse_id.startswith("UC"):
+        page = artist_page(name, browse_id)
+        if page.get("success"):
+            artist = page["artist"]
+            return {"success": True, "artist": {
+                "browseId": artist["browseId"], "name": artist["name"],
+                "subtitle": artist.get("monthlyListeners")
+                or artist.get("subscriberText") or "",
+                "thumbnail": artist.get("thumbnail") or "",
+                "avatar": artist.get("avatar")
+                or artist.get("thumbnail") or "",
+            }}
+    return {"success": False, "code": "ARTIST_NOT_FOUND"}
+
+def artist_page(name: str = "", browse_id: str = "") -> Dict[str, Any]:
+    """YouTube Music artist page: hero photo, monthly listeners,
+    description, subscription state and top tracks, anonymous.
+    Missing fields stay empty; nothing is invented."""
+    name = str(name or "").strip()
+    browse_id = str(browse_id or "").strip()
+    candidate = None
+
+    def fetch(target_id):
+        payload = _post("music.youtube.com", "browse", "WEB_REMIX",
+                        {"browseId": target_id}, timeout=15,
+                        auth_mode="none")
+        found_header = {}
+        for node in _walk(payload):
+            for key in ("musicImmersiveHeaderRenderer",
+                        "musicVisualHeaderRenderer",
+                        "musicDetailHeaderRenderer"):
+                value = node.get(key)
+                if isinstance(value, dict) and _runs_text(value.get("title")):
+                    found_header = value
+                    break
+            if found_header:
+                break
+        return payload, found_header
+
+    if browse_id.startswith("UC"):
+        # Hint first (structured refs are strong evidence and this
+        # keeps one request), but validate: the header title must
+        # BE the named artist. A featured/label/homonym channel
+        # from an old cache fails validation and only then do we
+        # resolve the official channel by name and re-browse.
+        try:
+            data, header = fetch(browse_id)
+        except InnerTubeError:
+            # Dead hint: fall back to resolving the official
+            # channel by name instead of failing the page.
+            candidate = _artist_search_candidate(name) if name else None
+            if not candidate or candidate["browseId"] == browse_id:
+                raise
+            browse_id = candidate["browseId"]
+            data, header = fetch(browse_id)
+        header_title = _runs_text(header.get("title"))
+        folded_title = _fold_label(header_title)
+        folded_name = _fold_label(name)
+        # Collaboration credits ("A feat. B") legitimately browse
+        # to A's official channel: accept when one contains the
+        # other as whole words. Anything else is the wrong channel.
+        related = folded_title and folded_name and (
+            folded_title == folded_name
+            or folded_name.startswith(folded_title + " ")
+            or folded_title.startswith(folded_name + " "))
+        if name and not related:
+            candidate = _artist_search_candidate(name)
+            if candidate and candidate["browseId"] != browse_id:
+                browse_id = candidate["browseId"]
+                data, header = fetch(browse_id)
+            else:
+                # Known-wrong channel: never present it as the
+                # artist (incomplete data Davi reported).
+                return {"success": False, "code": "ARTIST_NOT_FOUND"}
+    else:
+        if not name:
+            return {"success": False, "code": "INVALID_ARTIST"}
+        candidate = _artist_search_candidate(name)
+        if not candidate:
+            return {"success": False, "code": "ARTIST_NOT_FOUND"}
+        browse_id = candidate["browseId"]
+        data, header = fetch(browse_id)
+    title = _runs_text(header.get("title")) or (
+        candidate or {}).get("name") or name
+    monthly = _runs_text(header.get("monthlyListenerCount"))
+    description = _runs_text(header.get("description"))
+    # Hero/banner thumbnails must survive the shelf parsing below:
+    # that loop reuses a local `thumbs` name for album/video covers,
+    # which used to overwrite the header list and make the artist
+    # banner vanish (or show the last shelf cover) (Davi 2026-12-26).
+    def _header_thumbs(key):
+        node = header.get(key)
+        renderer = (node.get("musicThumbnailRenderer")
+                    if isinstance(node, dict) else None)
+        thumbnail = (renderer.get("thumbnail")
+                     if isinstance(renderer, dict) else None)
+        thumbs = (thumbnail.get("thumbnails")
+                  if isinstance(thumbnail, dict) else None)
+        return thumbs if isinstance(thumbs, list) else []
+
+    def _thumb_dim(value):
+        # Server dims are normally ints, but a malformed payload
+        # (string, list, null, bool) must not crash the artist
+        # page: unparseable means unknown (0), numeric strings
+        # still count.
+        if isinstance(value, bool):
+            return 0
+        try:
+            return max(0, int(float(value)))
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    def _thumb_aspect(thumb):
+        width = _thumb_dim(thumb.get("width"))
+        height = _thumb_dim(thumb.get("height"))
+        return width / height if width > 0 and height > 0 else 0
+
+    # A wide banner photo beats a square foreground avatar even
+    # when the avatar rendition is larger: cover-cropping a square
+    # into the wide hero is the incomplete banner Davi reported
+    # (2026-12-27). Some header shapes carry the wide photo under
+    # a background/banner key, or only nested in the header, so
+    # look there before settling for the square.
+    hero_thumbs = []
+    for key in ("thumbnail", "backgroundThumbnail",
+                "bannerThumbnail", "foregroundThumbnail"):
+        hero_thumbs.extend(
+            t for t in _header_thumbs(key)
+            if isinstance(t, dict) and t.get("url"))
+    if not any(_thumb_aspect(t) > 1.3 for t in hero_thumbs):
+        for node in _walk(header):
+            renderer = node.get("musicThumbnailRenderer")
+            if not isinstance(renderer, dict):
+                continue
+            thumbnail = renderer.get("thumbnail")
+            nested = (thumbnail.get("thumbnails")
+                      if isinstance(thumbnail, dict) else None)
+            if not isinstance(nested, list):
+                continue
+            hero_thumbs.extend(
+                t for t in nested
+                if isinstance(t, dict) and t.get("url")
+                and _thumb_aspect(t) > 1.3)
+    wide_thumbs = [t for t in hero_thumbs if _thumb_aspect(t) > 1.3]
+    hero_thumb = max(
+        wide_thumbs or hero_thumbs,
+        key=lambda t: (_thumb_dim(t.get("width")),
+                       _thumb_dim(t.get("width"))
+                       * _thumb_dim(t.get("height"))),
+        default={})
+    subscribed = None
+    for node in _walk(header):
+        button = node.get("subscribeButtonRenderer")
+        if isinstance(button, dict) and "subscribed" in button:
+            subscribed = button.get("subscribed") is True
+            break
+    tracks, seen = [], set()
+    for node in _walk(data):
+        item = node.get("musicResponsiveListItemRenderer")
+        if not isinstance(item, dict):
+            continue
+        track = _playlist_track(item, music=True)
+        if not track or track["videoId"] in seen:
+            continue
+        # Principais faixas is an audio list (Davi 2026-12-31):
+        # proven studio ATV only. OMV/UGC items from any shelf
+        # the walk crosses belong to the Vídeos row, never mixed
+        # into the song queue as a second copy of the song.
+        if track.get("musicVideoType") != "MUSIC_VIDEO_TYPE_ATV":
+            continue
+        if not track.get("artist"):
+            track["artist"] = title
+            track["artists"] = [{"name": title, "browseId": browse_id}]
+        if not track.get("artistBrowseId"):
+            track["artistBrowseId"] = browse_id
+        for entry in track.get("artists") or []:
+            if isinstance(entry, dict) and not entry.get("browseId") \
+                    and _fold_label(entry.get("name")) == _fold_label(title):
+                entry["browseId"] = browse_id
+        # Top-tracks columns: title, artist, plays, album.
+        texts = []
+        for column in item.get("flexColumns") or []:
+            renderer = (column or {}).get(
+                "musicResponsiveListItemFlexColumnRenderer") or {}
+            texts.append(_runs_text(renderer.get("text")))
+        if len(texts) > 2 and texts[2]:
+            track["plays"] = texts[2]
+        if len(texts) > 3 and texts[3]:
+            track["album"] = {"name": texts[3]}
+        seen.add(track["videoId"])
+        tracks.append(track)
+        if len(tracks) >= 30:
+            break
+    if not description:
+        for node in _walk(data):
+            shelf = node.get("musicDescriptionShelfRenderer")
+            if isinstance(shelf, dict):
+                description = _runs_text(shelf.get("description"))
+                if description:
+                    break
+    albums, videos, live = [], [], []
+    for node in _walk(data):
+        shelf = node.get("musicCarouselShelfRenderer")
+        if not isinstance(shelf, dict):
+            continue
+        shelf_title = _runs_text(
+            ((shelf.get("header") or {})
+             .get("musicCarouselShelfBasicHeaderRenderer") or {})
+            .get("title"))
+        folded = _fold_label(shelf_title)
+        if folded not in ("albuns", "albums", "singles e eps", "singles",
+                          "videos", "apresentacoes ao vivo",
+                          "live performances"):
+            continue
+        for content in shelf.get("contents") or []:
+            item = (content or {}).get("musicTwoRowItemRenderer") or {}
+            endpoint = item.get("navigationEndpoint") or {}
+            browse = endpoint.get("browseEndpoint") or {}
+            album_id = str(browse.get("browseId") or "")
+            album_title = _runs_text(item.get("title"))
+            if not album_title:
+                continue
+            if folded in ("videos", "apresentacoes ao vivo",
+                          "live performances"):
+                watch = endpoint.get("watchEndpoint") or {}
+                video_id = str(watch.get("videoId") or "")
+                if not _VIDEO_ID_RE.match(video_id):
+                    continue
+                thumbs = (((item.get("thumbnailRenderer") or {})
+                           .get("musicThumbnailRenderer") or {})
+                          .get("thumbnail") or {}).get("thumbnails") or []
+                entry = {
+                    "id": video_id, "videoId": video_id,
+                    "title": album_title,
+                    "subtitle": _runs_text(item.get("subtitle")),
+                    "thumbnail": _best_thumbnail(thumbs),
+                    "uri": f"https://www.youtube.com/watch?v={video_id}",
+                    "videoType": _endpoint_music_video_type(watch),
+                    "musicVideoType": _endpoint_music_video_type(watch),
+                }
+                (live if folded != "videos" else videos).append(entry)
+                continue
+            if not album_id:
+                continue
+            thumbs = (((item.get("thumbnailRenderer") or {})
+                       .get("musicThumbnailRenderer") or {})
+                      .get("thumbnail") or {}).get("thumbnails") or []
+            albums.append({
+                "id": album_id, "title": album_title,
+                "subtitle": _runs_text(item.get("subtitle")),
+                "thumbnail": _best_thumbnail(thumbs),
+                "shelf": shelf_title,
+            })
+    return {
+        "success": True,
+        "artist": {
+            "browseId": browse_id, "name": title,
+            "monthlyListeners": monthly,
+            "subscriberText": (candidate or {}).get("subtitle") or "",
+            "description": description,
+            # Hero photo: widest wide thumbnail the header offers,
+            # with its real aspect so the UI can size the banner
+            # to the complete image instead of cropping it.
+            "thumbnail": (hero_thumb.get("url")
+                          or (candidate or {}).get("thumbnail") or ""),
+            "thumbnailWidth": _thumb_dim(hero_thumb.get("width")),
+            "thumbnailHeight": _thumb_dim(hero_thumb.get("height")),
+            "thumbnailAspect": round(_thumb_aspect(hero_thumb), 4),
+            "avatar": (candidate or {}).get("thumbnail") or "",
+            "subscribed": subscribed,
+        },
+        "tracks": tracks, "count": len(tracks),
+        "albums": albums, "videos": videos, "live": live,
+    }
+
+
+def artist_subscribe(browse_id: str, subscribe: bool = True) -> Dict[str, Any]:
+    """Subscribe/unsubscribe through the profile web session.
+    Without a session this fails honestly; the UI never fakes it."""
+    browse_id = str(browse_id or "").strip()
+    if not browse_id.startswith("UC"):
+        return {"success": False, "code": "INVALID_ARTIST"}
+    endpoint = ("subscription/subscribe" if subscribe
+                else "subscription/unsubscribe")
+    _post("music.youtube.com", endpoint, "WEB_REMIX",
+          {"channelIds": [browse_id]}, timeout=15,
+          account_required=True, auth_mode="web")
+    return {"success": True, "subscribed": bool(subscribe)}

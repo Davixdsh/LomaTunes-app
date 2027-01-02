@@ -2,6 +2,8 @@
 //
 
 #include "pch.h"
+#include "../../native/LomaTunesPlayer/AppIdentity.h"
+#include "../../native/LomaTunesPlayer/HotUpdate.h"
 #include "LomaTunesWindows.h"
 
 #include "AutolinkedNativeModules.g.h"
@@ -21,6 +23,7 @@
 #include <shlobj.h>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <cstdio>
 #include <mutex>
 #include <utility>
@@ -35,6 +38,8 @@
 #include "../../native/LomaTunesPython/LomaTunesPythonModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesPlayerModule.h"
 #include "../../native/LomaTunesPlayer/LomaTunesVideoView.h"
+#include "../../native/LomaTunesPlayer/NativeClipEngine.h"
+#include "../../native/LomaTunesPlayer/NativeClipPolicy.h"
 #include "../../native/LomaTunesMiniPlayer/LomaTunesMiniPlayerModule.h"
 #include "../../native/LomaTunesHomeScroll/LomaTunesHomeScrollModule.h"
 
@@ -61,24 +66,55 @@ std::wstring StartupLogPath() {
   }
   std::wstring dir{localAppData};
   CoTaskMemFree(localAppData);
-  dir += L"\\LomaTunes";
+  dir += L"\\" + lomatunes_identity::DataFolderName();
   CreateDirectoryW(dir.c_str(), nullptr);
   dir += L"\\logs";
   CreateDirectoryW(dir.c_str(), nullptr);
   return dir + L"\\startup.log";
 }
-void StartupLog(std::wstring const &message) {
-  std::lock_guard<std::mutex> lock(g_logMutex);
-  std::wstring path = StartupLogPath();
-  if (path.empty()) return;
-  FILE *file = nullptr;
-  if (_wfopen_s(&file, path.c_str(), L"a, ccs=UTF-8") != 0 || !file) return;
-  SYSTEMTIME now{};
-  GetLocalTime(&now);
-  fwprintf(file, L"%04d-%02d-%02d %02d:%02d:%02d.%03d %s\n", now.wYear, now.wMonth,
-           now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds,
-           message.c_str());
-  fclose(file);
+void StartupLog(std::wstring const &message) noexcept {
+  try {
+    std::lock_guard<std::mutex> lock(g_logMutex);
+    std::wstring path = StartupLogPath();
+    if (path.empty()) return;
+    // Rotation: one previous generation at 2 MiB, checked
+    // periodically instead of stating on every line. The log
+    // previously grew without bound for the install's life.
+    static uint64_t bytesSinceCheck = 0;
+    if (bytesSinceCheck > 256 * 1024) {
+      bytesSinceCheck = 0;
+      WIN32_FILE_ATTRIBUTE_DATA data{};
+      if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard,
+                               &data)) {
+        uint64_t size =
+            (static_cast<uint64_t>(data.nFileSizeHigh) << 32) |
+            data.nFileSizeLow;
+        if (lomatunes::native_clip::ShouldRotateLog(size)) {
+          MoveFileExW(path.c_str(), (path + L".1").c_str(),
+                      MOVEFILE_REPLACE_EXISTING);
+        }
+      }
+    }
+    // Single bounded line: embedded CR/LF cannot forge lines.
+    std::wstring line = message;
+    for (auto &c : line) {
+      if (c == L'\r' || c == L'\n') c = L' ';
+    }
+    if (line.size() > 2048) line.resize(2048);
+    FILE *file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"a, ccs=UTF-8") != 0 || !file)
+      return;
+    SYSTEMTIME now{};
+    GetLocalTime(&now);
+    int written = fwprintf(
+        file, L"%04d-%02d-%02d %02d:%02d:%02d.%03d %s\n", now.wYear,
+        now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond,
+        now.wMilliseconds, line.c_str());
+    if (written > 0) bytesSinceCheck += written * 2;
+    fclose(file);
+  } catch (...) {
+    // Logging must never crash startup.
+  }
 }
 } // namespace
 
@@ -94,7 +130,7 @@ void ConfigureAsyncStoragePath() {
   }
   std::wstring dir{localAppData};
   CoTaskMemFree(localAppData);
-  dir += L"\\LomaTunes";
+  dir += L"\\" + lomatunes_identity::DataFolderName();
   CreateDirectoryW(dir.c_str(), nullptr);
   auto properties = winrt::Windows::ApplicationModel::Core::CoreApplication::Properties();
   properties.Insert(L"React-Native-Community-Async-Storage-Database-Path",
@@ -136,9 +172,75 @@ std::atomic<bool> g_toggleQueued{false};
 std::atomic<bool> g_geometryQueued{false};
 std::atomic<bool> g_chromeQueued{false};
 std::atomic<bool> g_restoreQueued{false};
+// Separate from g_restoreQueued: coalescing the bounce-restore
+// with the leave-fullscreen maximize dropped the maximize when
+// the user left fullscreen while a bounce restore was pending.
+std::atomic<bool> g_bounceRestoreQueued{false};
+std::atomic<bool> g_dpiQueued{false};
+// Typed pending fullscreen keys, in press order: F11 toggles,
+// Esc is exit-only. An untyped count turned a queued Esc into
+// a toggle at drain time -- Esc pressed in full screen, then
+// F11 (or anything) leaving first, made the drained Esc
+// re-enter full screen. Esc is revalidated against the
+// presenter when drained, never at press time alone.
+std::mutex g_pendingTogglesMutex;
+std::deque<bool> g_pendingToggles;  // true = Esc, false = F11
+// The same physical press can be reported by more than one
+// own-window path (WH_GETMESSAGE thread hook, window subclass,
+// island child racing a focus change). QueueFullscreenKey
+// dedupes the same key inside this window so one press toggles
+// once; a different key, or the same key after the window, still
+// queues typed in press order. Guarded by g_pendingTogglesMutex.
+lomatunes::native_clip::FullscreenKeyDedupe g_fullscreenKeyDedupe;
+bool QueueFullscreenKey(bool escape, int source);
+// Desired presenter state, updated synchronously at toggle
+// time: reading the async presenter Kind while draining queued
+// keys could toggle twice for one intent (or miss the second
+// of two real presses).
+bool g_fullscreenDesired = false;
+// Pre-F11 window rect + maximised state: leaving fullscreen
+// restores exactly this (a narrow window returns narrow),
+// instead of always maximising.
+RECT g_preFullscreenRect{};
+bool g_preFullscreenMaximized = false;
+bool g_preFullscreenKnown = false;
+bool g_fullscreenDesiredKnown = false;
+DWORD g_uiThreadId = 0;
+HWND g_lastFocusedHwnd = nullptr;
+HMONITOR g_lastMonitor = nullptr;
+ULONGLONG g_lastMouseMoveTick = 0;
+bool g_cursorHiddenByIdle = false;
+// Restore the native cursor + page cursor after idle-hide.
+// Activity arrives from the window subclass AND from the clip
+// clip surface: movement over the
+// island child: activity must
+// update the idle tick and restore the cursor too.
+void RestoreCursorIfHidden() {
+  if (!g_cursorHiddenByIdle) return;
+  g_cursorHiddenByIdle = false;
+  SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+  try {
+    lomatunes::NativeClipEngine::Instance().SetCursorHidden(false);
+  } catch (...) {
+  }
+}
+void NoteMouseActivity() {
+  g_lastMouseMoveTick = GetTickCount64();
+  RestoreCursorIfHidden();
+}
+void DropLastFullscreenKey();
+// Latest WM_DPICHANGED suggested rect: PostToUi coalesces, so a
+// second DPI change while one is queued must replace the rect
+// the queued work applies, never leave the stale first rect.
+std::mutex g_dpiRectMutex;
+RECT g_dpiSuggestedRect{};
 
 void CaptureUiQueue() {
   if (g_uiQueue) return;
+  // Only the UI thread may capture: GetForCurrentThread on a
+  // worker would capture that worker's queue and every later
+  // PostToUi would run window work off the STA.
+  if (g_uiThreadId != 0 && GetCurrentThreadId() != g_uiThreadId) return;
   try {
     g_uiQueue =
         winrt::Microsoft::UI::Dispatching::DispatcherQueue::
@@ -157,13 +259,33 @@ bool PostToUi(std::atomic<bool> &queued, Work &&work) {
       posted = g_uiQueue.TryEnqueue(
           [&queued, work = std::forward<Work>(work)]() mutable {
             queued = false;
-            work();
+            try {
+              work();
+            } catch (...) {
+              StartupLog(L"deferred window work failed; continuing");
+            }
           });
     } catch (...) {
       posted = false;
     }
   }
-  if (!posted) queued = false;
+  if (!posted) {
+    queued = false;
+    // Enqueue failure used to silently drop the bounce-restore
+    // (window stuck at height-1), maximize, re-subclass and DPI
+    // work. On the UI thread itself, running inline is the
+    // same STA and safe; off it, log the loss honestly.
+    if (g_uiThreadId != 0 && GetCurrentThreadId() == g_uiThreadId) {
+      try {
+        work();
+        return true;
+      } catch (...) {
+        StartupLog(L"inline window work failed; continuing");
+        return false;
+      }
+    }
+    StartupLog(L"PostToUi enqueue failed; work dropped");
+  }
   return posted;
 }
 
@@ -260,6 +382,7 @@ void ApplyWindowChrome(winrt::Microsoft::UI::Windowing::AppWindow const &appWind
 // F11 toggles true full screen (borderless presenter) and back to the
 // overlapped window, keeping minimize/maximize/close in windowed mode.
 winrt::Microsoft::UI::Windowing::AppWindow g_appWindow{nullptr};
+HWND g_mainHwnd = nullptr;  // defined here; subclass section below uses it
 
 // Fullscreen must cover the whole monitor, at any aspect ratio and
 // DPI (Davi 0.4.5/0.5.0/0.5.1/0.5.3: grey bands on both sides).
@@ -392,14 +515,34 @@ void FullscreenLateResize(int seq) {
         bounce.Height -= 1;
         g_appWindow.MoveAndResize(bounce);
         StartupLog(L"fullscreen surface bounce height-1");
-        PostToUi(g_restoreQueued, [seq, monitorRect] {
+        PostToUi(g_bounceRestoreQueued, [seq] {
           try {
             using namespace winrt::Microsoft::UI::Windowing;
             if (seq == g_fullscreenSeq && g_appWindow &&
                 g_appWindow.Presenter().Kind() ==
                     AppWindowPresenterKind::FullScreen) {
-              g_appWindow.MoveAndResize(monitorRect);
+              // Recompute at restore time: the captured rect is
+              // stale after a monitor/DPI move mid-bounce.
+              HWND hwnd = winrt::Microsoft::UI::GetWindowFromWindowId(
+                  g_appWindow.Id());
+              HMONITOR monitor =
+                  hwnd ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)
+                       : nullptr;
+              MONITORINFO info{sizeof(MONITORINFO)};
+              if (!monitor || !GetMonitorInfoW(monitor, &info)) return;
+              RECT const &r = info.rcMonitor;
+              g_appWindow.MoveAndResize(
+                  winrt::Windows::Graphics::RectInt32{
+                      static_cast<int32_t>(r.left),
+                      static_cast<int32_t>(r.top),
+                      static_cast<int32_t>(r.right - r.left),
+                      static_cast<int32_t>(r.bottom - r.top)});
               StartupLog(L"fullscreen surface bounce restored");
+              try {
+                lomatunes::NativeClipEngine::Instance()
+                    .SetWindowOccluded(false);
+              } catch (...) {
+              }
               LogWindowGeometry(g_appWindow,
                                 L"fullscreen geometry settled");
             }
@@ -443,6 +586,7 @@ void ScheduleFullscreenSettle() {
           [](winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer const
                  &timer,
              winrt::Windows::Foundation::IInspectable const &) {
+           try {
             using namespace winrt::Microsoft::UI::Windowing;
             if (!g_appWindow ||
                 g_appWindow.Presenter().Kind() !=
@@ -456,6 +600,9 @@ void ScheduleFullscreenSettle() {
               timer.Stop();
               FullscreenLateResize(g_fullscreenSettleSeq);
             }
+           } catch (...) {
+             try { timer.Stop(); } catch (...) {}
+           }
           });
     }
     g_fullscreenSettleTicks = 0;
@@ -480,12 +627,18 @@ void ToggleFullscreen() {
     StartupLog(L"fullscreen key received but no app window; ignored");
     return;
   }
+  bool wasFullscreen = false;
   try {
     using namespace winrt::Microsoft::UI::Windowing;
     ++g_fullscreenSeq;
     g_lastGeometryLog.clear();
-    bool const wasFullscreen =
-        g_appWindow.Presenter().Kind() == AppWindowPresenterKind::FullScreen;
+    wasFullscreen =
+        g_fullscreenDesiredKnown
+            ? g_fullscreenDesired
+            : g_appWindow.Presenter().Kind() ==
+                  AppWindowPresenterKind::FullScreen;
+    g_fullscreenDesired = !wasFullscreen;
+    g_fullscreenDesiredKnown = true;
     StartupLog(std::wstring(L"fullscreen key received presenterBefore=") +
                (wasFullscreen ? L"fullscreen" : L"overlapped"));
     if (wasFullscreen) {
@@ -497,18 +650,65 @@ void ToggleFullscreen() {
           if (g_appWindow &&
               g_appWindow.Presenter().Kind() !=
                   AppWindowPresenterKind::FullScreen) {
-            if (auto overlapped =
-                    g_appWindow.Presenter().try_as<OverlappedPresenter>()) {
+            if (g_preFullscreenKnown && g_preFullscreenMaximized) {
+              if (auto overlapped =
+                      g_appWindow.Presenter()
+                          .try_as<OverlappedPresenter>()) {
+                overlapped.Maximize();
+              }
+            } else if (g_preFullscreenKnown) {
+              g_appWindow.MoveAndResize(
+                  winrt::Windows::Graphics::RectInt32{
+                      static_cast<int32_t>(g_preFullscreenRect.left),
+                      static_cast<int32_t>(g_preFullscreenRect.top),
+                      static_cast<int32_t>(g_preFullscreenRect.right -
+                                           g_preFullscreenRect.left),
+                      static_cast<int32_t>(g_preFullscreenRect.bottom -
+                                           g_preFullscreenRect.top)});
+            } else if (auto overlapped =
+                           g_appWindow.Presenter()
+                               .try_as<OverlappedPresenter>()) {
               overlapped.Maximize();
+            }
+            // Island revalidates at the restored size (ack
+            // was invalidated by the layout change).
+            try {
+              lomatunes::NativeClipEngine::Instance()
+                  .SetWindowOccluded(false);
+            } catch (...) {
             }
             ApplyWindowChrome(g_appWindow);
             LogWindowGeometry(g_appWindow, L"window geometry");
+          }
+          // Presenter switches drop keyboard focus to nowhere;
+          // without this F11/Esc stop reaching the window.
+          HWND focusTarget = g_lastFocusedHwnd &&
+                                     IsWindow(g_lastFocusedHwnd)
+                                 ? g_lastFocusedHwnd
+                                 : g_mainHwnd;
+          if (HWND hwnd = focusTarget
+                              ? focusTarget
+                              : winrt::Microsoft::UI::
+                                    GetWindowFromWindowId(
+                                        g_appWindow.Id())) {
+            SetForegroundWindow(g_mainHwnd ? g_mainHwnd : hwnd);
+            SetFocus(hwnd);
           }
         } catch (...) {
         }
       });
     } else {
+      // Capture the exact pre-F11 rect/state first.
+      if (g_mainHwnd && GetWindowRect(g_mainHwnd,
+                                      &g_preFullscreenRect)) {
+        g_preFullscreenMaximized = IsZoomed(g_mainHwnd) != FALSE;
+        g_preFullscreenKnown = true;
+      }
       g_appWindow.SetPresenter(AppWindowPresenterKind::FullScreen);
+      if (g_mainHwnd) {
+        SetForegroundWindow(g_mainHwnd);
+        SetFocus(g_mainHwnd);
+      }
       ScheduleFullscreenSettle();
       PostToUi(g_chromeQueued, [] {
         if (g_appWindow) ApplyWindowChrome(g_appWindow);
@@ -521,18 +721,122 @@ void ToggleFullscreen() {
                     : L"overlapped"));
     LogWindowGeometry(g_appWindow, L"fullscreen geometry");
   } catch (winrt::hresult_error const &error) {
+    // SetPresenter failed: desired was already flipped, and no
+    // Changed event will correct it -- revert to the actual
+    // presenter so the next F11/Esc toggles the right way.
+    try {
+      using namespace winrt::Microsoft::UI::Windowing;
+      g_fullscreenDesired =
+          g_appWindow && g_appWindow.Presenter().Kind() ==
+                             AppWindowPresenterKind::FullScreen;
+    } catch (...) {
+      g_fullscreenDesired = wasFullscreen;
+    }
+    g_fullscreenDesiredKnown = true;
     StartupLog(L"fullscreen toggle FAILED hr=0x" +
                std::to_wstring(
                    static_cast<unsigned long>(error.code().value)));
   } catch (...) {
+    try {
+      using namespace winrt::Microsoft::UI::Windowing;
+      g_fullscreenDesired =
+          g_appWindow && g_appWindow.Presenter().Kind() ==
+                             AppWindowPresenterKind::FullScreen;
+    } catch (...) {
+      g_fullscreenDesired = wasFullscreen;
+    }
+    g_fullscreenDesiredKnown = true;
     StartupLog(L"fullscreen toggle FAILED unknown");
   }
 }
 
 
-// Own-window subclass only. A WH_KEYBOARD_LL global hook runs on
-// this UI thread for every key system-wide; if video/layout work
-// saturates it, keyboard input and the shell appear frozen.
+// Returns false only for a duplicate report of the press just
+// queued (same key inside the dedupe window): that press is
+// already queued or draining, so the caller still consumes the
+// key but must not queue or drop anything.
+bool QueueFullscreenKey(bool escape, int source) {
+  std::lock_guard lock(g_pendingTogglesMutex);
+  if (!g_fullscreenKeyDedupe.Accept(
+          escape, source,
+          static_cast<int64_t>(GetTickCount64()))) {
+    return false;
+  }
+  g_pendingToggles.push_back(escape);
+  return true;
+}
+
+// Key-up on any own-window path releases the dedupe mark into
+// a tombstone: a same-source fast second tap queues even inside
+// the dedupe window, while a late duplicate report of the first
+// press from a different path, arriving after the key-up but
+// inside the window, is still deduped instead of toggling twice.
+void ReleaseFullscreenKey(bool escape) {
+  std::lock_guard lock(g_pendingTogglesMutex);
+  g_fullscreenKeyDedupe.Release(escape);
+}
+
+bool DequeueFullscreenKey(bool &escape) {
+  std::lock_guard lock(g_pendingTogglesMutex);
+  if (g_pendingToggles.empty()) return false;
+  escape = g_pendingToggles.front();
+  g_pendingToggles.pop_front();
+  return true;
+}
+
+// Posting the drain failed: drop the press just queued (the
+// back), never an older press still waiting its turn. Clearing
+// the dedupe mark lets a second report of that same press (the
+// subclass after the thread hook, or vice versa) queue it for
+// real instead of being deduped away.
+void DropLastFullscreenKey() {
+  std::lock_guard lock(g_pendingTogglesMutex);
+  if (g_pendingToggles.empty()) return;
+  g_pendingToggles.pop_back();
+  g_fullscreenKeyDedupe.Invalidate();
+}
+
+void DrainPendingToggles() {
+  bool escape = false;
+  while (DequeueFullscreenKey(escape)) {
+    if (escape) {
+      // Exit-only, revalidated now: if full screen was already
+      // left (queued F11 ahead of this Esc, presenter switch),
+      // the Esc is spent -- it must never toggle back in.
+      using namespace winrt::Microsoft::UI::Windowing;
+      bool const fullscreen =
+          g_fullscreenDesiredKnown
+              ? g_fullscreenDesired
+              : g_appWindow &&
+                    g_appWindow.Presenter().Kind() ==
+                        AppWindowPresenterKind::FullScreen;
+      if (!fullscreen) {
+        continue;
+      }
+    }
+    ToggleFullscreen();
+  }
+}
+
+// One entry for every own-window path (thread hook, subclass,
+// island child): queue typed, post the deferred drain, consume
+// the key. A duplicate report is consumed too (its press is
+// already queued); only a failed post leaves the key unconsumed.
+bool HandleFullscreenKey(bool escape, int source = 0) {
+  if (!QueueFullscreenKey(escape, source)) return true;
+  if (PostToUi(g_toggleQueued, [] { DrainPendingToggles(); }))
+    return true;
+  DropLastFullscreenKey();
+  return false;
+}
+
+// Own-window paths only: subclass tree + WH_GETMESSAGE hook on
+// this UI thread (below). A
+// WH_KEYBOARD_LL global hook runs on this UI thread for every
+// key system-wide; if video/layout work saturates it, keyboard
+// input and the shell appear frozen. The thread hook only sees
+// messages already queued for this thread, so it cannot stall
+// other apps' input.
 //
 // The subclass must cover the whole own window TREE, not just the
 // top-level HWND: keyboard focus lives in the React Native island
@@ -543,24 +847,26 @@ void ToggleFullscreen() {
 // nem entra"). Descendants are (re)subclassed when a child is
 // created (WM_PARENTNOTIFY), when the window activates, and on
 // visibility/presenter changes, coalesced on the dispatcher.
-// Windows owned by other processes (WebView2) simply refuse the
+// Foreign windows simply refuse the
 // subclass and are skipped. The same tree coverage is what lets
 // the Home wheel routing see ticks over the island.
-HWND g_mainHwnd = nullptr;
 std::atomic<bool> g_subclassQueued{false};
 LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
                                     LPARAM lParam, UINT_PTR subclassId,
                                     DWORD_PTR);
 
+// Unique subclass id ('LOMA'): id 1 collided with RNW's own
+// subclassing on the same windows.
+constexpr UINT_PTR kLomaSubclassId = 0x4C4F4D41;
 void SubclassWindowTree(HWND root) {
   if (!root) return;
-  SetWindowSubclass(root, WindowSubclassProc, 1, 0);
+  if (!SetWindowSubclass(root, WindowSubclassProc, kLomaSubclassId, 0)) {
+    StartupLog(L"window subclass failed on main window");
+  }
   EnumChildWindows(
       root,
       [](HWND child, LPARAM) -> BOOL {
-        // Same proc + id replaces in place: re-subclassing an
-        // already covered window is a no-op, never a second layer.
-        SetWindowSubclass(child, WindowSubclassProc, 1, 0);
+        SetWindowSubclass(child, WindowSubclassProc, kLomaSubclassId, 0);
         return TRUE;
       },
       0);
@@ -594,7 +900,142 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
   if (message == WM_ACTIVATE && LOWORD(wParam) != WA_INACTIVE) {
     QueueSubclassWindowTree();
   }
-  if (message == WM_KEYDOWN && g_appWindow && oursForeground &&
+  if (message == WM_SETFOCUS) {
+    g_lastFocusedHwnd = hwnd;
+  }
+  if (message == WM_MOUSEMOVE && root == g_mainHwnd) {
+    ULONGLONG const now = GetTickCount64();
+    if (now - g_lastMouseMoveTick >= 200) {
+      NoteMouseActivity();
+      // Movement feeds only the cursor idle tick; the HUD
+      // wakes on click (WM_LBUTTONDOWN below), never move.
+      try {
+        lomatunes::NativeClipEngine::Instance().ReportMouseActivity();
+      } catch (...) {
+      }
+    }
+  }
+  if ((message == WM_LBUTTONDOWN || message == WM_POINTERDOWN) &&
+      root == g_mainHwnd) {
+    // Stationary click over the clip/HUD: wake the HUD.
+    // Movement above deliberately does not. WM_POINTERDOWN
+    // is the message WinUI/RNW Composition islands actually
+    // receive; legacy WM_LBUTTONDOWN alone never arrived
+    // over the clip island (CI 0.4.142 centre-click gate and
+    // Davi 0.4.145: no pointer-down log, HUD never woke).
+    NoteMouseActivity();
+    try {
+      lomatunes::NativeClipEngine::Instance().ReportPointerDown(
+          message == WM_POINTERDOWN ? "pointer" : "mouse");
+    } catch (...) {
+    }
+  }
+  if (message == WM_SETCURSOR && root == g_mainHwnd &&
+      g_cursorHiddenByIdle) {
+    SetCursor(nullptr);
+    return TRUE;
+  }
+  if (message == WM_SIZE && hwnd == g_mainHwnd) {
+    if (wParam == SIZE_MINIMIZED) {
+      try {
+        lomatunes::NativeClipEngine::Instance().SetWindowOccluded(true);
+      } catch (...) {
+      }
+    } else if (wParam == SIZE_RESTORED || wParam == SIZE_MAXIMIZED) {
+      try {
+        lomatunes::NativeClipEngine::Instance().SetWindowOccluded(false);
+      } catch (...) {
+      }
+      QueueSubclassWindowTree();
+    }
+  }
+  if ((message == WM_DISPLAYCHANGE || message == WM_SETTINGCHANGE) &&
+      hwnd == g_mainHwnd) {
+    // Monitor change in fullscreen without a DPI change never
+    // re-ran the settle observer.
+    PostToUi(g_geometryQueued, [] {
+      using namespace winrt::Microsoft::UI::Windowing;
+      if (g_appWindow &&
+          g_appWindow.Presenter().Kind() ==
+              AppWindowPresenterKind::FullScreen) {
+        ++g_fullscreenSeq;
+        g_lastGeometryLog.clear();
+        ScheduleFullscreenSettle();
+      }
+      if (g_appWindow) LogWindowGeometry(g_appWindow, L"display geometry");
+    });
+  }
+  if (message == WM_WINDOWPOSCHANGED && hwnd == g_mainHwnd &&
+      oursForeground) {
+    HMONITOR monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (monitor && g_lastMonitor && monitor != g_lastMonitor) {
+      PostToUi(g_geometryQueued, [] {
+        using namespace winrt::Microsoft::UI::Windowing;
+        if (g_appWindow &&
+            g_appWindow.Presenter().Kind() ==
+                AppWindowPresenterKind::FullScreen) {
+          ++g_fullscreenSeq;
+          g_lastGeometryLog.clear();
+          ScheduleFullscreenSettle();
+        }
+      });
+    }
+    if (monitor) g_lastMonitor = monitor;
+  }
+  if (message == WM_DPICHANGED && hwnd == g_mainHwnd) {
+    // DPI change (monitor move / scale change): in fullscreen
+    // re-run the settle observer so the surface resettles to the
+    // new monitor rect; windowed, apply the suggested rect.
+    // Deferred + coalesced like all geometry work here.
+    RECT suggested{};
+    if (lParam) suggested = *reinterpret_cast<RECT const*>(lParam);
+    {
+      std::lock_guard lock(g_dpiRectMutex);
+      g_dpiSuggestedRect = suggested;
+    }
+    PostToUi(g_dpiQueued, [] {
+      RECT suggested{};
+      {
+        std::lock_guard lock(g_dpiRectMutex);
+        suggested = g_dpiSuggestedRect;
+      }
+      try {
+        using namespace winrt::Microsoft::UI::Windowing;
+        if (!g_appWindow) return;
+        if (g_appWindow.Presenter().Kind() ==
+            AppWindowPresenterKind::FullScreen) {
+          ++g_fullscreenSeq;
+          g_lastGeometryLog.clear();
+          ScheduleFullscreenSettle();
+        } else if (g_mainHwnd && IsZoomed(g_mainHwnd)) {
+          // Maximized: applying the suggested rect un-maximized
+          // the window. Re-maximize on the new monitor instead.
+          if (auto overlapped =
+                  g_appWindow.Presenter().try_as<OverlappedPresenter>()) {
+            overlapped.Maximize();
+          }
+        } else if (suggested.right > suggested.left &&
+                   suggested.bottom > suggested.top) {
+          g_appWindow.MoveAndResize(winrt::Windows::Graphics::RectInt32{
+              static_cast<int32_t>(suggested.left),
+              static_cast<int32_t>(suggested.top),
+              static_cast<int32_t>(suggested.right - suggested.left),
+              static_cast<int32_t>(suggested.bottom - suggested.top)});
+        }
+        ApplyWindowChrome(g_appWindow);
+        QueueSubclassWindowTree();
+      } catch (...) {
+      }
+    });
+  }
+  if ((message == WM_KEYUP ||
+       (message == WM_SYSKEYUP && wParam == VK_F11)) &&
+      (wParam == VK_F11 || wParam == VK_ESCAPE)) {
+    ReleaseFullscreenKey(wParam == VK_ESCAPE);
+  }
+  if ((message == WM_KEYDOWN ||
+       (message == WM_SYSKEYDOWN && wParam == VK_F11)) &&
+      g_appWindow && oursForeground &&
       !(lParam & (1LL << 30))) {  // ignore key auto-repeat
     using namespace winrt::Microsoft::UI::Windowing;
     bool const isFullscreen =
@@ -602,7 +1043,10 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
     // F11 toggles; Esc only leaves full screen (in windowed mode it
     // keeps its JS meaning: close modal / go back).
     if (wParam == VK_F11 || (wParam == VK_ESCAPE && isFullscreen)) {
-      if (PostToUi(g_toggleQueued, [] { ToggleFullscreen(); })) return 0;
+      // Presses queue typed in order (Esc stays exit-only when
+      // drained); only a duplicate report of the same press
+      // inside the dedupe window is dropped, in QueueFullscreenKey.
+      if (HandleFullscreenKey(wParam == VK_ESCAPE, 1)) return 0;
     }
   }
   // Home wheel routing: RNW ships as precompiled NuGet packages,
@@ -630,7 +1074,7 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
       if (lomatunes::home_scroll::ForwardWheel(payload)) return 0;
     }
   }
-  if (message == WM_ERASEBKGND && root == g_mainHwnd) {
+  if (message == WM_ERASEBKGND && hwnd == g_mainHwnd) {
     // Erase dark to the edges: any client area the RN surface has
     // not covered yet (presenter switch, surface lagging the
     // monitor rect) must paint the app background #121212, never
@@ -648,6 +1092,77 @@ LRESULT CALLBACK WindowSubclassProc(HWND hwnd, UINT message, WPARAM wParam,
   }
   return DefSubclassProc(hwnd, message, wParam, lParam);
 }
+
+// WH_GETMESSAGE on this UI thread only (dwThreadId =
+// GetCurrentThreadId(), never a global hook): sees key messages
+// queued for any window on this thread before dispatch, so F11
+// still lands when keyboard focus sits in an island child the
+// subclass tree has not covered yet (created/recreated around a
+// presenter switch, or refusing the subclass). It complements,
+// never replaces, the other paths: the subclass still catches
+// SendMessage-delivered keys (the hook only sees queued ones)
+// and owns wheel/erase/DPI.
+// covers focus in the clip's other process. A handled press is
+// consumed (WM_NULL) so Esc cannot also reach JS and close a
+// modal while leaving full screen; windowed Esc is untouched
+// and keeps its JS meaning.
+HHOOK g_getMessageHook = nullptr;
+
+LRESULT CALLBACK GetMessageHookProc(int code, WPARAM wParam,
+                                    LPARAM lParam) {
+  if (code >= 0 && wParam == PM_REMOVE && lParam && g_appWindow) {
+    try {
+      MSG *msg = reinterpret_cast<MSG *>(lParam);
+      if ((msg->message == WM_KEYUP ||
+           (msg->message == WM_SYSKEYUP && msg->wParam == VK_F11)) &&
+          (msg->wParam == VK_F11 || msg->wParam == VK_ESCAPE)) {
+        ReleaseFullscreenKey(msg->wParam == VK_ESCAPE);
+      }
+      if ((msg->message == WM_LBUTTONDOWN ||
+           msg->message == WM_POINTERDOWN) && msg->hwnd) {
+        // Click over the clip island: the island child HWND
+        // may not be subclassed yet, but every message for
+        // this UI thread passes here. Wake the HUD on click
+        // only; never consume the click.
+        HWND const root = GetAncestor(msg->hwnd, GA_ROOT);
+        if (root && root == g_mainHwnd) {
+          try {
+            lomatunes::NativeClipEngine::Instance()
+                .ReportPointerDown(
+                    msg->message == WM_POINTERDOWN ? "pointer"
+                                                   : "mouse");
+          } catch (...) {
+          }
+        }
+      }
+      if ((msg->message == WM_KEYDOWN ||
+           (msg->message == WM_SYSKEYDOWN && msg->wParam == VK_F11)) &&
+          !(msg->lParam & (1LL << 30)) &&  // ignore auto-repeat
+          (msg->wParam == VK_F11 || msg->wParam == VK_ESCAPE)) {
+        HWND const root =
+            msg->hwnd ? GetAncestor(msg->hwnd, GA_ROOT) : nullptr;
+        bool const oursForeground =
+            root && root == g_mainHwnd &&
+            GetForegroundWindow() == root && IsWindowVisible(root) &&
+            !IsIconic(root);
+        if (oursForeground) {
+          using namespace winrt::Microsoft::UI::Windowing;
+          bool const escape = msg->wParam == VK_ESCAPE;
+          bool const isFullscreen =
+              g_appWindow.Presenter().Kind() ==
+              AppWindowPresenterKind::FullScreen;
+          if ((!escape || isFullscreen) && HandleFullscreenKey(escape, 2)) {
+            msg->message = WM_NULL;
+            msg->wParam = 0;
+            msg->lParam = 0;
+          }
+        }
+      }
+    } catch (...) {
+    }
+  }
+  return CallNextHookEx(g_getMessageHook, code, wParam, lParam);
+}
 } // namespace
 
 // The entry point of the Win32 application
@@ -660,6 +1175,7 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   StartupLog(L"BUNDLE macro: NOT defined (Metro dev server expected)");
 #endif
   g_instance = instance;
+  g_uiThreadId = GetCurrentThreadId();
   // Per-monitor DPI awareness must be set before ANY window exists
   // and before the Bootstrapper can set a lesser awareness: there is
   // no manifest declaring it, and SetProcessDpiAwarenessContext
@@ -678,7 +1194,26 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
   // SMTC volume flyout ("LomaTunes.exe"). The installer stamps the same
   // ID on the Start Menu/desktop shortcuts so Windows resolves the app
   // name and icon from them.
-  SetCurrentProcessExplicitAppUserModelID(L"ThisIsLoma.LomaTunes");
+  SetCurrentProcessExplicitAppUserModelID(lomatunes_identity::AppUserModelId());
+  // Explicit for BOTH identities: the main app used to inherit
+  // whatever the parent process had set, so a Testing value in
+  // the environment sent main's Python data into the Testing
+  // folder (and a stale version display with it).
+  SetEnvironmentVariableW(L"LOMATUNES_DATA_DIR_NAME",
+                          lomatunes_identity::DataFolderName().c_str());
+  if (lomatunes_identity::IsTesting()) {
+    // Real installed version, never a hardcoded literal: the
+    // installer stamps it in native-fingerprint.json. Absent
+    // file clears the variable instead of inventing one (or
+    // inheriting a stale one).
+    std::wstring versionDisplay =
+        lomatunes_identity::InstalledVersionDisplay();
+    SetEnvironmentVariableW(
+        L"LOMATUNES_APP_VERSION_DISPLAY",
+        versionDisplay.empty() ? nullptr : versionDisplay.c_str());
+  } else {
+    SetEnvironmentVariableW(L"LOMATUNES_APP_VERSION_DISPLAY", nullptr);
+  }
   winrt::init_apartment(winrt::apartment_type::single_threaded);
 
   // Join the Windows App SDK Framework package (1.8) to this process.
@@ -700,10 +1235,13 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   ConfigureAsyncStoragePath();
 
-  // Find the path hosting the app exe file
-  WCHAR appDirectory[MAX_PATH];
-  GetModuleFileNameW(NULL, appDirectory, MAX_PATH);
-  PathCchRemoveFileSpec(appDirectory, MAX_PATH);
+  // Find the path hosting the app exe file (long-path safe).
+  std::wstring appDirectoryWide = lomatunes_identity::ModulePath();
+  auto appSlash = appDirectoryWide.find_last_of(L"\\/");
+  if (appSlash != std::wstring::npos) {
+    appDirectoryWide.resize(appSlash);
+  }
+  std::wstring const& appDirectory = appDirectoryWide;
 
   // Create a ReactNativeWin32App with the ReactNativeAppBuilder
   auto reactNativeWin32App{winrt::Microsoft::ReactNative::ReactNativeAppBuilder().Build()};
@@ -717,7 +1255,17 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
     // When loading the JS bundle from a file (not Metro):
   // Set the path (on disk) where the .bundle file is located
-  settings.BundleRootPath(std::wstring(L"file://").append(appDirectory).append(L"\\Bundle\\").c_str());
+  // Hot update (Testing only): an applied update under
+  // %LOCALAPPDATA%\LomaTunes Testing\hotupdate\current replaces the
+  // installed bundle; the boot guard inside rolls back an update that
+  // never acked a successful start. Main always loads the bundle
+  // shipped in the installer.
+  std::wstring hotUpdateLog;
+  std::wstring bundleRoot =
+      lomatunes_hotupdate::PrepareBundleRoot(appDirectory, hotUpdateLog);
+  if (!hotUpdateLog.empty()) StartupLog(hotUpdateLog);
+  settings.BundleRootPath(
+      std::wstring(L"file://").append(bundleRoot).c_str());
 
   // Set the name of the bundle file (without the .bundle extension)
   settings.JavaScriptBundleFile(L"index.windows");
@@ -779,9 +1327,11 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
 
   // Get the AppWindow so we can configure its initial title and size
   auto appWindow{reactNativeWin32App.AppWindow()};
-  appWindow.Title(L"LomaTunes");
+  appWindow.Title(lomatunes_identity::DisplayTitle());
   g_appWindow = appWindow;
   CaptureUiQueue();
+  // No clip page: F11/Esc and mouse arrive through the
+  // window subclass/hook only (native clip surface).
   // Re-apply the chrome after Start() actually shows the window and on
   // every presenter change (F11 full screen <-> maximized), so neither
   // the initial show nor a presenter switch can bring back the white
@@ -812,11 +1362,28 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
         }
         if (args.DidPresenterChange()) {
           using namespace winrt::Microsoft::UI::Windowing;
-          if (sender.Presenter().Kind() ==
-              AppWindowPresenterKind::FullScreen) {
+          bool const fullscreen =
+              sender.Presenter().Kind() ==
+              AppWindowPresenterKind::FullScreen;
+          g_fullscreenDesired = fullscreen;
+          g_fullscreenDesiredKnown = true;
+          if (fullscreen) {
             ScheduleFullscreenSettle();
           } else {
             StopFullscreenSettle();
+          }
+        }
+        if (args.DidPositionChange()) {
+          // Monitor move in fullscreen (no DPI change): settle
+          // again so the surface covers the new monitor.
+          using namespace winrt::Microsoft::UI::Windowing;
+          if (sender.Presenter().Kind() ==
+              AppWindowPresenterKind::FullScreen) {
+            PostToUi(g_geometryQueued, [] {
+              ++g_fullscreenSeq;
+              g_lastGeometryLog.clear();
+              ScheduleFullscreenSettle();
+            });
           }
         }
       });
@@ -835,13 +1402,69 @@ _Use_decl_annotations_ int CALLBACK WinMain(HINSTANCE instance, HINSTANCE, PSTR 
     g_mainHwnd = hwnd;
     SubclassWindowTree(hwnd);
   }
+  // Own UI thread only: GetCurrentThreadId() here is the thread
+  // that runs the message loop in Start() below.
+  g_getMessageHook = SetWindowsHookExW(WH_GETMESSAGE, GetMessageHookProc,
+                                       nullptr, GetCurrentThreadId());
+  StartupLog(std::wstring(L"WH_GETMESSAGE thread hook installed=") +
+             (g_getMessageHook ? L"yes"
+                               : L"NO error=" +
+                                     std::to_wstring(GetLastError())));
 
   // Get the ReactViewOptions so we can set the initial RN component to load
   auto viewOptions{reactNativeWin32App.ReactViewOptions()};
   viewOptions.ComponentName(L"LomaTunesWindows");
 
+  // Cursor idle hide while a clip plays in fullscreen:
+  // movement restores the cursor; 3s idle hides it.
+  winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer cursorTimer{
+      nullptr};
+  try {
+    CaptureUiQueue();
+    if (g_uiQueue) {
+      cursorTimer = g_uiQueue.CreateTimer();
+      cursorTimer.Interval(std::chrono::milliseconds(500));
+      cursorTimer.IsRepeating(true);
+      cursorTimer.Tick(
+          [](winrt::Microsoft::UI::Dispatching::DispatcherQueueTimer const&,
+             winrt::Windows::Foundation::IInspectable const&) {
+            try {
+              using namespace winrt::Microsoft::UI::Windowing;
+              bool const fullscreen =
+                  g_appWindow &&
+                  g_appWindow.Presenter().Kind() ==
+                      AppWindowPresenterKind::FullScreen;
+              bool const clipActive =
+                  lomatunes::NativeClipEngine::Instance().State().active;
+              ULONGLONG const now = GetTickCount64();
+              if (!fullscreen || !clipActive) {
+                // Leaving fullscreen / clip end must not leave
+                // the cursor hidden in windowed mode.
+                RestoreCursorIfHidden();
+              } else if (!g_cursorHiddenByIdle &&
+                         g_lastMouseMoveTick != 0 &&
+                         now - g_lastMouseMoveTick > 3000) {
+                g_cursorHiddenByIdle = true;
+                lomatunes::NativeClipEngine::Instance().SetCursorHidden(
+                    true);
+              }
+            } catch (...) {
+            }
+          });
+      cursorTimer.Start();
+    }
+  } catch (...) {
+  }
   StartupLog(L"starting ReactNativeWin32App");
   reactNativeWin32App.Start();
+  try {
+    if (cursorTimer) cursorTimer.Stop();
+  } catch (...) {
+  }
+  if (g_getMessageHook) {
+    UnhookWindowsHookEx(g_getMessageHook);
+    g_getMessageHook = nullptr;
+  }
   // Close (X) from any presenter: stop deferred window work before
   // the app window and dispatcher go away.
   StopFullscreenSettle();

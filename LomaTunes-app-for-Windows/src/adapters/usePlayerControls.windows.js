@@ -19,7 +19,7 @@ const HUD_TIMEOUT_MS = 3500;
  *     controls are shown, so a native-driver hiccup cannot leave an
  *     invisible-but-mounted control tree over the blurred artwork.
  */
-export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying }) {
+export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying, playerSettingsMenuVisibleRef }) {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const [showMusicPreferences, setShowMusicPreferences] = useState(false);
@@ -40,19 +40,20 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   }, []);
 
   const hideControls = useCallback((expected) => {
+    if (!controlsVisibleRef.current) return;
     const session = getPlayerSession();
     const reallyPlaying = session.state === 'playing' && !session.error;
     const advanced = !expected ||
       (session.generation === expected.generation &&
        session.positionMs >= expected.positionMs + 500);
     if (isLoadingRef.current || !reallyPlaying || !advanced ||
-        showMusicPreferencesRef.current || showAddToPlaylistRef.current) {
+        showMusicPreferencesRef.current || showAddToPlaylistRef.current || playerSettingsMenuVisibleRef?.current) {
       // Loading, paused, buffering, error and a stalled "playing" state all
       // keep the shared Android controls reachable. Re-check shortly while
       // the shared screen still believes playback is active; this is one
       // 1s timer, not status polling.
       if (currentTrackRef.current && isPlayingRef.current &&
-          !showMusicPreferencesRef.current && !showAddToPlaylistRef.current) {
+          !showMusicPreferencesRef.current && !showAddToPlaylistRef.current && !playerSettingsMenuVisibleRef?.current) {
         clearControlsTimer();
         const nextExpected = expected && session.generation !== expected.generation
           ? {generation: session.generation, positionMs: session.positionMs}
@@ -67,6 +68,14 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
       duration: 180,
       useNativeDriver: false,
     }).start(({ finished }) => {
+      if (playerSettingsMenuVisibleRef?.current) {
+        // The menu opened during the fade: the HUD stays, and
+        // lyrics must not turn on behind the menu.
+        controlsVisibleRef.current = true;
+        hudOpacity.setValue(1);
+        setControlsVisible(true);
+        return;
+      }
       if (finished && !controlsVisibleRef.current) {
         setControlsVisible(false);
         const showLyrics = mediaTypeRef.current !== 'video';
@@ -84,7 +93,8 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
 
   const restartControlsTimer = useCallback(() => {
     clearControlsTimer();
-    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
+    if (!controlsVisibleRef.current) return; // lyrics mode: promotion never re-arms HUD
+    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current || playerSettingsMenuVisibleRef?.current) return;
     const session = getPlayerSession();
     const expected = {generation: session.generation, positionMs: session.positionMs};
     controlsTimerRef.current = setTimeout(() => hideControls(expected), HUD_TIMEOUT_MS);

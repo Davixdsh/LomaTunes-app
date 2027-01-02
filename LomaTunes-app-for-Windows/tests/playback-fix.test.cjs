@@ -118,7 +118,7 @@ test('adapter: no 250ms polling, loading first, timeout, timers stop', () => {
   const src = read('src/adapters/expo-av.windows.js');
   assert.ok(!src.includes('}, 250)'), 'redundant 250ms polling must be gone');
   assert.ok(src.includes('eventBridgeSubscribed'));
-  assert.ok(src.includes('}, 1000)'), 'fallback poll only, at 1s');
+  assert.ok(src.includes('clampProgressUpdateIntervalMillis(requestedIntervalMs, 1000)'), 'fallback poll only, requested interval else 1s');
   assert.ok(src.includes('dispatch(loadingStatus('));
   assert.ok(src.includes('PLAYER_LOAD_TIMEOUT'));
   assert.ok(src.includes('stopPolling()'));
@@ -126,8 +126,8 @@ test('adapter: no 250ms polling, loading first, timeout, timers stop', () => {
 });
 
 test('metro redirects streamMetadata to the windows adapter', () => {
-  const metro = read('metro.config.js');
-  assert.ok(metro.includes('utils\\/streamMetadata'));
+  const metro = read('metro-resolver.cjs');
+  assert.ok(metro.includes('src/utils/streamMetadata.js'));
   assert.ok(metro.includes('streamMetadata.windows.js'));
 });
 
@@ -199,14 +199,14 @@ test('adapter: stale handle cannot drive the single native engine', () => {
   const unload = src.slice(src.indexOf('async unloadAsync()'));
   assert.ok(unload.indexOf('isCurrent') < unload.indexOf("call('unload')"),
     'stale unload returns before the native unload');
-  assert.ok(!src.includes('owner = this;\n    return this.command'),
+  assert.ok(!/owner = this;\r?\n    return this\.command/.test(src),
     'stale playAsync must not reclaim ownership');
 });
 
 
 test('finish is one-shot: adapter dedupes, native play-after-end never restarts', () => {
   const adapter = read('src/adapters/expo-av.windows.js');
-  assert.match(adapter, /lastFinishedGeneration/);
+  assert.match(adapter, /createStatusDispatchGate/);
   const engine = read('native/LomaTunesPlayer/PlayerEngine.cpp');
   assert.match(engine, /m_endedGeneration/);
   assert.match(engine, /EmitStatus\(true\); \/\/ re-report the end/);

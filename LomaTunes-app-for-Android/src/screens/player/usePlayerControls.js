@@ -14,7 +14,7 @@ const HUD_TIMEOUT_MS = 3500;
  * and controlsVisibleRef). It receives only stable refs and the isPlaying
  * value, so the callbacks keep the same identity/dependencies as the original.
  */
-export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying }) {
+export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentTrackRef, isPlayingRef, isPlaying, playerSettingsMenuVisibleRef }) {
   const [controlsVisible, setControlsVisible] = useState(true);
   const [showAddToPlaylist, setShowAddToPlaylist] = useState(false);
   const [showMusicPreferences, setShowMusicPreferences] = useState(false);
@@ -35,13 +35,22 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
   }, []);
 
   const hideControls = useCallback(() => {
-    if (isLoadingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
+    if (!controlsVisibleRef.current) return;
+    if (isLoadingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current || playerSettingsMenuVisibleRef?.current) return;
     controlsVisibleRef.current = false;
     Animated.timing(hudOpacity, {
       toValue: 0,
       duration: 180,
       useNativeDriver: true,
     }).start(({ finished }) => {
+      if (playerSettingsMenuVisibleRef?.current) {
+        // The menu opened during the fade: the HUD stays, and
+        // lyrics must not turn on behind the menu.
+        controlsVisibleRef.current = true;
+        hudOpacity.setValue(1);
+        setControlsVisible(true);
+        return;
+      }
       if (finished && !controlsVisibleRef.current) {
         setControlsVisible(false);
         const showLyrics = mediaTypeRef.current !== 'video';
@@ -54,7 +63,8 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
 
   const restartControlsTimer = useCallback(() => {
     clearControlsTimer();
-    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current) return;
+    if (!controlsVisibleRef.current) return; // lyrics mode: promotion never re-arms HUD
+    if (!currentTrackRef.current || !isPlayingRef.current || showMusicPreferencesRef.current || showAddToPlaylistRef.current || playerSettingsMenuVisibleRef?.current) return;
     controlsTimerRef.current = setTimeout(hideControls, HUD_TIMEOUT_MS);
   }, [clearControlsTimer, hideControls]);
 
@@ -87,6 +97,11 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
     // The layout shift when lyrics/controls swap can fire a scroll
     // event by itself; that is not the user exploring.
     if (source === 'scroll' && Date.now() - visibilityChangedAtRef.current < 800) return;
+    // Focus landing is not the user waking the HUD: when controls
+    // hide, focus falls onto the lyrics panel / artist link, whose
+    // onFocus used to re-show controls -- apaga/acende loop on the
+    // TiVo and lyrics never stayed. Back/touch/OK still wake.
+    if (source === 'focus' && !controlsVisibleRef.current) return;
     if (!controlsVisibleRef.current) {
       if (lyricsVisibleRef.current) showControls();
       return;

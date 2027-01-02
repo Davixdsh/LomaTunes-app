@@ -1,5 +1,5 @@
 export function normalizeLyricsDisplay(value = {}) {
-  return { fontScale: Math.max(0.75, Math.min(1.8, Number(value?.fontScale) || 1)), contrast: ['normal', 'high'].includes(value?.contrast) ? value.contrast : 'normal', script: ['original', 'romanized', 'both'].includes(value?.script) ? value.script : 'both', language: ['auto', 'ja', 'ko', 'zh'].includes(value?.language) ? value.language : 'auto' };
+  return { fontScale: Math.max(0.75, Math.min(1.8, Number(value?.fontScale) || 1)), contrast: ['normal', 'high'].includes(value?.contrast) ? value.contrast : 'normal', script: ['original', 'romanized', 'both'].includes(value?.script) ? value.script : 'original', language: ['auto', 'ja', 'ko', 'zh'].includes(value?.language) ? value.language : 'auto', subtleAnimation: value?.subtleAnimation === true, showTranslation: value?.showTranslation === true, translationLanguage: ['pt','en','es','fr','de','it','ja','ko','zh-CN','ru','ar','hi'].includes(value?.translationLanguage) ? value.translationLanguage : (value?.showTranslation === true ? 'en' : 'pt') };
 }
 
 export function normalizeLyricsChoice(value) {

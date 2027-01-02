@@ -53,7 +53,7 @@ function sameTrack(a, b) {
  * queue that is playing is the queue that advances; nothing here owns
  * a second queue or a second player.
  */
-export default function NowPlayingBar({ navigation, routeName }) {
+export default function NowPlayingBar({ navigation, routeName, bottomOffset = 0 }) {
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   const measured = useMeasuredDimensions();
@@ -120,10 +120,10 @@ export default function NowPlayingBar({ navigation, routeName }) {
   // a stale null state kept the bar off screen in the installed app.
   const track = getNowPlayingTrack() || trackState;
   const cachedCoverUrl = useCachedCover(track);
-  const coverUri = sizedCoverUrl(cachedCoverUrl) || track?.artworkUrl
+  const coverUri = sizedCoverUrl(cachedCoverUrl, 512) || track?.artworkUrl
     || track?.thumbnail || null;
   const videoId = track?.videoId || track?.id || '';
-  const candidates = buildArtworkCandidates(coverUri, videoId, [], false);
+  const candidates = buildArtworkCandidates(coverUri, videoId, [track?.artworkFallbackUrl], false);
   const candidateKey = candidates.join('|');
   const [candidateIndex, setCandidateIndex] = useState(0);
   useEffect(() => { setCandidateIndex(0); }, [candidateKey]);
@@ -136,10 +136,23 @@ export default function NowPlayingBar({ navigation, routeName }) {
   const duration = Math.max(0, status.duration || track.durationMs || 0);
   const position = Math.min(duration || status.position || 0, Math.max(0, status.position || 0));
   const progress = duration > 0 ? position / duration : 0;
-  const bottom = bottomNav ? layout.navHeight + insets.bottom : insets.bottom;
+  // Android overlays the bar above the phone tab bar. Windows
+  // positions the bar itself, always in flow (global slot below
+  // navigation wide/secondary, tab-navigator bottom accessory
+  // between scene and tabs phone-like), so no internal offset
+  // there.
+  const bottom = bottomNav && Platform.OS === 'android'
+    ? layout.navHeight + insets.bottom : insets.bottom + bottomOffset;
 
   const openPlayer = () => {
-    navigation?.navigate?.('Player', { reattachTrackUri: track?.uri || null });
+    // navigate() MERGES params into the existing Player route:
+    // without explicitly clearing them, the stale seed track/queue
+    // from the selection that started the session survived, and
+    // the Player's route-params effect reloaded that old track
+    // instead of reattaching to the one now playing (which the
+    // queue may have advanced far past). A reattach carries no
+    // selection at all.
+    navigation?.navigate?.('Player', { reattachTrackUri: track?.uri || null, track: null, queue: null });
   };
   const seekToFraction = (fraction) => {
     if (duration <= 0) return;

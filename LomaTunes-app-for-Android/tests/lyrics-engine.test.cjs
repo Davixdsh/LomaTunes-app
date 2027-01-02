@@ -6,7 +6,7 @@ const { test } = require('node:test');
 // Load the pure ESM engine without a bundler.
 const source = fs.readFileSync(path.join(__dirname, '..', 'src/services/lyricsEngine.js'), 'utf8')
   .replace(/^export\s+/gm, '');
-const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, segmentProgress, layoutSegments, groupSegmentsIntoWords, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
+const engine = new Function(`${source}; return { parseTtml, parseLyricsPlus, parseLiriQo, pickBestCandidate, runLyricsCascade, segmentProgress, layoutSegments, groupSegmentsIntoWords, activeLineIndex, karaokeDisplayPosition, webpDimensions, isValidIsrc, parseTtmlTime };`)();
 // LyricsView/lyricsService are split into sibling modules; the static
 // guards below read the whole surface, facade plus siblings.
 const readSrc = (relative) => fs.readFileSync(path.join(__dirname, '..', relative), 'utf8');
@@ -36,13 +36,33 @@ test('LRC.RED TTML: Korean original preserved despite xml:lang=en, word sync, by
   assert.equal(parsed.translation.lines[0], 'Ding dong');
 });
 
-test('ranking: syllable beats word, LRC.RED wins ties', () => {
+test('ranking: syllable beats word, LyricsPlus wins ties', () => {
   const c = (provider, syncLevel) => ({ provider, syncLevel, lines: [{ text: 'x' }] });
   assert.equal(engine.pickBestCandidate([c('lrc.red', 'word'), c('liriqo', 'syllable')]).provider, 'liriqo');
-  assert.equal(engine.pickBestCandidate([c('liriqo', 'word'), c('lrc.red', 'word'), c('lyricsplus', 'word')]).provider, 'lrc.red');
+  assert.equal(engine.pickBestCandidate([c('liriqo', 'word'), c('lrc.red', 'word'), c('lyricsplus', 'word')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('lrc.red', 'line'), c('lyricsplus', 'word')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('lrc.red', 'plain'), c('lyricsplus', 'line')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('betterlyrics', 'line')]).provider, 'betterlyrics');
+});
+
+test('QQ Music origin is refused, next provider wins (Davi 2026-12-29)', () => {
+  const c = (provider, syncLevel, origin) => ({
+    provider, syncLevel, origin, lines: [{ text: 'x' }],
+  });
+  // QQ syllable loses to another provider's word.
+  assert.equal(
+    engine.pickBestCandidate([c('lyricsplus', 'syllable', 'qq'), c('liriqo', 'word', 'apple')]).provider,
+    'liriqo',
+  );
+  assert.equal(
+    engine.pickBestCandidate([c('liriqo', 'syllable', 'QQ Music'), c('lrclib', 'line', 'lrclib')]).provider,
+    'lrclib',
+  );
+  // No alternative: no QQ lyric at all.
+  assert.equal(engine.pickBestCandidate([c('lyricsplus', 'syllable', 'qq_portato')]), null);
+  assert.equal(engine.pickBestCandidate([
+    { provider: 'liriqo', syncLevel: 'word', attribution: { name: 'QQ Music' }, lines: [{ text: 'x' }] },
+  ]), null);
 });
 
 test('timed spans survive a Line declaration (real structure wins)', () => {
@@ -51,10 +71,23 @@ test('timed spans survive a Line declaration (real structure wins)', () => {
   assert.equal(parsed.lines[0].segments.length, 2);
 });
 
-test('provider preference: LyricsPlus beats LiriQo on ties', () => {
+test('provider preference: LyricsPlus > LRC.RED > Better Lyrics > LiriQo > LRCLIB', () => {
   const c = (provider, syncLevel) => ({ provider, syncLevel, lines: [{ text: 'x' }] });
   assert.equal(engine.pickBestCandidate([c('liriqo', 'word'), c('lyricsplus', 'word')]).provider, 'lyricsplus');
   assert.equal(engine.pickBestCandidate([c('lrclib', 'line'), c('betterlyrics', 'line')]).provider, 'betterlyrics');
+  // Davi (2026-12-29): LiriQo before LRCLIB at the same granularity;
+  // LRCLIB is last (word at best, mostly line-only).
+  assert.equal(engine.pickBestCandidate([c('lrclib', 'word'), c('liriqo', 'word')]).provider, 'liriqo');
+  assert.equal(engine.pickBestCandidate([c('lrclib', 'line'), c('liriqo', 'line')]).provider, 'liriqo');
+  // Granularity outranks provider order: syllable from a later
+  // provider beats word from an earlier one; word beats line even
+  // from LRCLIB; line only when nothing better exists.
+  assert.equal(engine.pickBestCandidate([c('lyricsplus', 'word'), c('lrclib', 'syllable')]).provider, 'lrclib');
+  assert.equal(engine.pickBestCandidate([c('liriqo', 'line'), c('lrclib', 'word')]).provider, 'lrclib');
+  assert.equal(engine.pickBestCandidate([c('lrclib', 'line'), c('lyricsplus', 'plain')]).provider, 'lrclib');
+  // Granularity also outranks original-script preference.
+  const ko = (provider, syncLevel) => ({ provider, syncLevel, lines: [{ text: '딩동댕' }] });
+  assert.equal(engine.pickBestCandidate([ko('lyricsplus', 'line'), c('liriqo', 'word')]).provider, 'liriqo');
 });
 
 test('LyricsPlus Word with syllabus stays word; origin and ISRC extracted', () => {
@@ -181,7 +214,7 @@ test('karaoke fill never ellipsizes segment text; cover is YouTube only for now'
   assert.doesNotMatch(view, /numberOfLines=\{1\}[^>]*segment\.text/);
   assert.match(view, /width: width \+ 4/);
   const service = lyricsServiceSource();
-  assert.match(service, /const coverPromise = isrc && !YOUTUBE_COVER_ONLY \? fetchCover\(isrc, log\)/);
+  assert.match(service, /coverPromise = isrc && !YOUTUBE_COVER_ONLY/);
   assert.match(service, /options\.onCover\(cover\)/);
 });
 
@@ -213,7 +246,7 @@ test('Hall of Fame regression: LRC.RED word lyric beats line lyric, cover kept',
   const service = lyricsServiceSource();
   assert.match(service, /best\.noCache = true/);
   assert.match(service, /!data\.noCache\) writeCache/);
-  assert.match(service, /v\.provider !== 'lrc\.red' && \(v\.isrc \|\| v\.coverUrl\)/);
+  assert.match(service, /v\.provider !== 'lrc\.red' && v\.provider !== 'lyricsplus' &&\s*\(v\.isrc \|\| v\.coverUrl\)/);
   assert.match(service, /declared.*word|word.*declared/s);
 });
 
@@ -287,4 +320,48 @@ test('karaoke fill paints green from segment progress (b2cc900 regression guard)
   assert.match(view, /paintSegment\(index, displayMsRef\.current\)/);
   assert.match(view, /color: '#1db954'/);
   assert.doesNotMatch(view, /setDisplayMs/);
+});
+
+test('cascade: syllable first = one request; word stops when no syllable remains; QQ continues', async () => {
+  const cand = (provider, syncLevel, extra = {}) => ({
+    provider, syncLevel, lines: [{ time: 0, text: 'la' }], ...extra,
+  });
+  const steps = (results) => [
+    { provider: 'lyricsplus', syllableCapable: true, fetch: async () => results.lyricsplus ?? null },
+    { provider: 'lrc.red', syllableCapable: true, fetch: async () => results['lrc.red'] ?? null },
+    { provider: 'betterlyrics', syllableCapable: false, fetch: async () => results.betterlyrics ?? null },
+    { provider: 'liriqo', syllableCapable: false, fetch: async () => results.liriqo ?? [] },
+    { provider: 'lrclib', syllableCapable: false, fetch: async () => results.lrclib ?? null },
+  ];
+  // Syllable in the first option: nobody else is requested.
+  let run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'syllable'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus']);
+  // Word from LyricsPlus still asks LRC.RED; its syllable wins.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'word'),
+    'lrc.red': cand('lrc.red', 'syllable'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red']);
+  assert.equal(engine.pickBestCandidate(run.candidates).provider, 'lrc.red');
+  // No syllable in the first two, word in hand: reserve not asked.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'word'),
+    'lrc.red': cand('lrc.red', 'word'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red']);
+  // Only line from the first two: Better Lyrics word stops it.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'line'),
+    betterlyrics: cand('betterlyrics', 'word'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red', 'betterlyrics']);
+  // QQ syllable refused: cascade continues to the next provider.
+  run = await engine.runLyricsCascade(steps({
+    lyricsplus: cand('lyricsplus', 'syllable', { originName: 'QQ Music' }),
+    'lrc.red': cand('lrc.red', 'word'),
+  }));
+  assert.deepEqual(run.requested, ['lyricsplus', 'lrc.red']);
+  assert.equal(engine.pickBestCandidate(run.candidates).provider, 'lrc.red');
 });

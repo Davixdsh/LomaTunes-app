@@ -28,6 +28,7 @@ function PlayerQueueList({
   videoQueueRef,
   videoQueueOffsetRef,
   onQueueScroll,
+  scrollEnabled = true,
 }) {
   if (variant === 'video') {
     const videoQueueScrollProps = {
@@ -42,6 +43,7 @@ function PlayerQueueList({
         onScroll={event => onQueueScroll(event, videoQueueRef, videoQueueOffsetRef)}
         scrollEventThrottle={16}
         nestedScrollEnabled
+        scrollEnabled={scrollEnabled}
         keyboardShouldPersistTaps="handled"
       >
         <Text style={styles.queueTitleVideo}>Próximas músicas</Text>

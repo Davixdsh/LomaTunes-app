@@ -30,19 +30,22 @@ const USER_DATA = {
   '@loma_user_id': 'account-id',
   '@loma_user_data': 'account-data',
   '@lomatunes_downloads': 'downloads',
-  'firebase:authUser:example:[DEFAULT]': 'session',
+  '@unknown/legacy-session': 'session',
   '@unknown/future-user-data': 'preserve-unknown',
   // Album covers survive version updates; only the explicit
   // "Limpar cache de capas" button removes them.
   '@loma_cover_cache_v1': 'covers',
+  // Playback history / most-played / Meu Mix per profile: user data
+  // despite the home-cache name, never cleared on update.
+  '@loma/home-cache/v1/history/usr_abc': 'history',
+  '@loma/home-cache/v1/most-played/usr_abc': 'most-played',
+  '@loma/home-cache/v1/my-mix/usr_abc::profile:extra1': 'my-mix',
 };
 const CACHE_DATA = {
   '@loma_lyrics_cache_v1': 'old-lyrics',
   '@loma_lyrics_cache_v2': 'lyrics',
   '@loma_artist_identification_v2': 'identification',
   '@loma_cache_registry_v1': 'media-registry',
-  '@loma/home-cache/v1/guest/most-played': 'home',
-  '@loma/home-cache/v1/user/queue': 'home-user',
 };
 
 test('new version clears allowlisted cache and preserves all user data', async () => {
@@ -84,7 +87,7 @@ test('cache classification never matches user-data prefixes', () => {
 test('installer clears physical cache folders and preserves data directory', () => {
   const nsi = read('installer/LomaTunes.nsi');
   for (const folder of ['audio_cache', 'video_cache', 'cache']) {
-    assert.ok(nsi.includes(`RMDir /r "$LOCALAPPDATA\\LomaTunes\\${folder}"`), folder);
+    assert.ok(nsi.includes(`RMDir /r "$LOCALAPPDATA\\\${DATADIRNAME}\\${folder}"`), folder);
   }
   assert.match(nsi, /installed-version\.txt/);
   assert.doesNotMatch(nsi, /AsyncStorage\.db/);
@@ -92,8 +95,9 @@ test('installer clears physical cache folders and preserves data directory', () 
 
 test('app clears before screens mount and version is consistent', () => {
   const app = read('src/App.js');
-  assert.match(app, /clearCacheAfterInstall\(AsyncStorage, appVersion\)/);
-  assert.match(app, /!firebaseReady \|\| !updateCacheReady/);
+  assert.match(app, /clearCacheAfterInstall\(AsyncStorage,/); assert.match(app, /installerBaseVersion\(appIdentity, appVersion\)/);
+  assert.match(app, /!updateCacheReady/);
+  assert.doesNotMatch(app, /firebaseReady/);
   assert.match(app, /Update cache clear:/);
   const version = JSON.parse(read('package.json')).version;
   assert.match(version, /^\d+\.\d+\.\d+$/);

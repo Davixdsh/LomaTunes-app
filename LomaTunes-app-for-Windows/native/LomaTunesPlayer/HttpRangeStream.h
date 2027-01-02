@@ -46,10 +46,23 @@ struct HttpRangeState {
   void Cancel() { cancelled.store(true); }
 };
 
+// IRandomAccessStreamWithContentType is its own IID: listing
+// IRandomAccessStream + IContentTypeProvider separately does
+// NOT expose it, and Media Foundation's byte-stream wrapper
+// queries for the combined interface (the one file streams
+// from OpenReadAsync carry). Without it the open failed with
+// E_NOINTERFACE (0x80004002) on Davi's machine while the
+// probe had already succeeded (0.4.133Testing log).
 struct HttpRangeStream
-    : winrt::implements<HttpRangeStream,
-                        winrt::Windows::Storage::Streams::IRandomAccessStream,
-                        winrt::Windows::Storage::Streams::IContentTypeProvider> {
+    : winrt::implements<
+          HttpRangeStream,
+          winrt::Windows::Storage::Streams::
+              IRandomAccessStreamWithContentType,
+          winrt::Windows::Storage::Streams::IRandomAccessStream,
+          winrt::Windows::Storage::Streams::IContentTypeProvider,
+          winrt::Windows::Storage::Streams::IInputStream,
+          winrt::Windows::Storage::Streams::IOutputStream,
+          winrt::Windows::Foundation::IClosable> {
   explicit HttpRangeStream(std::shared_ptr<HttpRangeState> state,
                            uint64_t position = 0)
       : m_state(std::move(state)), m_position(position) {}

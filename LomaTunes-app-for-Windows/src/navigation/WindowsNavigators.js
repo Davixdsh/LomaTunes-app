@@ -40,6 +40,8 @@ function TabNavigatorView({
   screenOptions,
   tabBar,
   sceneContainerStyle,
+  bottomAccessory,
+  bottomBarHeight = 0,
 }) {
   const {state, descriptors, navigation, NavigationContent} =
     useNavigationBuilder(TabRouter, {
@@ -59,6 +61,18 @@ function TabNavigatorView({
     );
   }, [focusedKey]);
 
+  // Phone-like (bottomBarHeight > 0): a true in-flow column --
+  // scene flex:1, then the optional bottom accessory (the
+  // now-playing bar), then the tab bar inside an in-flow
+  // wrapper of exactly the shell height. TopTabBar's
+  // absoluteFill fills that wrapper, so its shell and tabs stay
+  // inside every ancestor's bounds and remain clickable, and
+  // the accessory paints in flow instead of as an overlay the
+  // opaque main scene covers (Davi 0.4.29: negative-margin slot
+  // painted grey, no cover/title/artist). Wide keeps the
+  // approved overlay: TopTabBar draws the top bar over the
+  // scene's reserved padding.
+  const inFlowBottom = bottomBarHeight > 0;
   return (
     <NavigationContent>
       <View style={styles.root}>
@@ -78,7 +92,17 @@ function TabNavigatorView({
             );
           })}
         </View>
-        {tabBar ? tabBar({state, descriptors, navigation}) : null}
+        {inFlowBottom ? (
+          <>
+            {bottomAccessory || null}
+            <View style={[styles.bottomTabBarWrapper,
+              {height: bottomBarHeight}]}>
+              {tabBar ? tabBar({state, descriptors, navigation}) : null}
+            </View>
+          </>
+        ) : (
+          tabBar ? tabBar({state, descriptors, navigation}) : null
+        )}
       </View>
     </NavigationContent>
   );
@@ -128,6 +152,14 @@ function StackNavigatorView({initialRouteName, children, screenOptions}) {
 function ModalScene({focused, modal, height, children}) {
   const translateY = useRef(new Animated.Value(modal ? height : 0)).current;
   const entered = useRef(false);
+  // The entry transform is REMOVED once the slide finishes
+  // (Davi 2026-12-30, grey clip): a permanent ancestor transform
+  // (even translateY 0) puts the whole modal subtree in its own
+  // composition layer, and the dynamically connected video
+  // island (ChildSiteLink) inside it can present grey while
+  // every ack says visible. After entry there is no transform
+  // at all between the window root and the island.
+  const [entryDone, setEntryDone] = useState(!modal);
 
   useEffect(() => {
     if (!modal || entered.current) return;
@@ -138,7 +170,9 @@ function ModalScene({focused, modal, height, children}) {
       toValue: 0,
       duration: 260,
       useNativeDriver: false,
-    }).start();
+    }).start(({finished}) => {
+      if (finished) setEntryDone(true);
+    });
   }, [modal, translateY]);
 
   return (
@@ -147,7 +181,7 @@ function ModalScene({focused, modal, height, children}) {
         styles.scene,
         modal && styles.modalScene,
         !focused && styles.hiddenScene,
-        modal && {transform: [{translateY}]},
+        modal && !entryDone && {transform: [{translateY}]},
       ]}
       pointerEvents={focused ? 'auto' : 'none'}
       accessibilityElementsHidden={!focused}
@@ -163,6 +197,10 @@ export const createWindowsStackNavigator =
 const styles = StyleSheet.create({
   root: {flex: 1, backgroundColor: '#121212'},
   scene: {flex: 1},
+  // In-flow phone-like tab strip: height comes from the caller
+  // (65 = 64 tabs + 1 top border); the shell background matches
+  // TopTabBar's bottomShell so no other color can show through.
+  bottomTabBarWrapper: {backgroundColor: '#171717'},
   // Covered/inactive scenes keep state but must not paint over the
   // active screen (the dark-gray player bug was exactly an opaque
   // layer painting above content) nor leak into UI Automation.
@@ -171,6 +209,12 @@ const styles = StyleSheet.create({
   // frame after the modal unmounted (UIA/route/clicks already back
   // on Main/Library while every capture stayed the Player frame).
   hiddenScene: {flex: 0, opacity: 0, overflow: 'hidden'},
+  // No backgroundColor here (Davi 2026-12-30): an opaque modal
+  // scene background is an ancestor layer the dynamically
+  // connected video island can paint under on RNW Composition
+  // (grey clip, acks green). The window root (styles.root)
+  // already paints #121212 behind everything; scenes that need
+  // a backdrop paint their own inside.
   modalScene: {
     position: 'absolute',
     top: 0,
@@ -178,6 +222,5 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     zIndex: 2,
-    backgroundColor: '#121212',
   },
 });

@@ -128,9 +128,18 @@ if ($vcCopied.Count -eq 0) {
   Write-Warning "VC++ runtime DLLs not copied (no redist folder found). Target machine will need VC++ 2015-2022 x64 redistributable."
 } else { Write-Host "VC++ runtime copied: $($vcCopied -join ', ')" }
 
-# 6. Verify with the embeddable interpreter itself (.pyd load check)
+# 6. Verify with the embeddable interpreter itself (.pyd load check).
+# Import EVERY shipped module, not a named few: windows_video is
+# imported lazily by stream.py on the videoclip path, so a payload
+# missing or breaking it passed this check and only failed when a
+# clip was opened on a user's machine.
 $embedPython = "$OutDir\python.exe"
-$verify = "import sys; sys.path.insert(0, r'$appDir'); from ytdlp import main, innertube, romanization; print('embed-ok', sys.version.split()[0])"
+# Path via environment, never interpolated into the Python
+# string: an apostrophe in the checkout/profile path
+# (C:\Users\O'Brien\...) broke the r'...' literal and the
+# verification died with a SyntaxError on a healthy runtime.
+$env:LOMATUNES_VERIFY_APP_DIR = $appDir
+$verify = "import os, sys, pkgutil, importlib; sys.path.insert(0, os.environ['LOMATUNES_VERIFY_APP_DIR']); import ytdlp; mods = sorted(m.name for m in pkgutil.iter_modules(ytdlp.__path__)); [importlib.import_module('ytdlp.' + m) for m in mods]; assert 'windows_video' in mods, mods; print('embed-ok', sys.version.split()[0], ','.join(mods))"
 & $embedPython -c $verify
 if ($LASTEXITCODE -ne 0) { throw "Embedded runtime verification failed (imports/.pyd)" }
 $pyd = Get-ChildItem $sitePackages -Recurse -Filter '*.pyd' -ErrorAction SilentlyContinue

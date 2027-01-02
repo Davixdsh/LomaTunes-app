@@ -36,7 +36,7 @@ import {
 import { getQueryData as getCentralQueryData } from './trackIdentificationService';
 import { getSongPreferences, getPreferenceScope } from './musicPreferencesService';
 import { startOperation } from './diagnosticsService';
-import { pickBestCandidate } from './lyricsEngine';
+import { pickBestCandidate, runLyricsCascade } from './lyricsEngine';
 import { rememberCover, YOUTUBE_COVER_ONLY } from './coverCacheService';
 import {
   loadCache, readCache, writeCache,
@@ -96,47 +96,52 @@ export function lyricsCacheKeyForTrack(track) {
 async function queryLyricsEngine(track, query, options = {}) {
   const log = [];
   const operation = startOperation('LYRICS', `Letras: ${query.artist} — ${query.title}`, { detail: { artist: query.artist, title: query.title } });
-  const isrc = await resolveIsrc(track, query, log);
-  const candidates = [];
+  // Provider cascade (Davi, 2026-12-29): LyricsPlus > LRC.RED
+  // (the two syllable-capable providers) > Better Lyrics > LiriQo
+  // > LRCLIB, granularity first. Syllable from either of the
+  // first two stops everything -- no further provider requests.
+  // Word from LyricsPlus still asks LRC.RED (syllable possible);
+  // with no syllable from the two, a word in hand stops the
+  // cascade, and the rest are word/line reserve only.
+  let isrc = null;
   let lrcRed = null;
-  // Start the hi-res LRC.RED cover the moment the recording ID is known,
-  // in parallel with the lyrics themselves, and hand it to the Player as
-  // soon as it validates instead of after every provider has answered.
-  // Cover is YouTube's only for now: do not even fetch the LRC.RED
-  // clean cover (lyrics providers/order are unchanged).
-  const coverPromise = isrc && !YOUTUBE_COVER_ONLY ? fetchCover(isrc, log).catch(() => null) : null;
-  if (coverPromise && options.onCover) {
-    coverPromise.then(cover => { if (cover?.url) options.onCover(cover); }).catch(() => {});
-  }
-  if (isrc) {
-    lrcRed = await fetchLrcRed(isrc, query, log);
-    if (lrcRed) candidates.push(lrcRed);
-  }
-  const bestSoFar = pickBestCandidate(candidates);
-  if (!bestSoFar || bestSoFar.syncLevel !== 'syllable') {
-    // Word-level LRC.RED still requires checking others for true syllable
-    // sync; line/plain/none requires the full fallback chain.
-    const [liriqo, lyricsplus, better] = await Promise.all([
-      fetchLiriQo(query, log).catch(() => []),
-      fetchLyricsPlus(query, isrc, log).catch(() => null),
-      fetchBetterLyrics(query, log).catch(() => null),
-    ]);
-    candidates.push(...liriqo, ...[lyricsplus, better].filter(Boolean));
-  }
+  let coverPromise = null;
+  let lrclib = { notFound: true };
+  const { candidates } = await runLyricsCascade([
+    { provider: 'lyricsplus', syllableCapable: true,
+      fetch: () => fetchLyricsPlus(query, null, log).catch(() => null) },
+    { provider: 'lrc.red', syllableCapable: true,
+      fetch: async () => {
+        isrc = await resolveIsrc(track, query, log);
+        coverPromise = isrc && !YOUTUBE_COVER_ONLY
+          ? fetchCover(isrc, log).catch(() => null) : null;
+        if (coverPromise && options.onCover) {
+          coverPromise.then(cover => { if (cover?.url) options.onCover(cover); }).catch(() => {});
+        }
+        lrcRed = isrc ? await fetchLrcRed(isrc, query, log) : null;
+        return lrcRed;
+      } },
+    { provider: 'betterlyrics', syllableCapable: false,
+      fetch: () => fetchBetterLyrics(query, log).catch(() => null) },
+    { provider: 'liriqo', syllableCapable: false,
+      fetch: () => fetchLiriQo(query, log).catch(() => []) },
+    { provider: 'lrclib', syllableCapable: false,
+      fetch: async () => {
+        lrclib = await queryLrclib(query).catch(() => ({ notFound: true }));
+        if (lrclib.record && isUsableRecord(lrclib.record)) {
+          const data = normalizeRecord(lrclib.record);
+          return finalizeCandidate({
+            ...data, provider: 'lrclib', syncLevel: data.synced ? 'line' : 'plain',
+            origin: 'lrclib', confidence: lrclib.confidence,
+          }, query);
+        }
+        return null;
+      } },
+  ]);
   let best = pickBestCandidate(candidates);
-  if (!best || best.syncLevel === 'plain' || best.syncLevel === 'line') {
-    const lrclib = await queryLrclib(query);
-    if (lrclib.record && isUsableRecord(lrclib.record)) {
-      const data = normalizeRecord(lrclib.record);
-      const candidate = finalizeCandidate({
-        ...data, provider: 'lrclib', syncLevel: data.synced ? 'line' : 'plain',
-        origin: 'lrclib', confidence: lrclib.confidence,
-      }, query);
-      if (candidate) { candidates.push(candidate); best = pickBestCandidate(candidates); }
-    } else if (lrclib.httpError && !best) {
-      operation.warn('Nenhum provedor de letras respondeu', { detail: { log: log.join(' ') } });
-      return { httpError: lrclib.httpError };
-    }
+  if (!best && lrclib.httpError) {
+    operation.warn('Nenhum provedor de letras respondeu', { detail: { log: log.join(' ') } });
+    return { httpError: lrclib.httpError };
   }
   if (!best) {
     operation.warn('Letras não encontradas em nenhum provedor', { detail: { log: log.join(' ') } });
@@ -150,8 +155,14 @@ async function queryLyricsEngine(track, query, options = {}) {
     best.noCache = true;
     log.push('lrc.red:missing-no-cache');
   }
-  const coverIsrc = best.isrc || candidates.find(c => c.isrc)?.isrc || isrc;
-  if (coverIsrc && !best.cover) best.cover = coverPromise && coverIsrc === isrc ? await coverPromise : await fetchCover(coverIsrc, log);
+  // Cover never blocks the lyrics: with YouTube-cover-only there is
+  // nothing to fetch, and the old await here could add seconds of
+  // cover probing after the lyric itself was already chosen.
+  if (!YOUTUBE_COVER_ONLY && coverPromise && !best.cover) {
+    best.cover = await Promise.race([
+      coverPromise, new Promise((resolve) => setTimeout(() => resolve(null), 1500)),
+    ]);
+  }
   if (best.cover) best.coverUrl = best.cover.url;
   best.isrc = best.isrc || isrc || null;
   best.candidates = candidates.map(c => ({ provider: c.provider, syncLevel: c.syncLevel, origin: c.originName }));
@@ -223,8 +234,11 @@ export async function fetchLyricsForTrack(track, options = {}) {
     // Up to 4 full attempts with progressive backoff; failures are never
     // written to the cache, so a later request starts fresh.
     let result = null;
-    for (let attempt = 0; attempt < 4; attempt += 1) {
-      if (attempt > 0) await new Promise(r => setTimeout(r, 800 * attempt * attempt));
+    // Retry ONLY transient provider failure, once. The old loop
+    // repeated the whole engine up to 4 times even on a definitive
+    // not-found, stacking backoff into the loading time.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (attempt > 0) await new Promise(r => setTimeout(r, 800));
       result = await queryLyricsEngine(track, {
         artist: queryArtist,
         title: queryTitle,
@@ -236,9 +250,9 @@ export async function fetchLyricsForTrack(track, options = {}) {
         flight.coverSubscribers.forEach(cb => { try { cb(cover); } catch {} });
         flight.coverSubscribers.clear();
       } });
-      if (result.data) break;
+      if (result.data || result.notFound) break;
     }
-    const latest = await getSongPreferences(track, { cloud: false });
+    const latest = await getSongPreferences(track);
     if (getPreferenceScope() !== scope) return { ok: false, status: 'cancelled' };
     if (latest.approvedLyrics) return { ok: true, data: { ...latest.approvedLyrics, userApproved: true } };
 

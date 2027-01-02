@@ -74,10 +74,9 @@ No Electron, no Tauri, no C#/WinUI, no Python sidecar or subprocess.
   Build recovery notes are in
   [`docs/build-recovery.md`](docs/build-recovery.md).
 
-Firebase configuration is supplied through CI variables/secrets
-(`EXPO_PUBLIC_FIREBASE_*`) and inlined into the bundle at build time;
-when absent, the build still succeeds and the app runs in
-guest/unconfigured mode. No values are committed to the repository.
+Playlists, favorites, preferences, and history are stored locally
+on the device; Google/YouTube sign-in is optional. No account
+configuration values are committed to the repository.
 
 ## Versioning
 

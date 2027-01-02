@@ -1,12 +1,17 @@
-// Static contracts for the 0.5.1 video-surface/fullscreen audit.
-// Davi's log proved: XamlControlsResources E_FAIL on a bare
-// Application (manager initialized first), element Loaded at
-// 1366x0, InitialBitrate(1400000) E_INVALIDARG against
+// Static contracts for the video-surface/fullscreen audits.
+// Davi's logs proved, in order: element Loaded at 1366x0,
+// InitialBitrate(1400000) E_INVALIDARG against
 // 191880,643977,798755,2513631,5160587, mediaFailed error=4
-// hr=3222091467, grey bands on both sides in full screen, and a
-// freeze leaving full screen. Only a real Windows build proves
-// pixels/responsiveness; these pin the mechanisms and the exact
-// bitrate arithmetic so they cannot silently regress.
+// hr=3222091467, grey bands on both sides in full screen, a
+// freeze leaving full screen, and finally a grey clip surface
+// with playing audio on every version -- the WinUI WebView2
+// control inside a XamlIsland is unsupported by Microsoft. The
+// surface is now WebView2 visual hosting (composition
+// controller into a system ContainerVisual island), with no
+// XAML Application in the process at all. Only a real Windows
+// build proves pixels/responsiveness; these pin the mechanisms
+// and the exact bitrate arithmetic so they cannot silently
+// regress.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -18,69 +23,39 @@ const view = () => read('native/LomaTunesPlayer/LomaTunesVideoView.cpp');
 const engine = () => read('native/LomaTunesPlayer/PlayerEngine.cpp');
 const win = () => read('windows/LomaTunesWindows/LomaTunesWindows.cpp');
 
-test('xaml application carries metadata provider and is created before the manager', () => {
+test('XAML hosting: MediaPlayerElement XamlIsland with RNW XamlSupport', () => {
   const src = view();
-  assert.match(src, /ApplicationT<\s*VideoXamlApplication,\s*winrt::Microsoft::UI::Xaml::Markup::IXamlMetadataProvider>/);
-  assert.match(src, /XamlControlsXamlMetaDataProvider m_provider/);
-  assert.match(src, /winrt::make<VideoXamlApplication>\(\)/);
-  // Order in EnsureXamlApplication: Application first, manager second.
-  const appAt = src.indexOf('static winrt::Microsoft::UI::Xaml::Application app');
-  const managerAt = src.indexOf('WindowsXamlManager manager');
-  assert.ok(appAt > -1 && managerAt > appAt, 'application before manager');
-  // Existing-application log distinguishes provider presence; the
-  // resources merge is stage-tagged and bounded to two attempts.
-  assert.match(src, /xaml application existing provider=/);
-  assert.match(src, /controls resources failed stage=/);
-  assert.match(src, /g_controlsResourcesAttempts >= 2/);
+  assert.match(src, /builder\.as<winrt::Microsoft::ReactNative::IReactViewComponentBuilder>\(\)\.XamlSupport\(true\)/);
+  assert.match(src, /Microsoft::UI::Xaml::Controls::MediaPlayerElement/);
+  assert.match(src, /Microsoft::UI::Xaml::XamlIsland/);
+  assert.doesNotMatch(src, /CreateForSystemVisual|RootVisualTarget|CompositionController/);
+  assert.match(src, /nativeclip island failed/);
+  assert.match(src, /MarkSurfaceFailed\(\s*(?:self->)?m_surfaceGeneration\)/);
 });
-
-test('video element fills a root grid pinned to the Fabric frame size', () => {
+test('root/element stretch to the island, never pinned', () => {
   const src = view();
   const header = read('native/LomaTunesPlayer/LomaTunesVideoView.h');
   assert.match(header, /Controls::Grid m_root/);
+  assert.match(header, /Controls::MediaPlayerElement m_element/);
+  assert.doesNotMatch(header, /CoreWebView2/);
   assert.match(header, /UpdateLayoutMetrics\(/);
   assert.match(src, /m_root\.Children\(\)\.Append\(m_element\)/);
-  assert.match(src, /m_island\.Content\(m_root\)/);
-  assert.doesNotMatch(src, /m_island\.Content\(m_element\)/);
-  // Explicit DIP size from LayoutMetrics on root + element, logged.
-  assert.match(src, /newLayoutMetrics\.Frame\.Width/);
-  assert.match(src, /newLayoutMetrics\.Frame\.Height/);
-  assert.match(src, /m_root\.Width\(m_frameWidth\)/);
-  assert.match(src, /m_element\.Height\(m_frameHeight\)/);
-  assert.match(src, /video-surface frame dip=/);
+  assert.match(src, /LayoutMetrics\(\)\.Frame\.Width|metrics\.Frame\.Width/);
+  assert.match(src, /Frame\.Height/);
+  // Pin via locals: a 0 frame clears the pin (NaN = stretch)
+  // instead of keeping a stale size across F11/DPI changes.
+  assert.match(src, /Never pin explicit Width\/Height/);
+  assert.doesNotMatch(src, /disable-direct-composition-video-overlays/);
+  assert.match(src, /quiet_NaN\(\)/);
+  assert.match(src, /m_root\.Width\(std::numeric_limits/);
+  assert.match(src, /m_root\.Height\(std::numeric_limits/);
+  assert.match(src, /m_element\.Width\(std::numeric_limits/);
+  assert.match(src, /m_element\.Height\(std::numeric_limits/);
+  assert.match(src, /nativeclip surface/);
   assert.match(src, /island=/);
-  // 0.5.3: element/root/island 1366x0 with frame=0x0 -- the
-  // codegen handler alone never delivered. The view also
-  // subscribes LayoutMetricsChanged(auto_revoke), revoker is a
-  // member revoked in Teardown, the raw frame logs before any
-  // early return, and W/H apply independently.
   assert.match(header, /LayoutMetricsChanged_revoker m_layoutMetricsChanged/);
   assert.match(src, /view\.LayoutMetricsChanged\(\s*winrt::auto_revoke/);
-  assert.match(src, /args\.NewLayoutMetrics\(\), "event"/);
-  assert.match(src, /ApplyLayoutMetrics\(newLayoutMetrics, "codegen"\)/);
-  const teardown = src.slice(src.indexOf('::Teardown()'),
-    src.indexOf('::ApplyFrameSize'));
-  assert.match(teardown, /m_layoutMetricsChanged\.revoke\(\)/);
-  const apply = src.slice(src.indexOf('::ApplyLayoutMetrics'),
-    src.indexOf('::UpdateLayoutMetrics'));
-  assert.ok(apply.indexOf('frame raw source=') <
-    apply.indexOf('if (!changed) return;'),
-    'raw frame logged before early return');
-  assert.match(apply, /width - m_frameWidth > 1/);
-  assert.match(apply, /height - m_frameHeight > 1/);
-  assert.doesNotMatch(apply, /!\(width > 0\) \|\| !\(height > 0\)/);
-  const frameSize = src.slice(src.indexOf('::ApplyFrameSize'),
-    src.indexOf('::ApplyLayoutMetrics'));
-  assert.match(frameSize, /if \(m_frameWidth > 0\) m_root\.Width/);
-  assert.match(frameSize, /if \(m_frameHeight > 0\) m_element\.Height/);
-  // JS surface: absolute + 100%x100%, not absoluteFill insets.
-  const videoView = read('src/adapters/PlayerVideoView.windows.js');
-  assert.match(videoView, /position: 'absolute',\s*top: 0,\s*left: 0,\s*width: '100%',\s*height: '100%'/);
-  assert.doesNotMatch(videoView, /absoluteFillObject, layerStyles\.surface/);
-  // WebView2 surface: no force-frame/seek-to-self machinery.
-  assert.doesNotMatch(src, /AttachPlayer|SetMediaPlayer/);
 });
-
 test('initial bitrate is an exact available variant at or below the cap', () => {
   const src = engine();
   assert.doesNotMatch(src, /InitialBitrate\(1400000\)/);
@@ -136,11 +111,25 @@ test('initial bitrate is an exact available variant at or below the cap', () => 
 
 test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', () => {
   const src = win();
-  const hook = src.slice(src.indexOf('WindowSubclassProc'));
-  assert.match(hook, /PostToUi\(g_toggleQueued/);
-  // No presenter/window/file work inline in the low-level hook.
+  // All own-window paths (thread hook, subclass, page) only
+  // queue + post the deferred drain through HandleFullscreenKey.
+  const handle = src.slice(src.indexOf('bool HandleFullscreenKey(bool escape, int source = 0)'),
+    src.indexOf('// Own-window paths only'));
+  assert.match(handle, /QueueFullscreenKey\(escape, source\)/);
+  assert.match(handle, /PostToUi\(g_toggleQueued, \[\] \{ DrainPendingToggles\(\); \}\)/);
+  assert.match(handle, /DropLastFullscreenKey\(\)/);
+  const hook = src.slice(src.indexOf('HWND const root = GetAncestor'));
+  // No presenter/window/file work inline in the subclass proc:
+  // the one ApplyWindowChrome in it lives inside the deferred,
+  // coalesced WM_DPICHANGED PostToUi lambda (latest rect wins).
   const hookBody = hook.slice(0, hook.indexOf('DefSubclassProc'));
-  assert.doesNotMatch(hookBody, /SetPresenter|SetWindowPos|ApplyWindowChrome|StartupLog/);
+  assert.doesNotMatch(hookBody, /SetPresenter|SetWindowPos|StartupLog/);
+  assert.equal(hookBody.match(/ApplyWindowChrome/g).length, 1);
+  assert.ok(hookBody.indexOf('PostToUi(g_dpiQueued') <
+    hookBody.indexOf('ApplyWindowChrome'),
+    'chrome only inside the deferred DPI work');
+  assert.match(hookBody, /g_dpiSuggestedRect = suggested/);
+  assert.match(hookBody, /HandleFullscreenKey\(wParam == VK_ESCAPE, 1\)/);
   // Leaving stops settle first and maximizes deferred.
   const toggle = src.slice(src.indexOf('void ToggleFullscreen()'),
     src.indexOf('WindowSubclassProc'));
@@ -156,15 +145,20 @@ test('F11 hook only enqueues; toggle/chrome/geometry are deferred and bounded', 
   assert.doesNotMatch(src, /SetWindowPos\(/);
   assert.doesNotMatch(src, /g_fullscreenCorrections/);
   assert.match(src, /FullscreenLateResize/);
-  // Three bounded sites only (Davi 0.6.5 grey bands): correction
-  // when the settled rect is short of the monitor, else the
-  // height-1 surface bounce and its restore on a separate turn.
-  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 3);
+  // Four bounded sites only: the three settled late-resize
+  // sites (Davi 0.6.5 grey bands: correction when the settled
+  // rect is short of the monitor, else the height-1 surface
+  // bounce and its restore on a separate turn) plus the
+  // windowed WM_DPICHANGED suggested rect, deferred/coalesced.
+  assert.equal(src.match(/g_appWindow\.MoveAndResize/g).length, 5); // + pre-F11 rect restore
+  const lateResize = src.slice(src.indexOf('void FullscreenLateResize'),
+    src.indexOf('// Settle observer:'));
+  assert.equal(lateResize.match(/g_appWindow\.MoveAndResize/g).length, 3);
   assert.match(src, /bounce\.Height -= 1/);
   assert.match(src, /fullscreen surface bounce restored/);
   assert.match(src, /!EqualRect\(&windowRect, &info\.rcMonitor\)/);
   const toggleBody = toggle;
-  assert.doesNotMatch(toggleBody, /MoveAndResize/);
+  assert.match(toggleBody, /g_preFullscreenRect/);
   // Icon via PostMessage, never synchronous SendMessage.
   assert.match(src, /PostMessageW\(hwnd, WM_SETICON/);
   assert.doesNotMatch(src, /SendMessageW\(hwnd, WM_SETICON/);

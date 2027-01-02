@@ -3,7 +3,10 @@ name: LomaTunes Windows build
 # Manual dispatch only: each dispatch is one counted attempt for the
 # selected target (debug / release / installer). Pushes do not burn
 # attempts. Distribution is an unpackaged Win32 app installed by
-# LomaTunes-Setup-<version>.exe (NSIS), unpackaged Win32.
+# NSIS: main/offline embed the app (LomaTunes-Setup-<version>.exe);
+# Testing online is the single version-independent bootstrapper
+# LomaTunes-Testing-Setup.exe, which downloads the current app
+# from the nativeupdate-testing branch at install time.
 on:
   workflow_dispatch:
     inputs:
@@ -17,12 +20,17 @@ on:
         type: choice
         options: [original, minimal]
         default: original
+      app_variant:
+        description: App identity (testing = independent LomaTunes Testing, never published)
+        type: choice
+        options: [main, testing]
+        default: main
       publish:
         description: Publish prerelease after all tests pass
         type: boolean
         default: false
       installer_variant:
-        description: Installer variant (online = small setup downloading prerequisites/Python payload; offline = everything embedded)
+        description: Installer variant (online = Testing bootstrapper downloading the current app + prerequisites/Python, main small setup; offline = everything embedded)
         type: choice
         options: [online, offline]
         default: online
@@ -30,14 +38,18 @@ on:
 permissions:
   contents: write
 
+# Credit guard (Davi 2026-12-31, a build left running cost
+# almost US$12): a new dispatch cancels the previous run of
+# this workflow on the same ref, and the job hard-stops at
+# 30 minutes (recent runs finish in ~17).
 concurrency:
   group: lomatunes-windows-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
     runs-on: windows-2025-vs2026
-    timeout-minutes: 90
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: LomaTunes-app-for-Windows
@@ -53,6 +65,23 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # Testing needs history to prove versionBaseCommit is
+          # an ancestor of this build (hot version counting);
+          # main builds stay shallow.
+          fetch-depth: 0
+
+      # PowerShell 5.1 parse gate + updater unit cases: the
+      # installed app launches powershell.exe, and pwsh 7 parses
+      # shapes 5.1 rejects -- a multi-line Test-Path shipped in
+      # 0.4.85Testing was a parse error on Davi's PC and killed
+      # the button update before it started (video 2026-12-29).
+      # Parse every shipped .ps1 with the 5.1 parser (nothing
+      # executes) before anything is built or published.
+      - name: PowerShell 5.1 parse gate and updater unit test
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\test-native-updater.ps1 -Mode ParseAndUnit
+          if ($LASTEXITCODE -ne 0) { throw "PowerShell 5.1 parse/unit gate failed: $LASTEXITCODE" }
 
       # Pin npm's cache to a known runner path (runner context is not
       # available in job env). The default Windows profile path did not
@@ -197,10 +226,34 @@ jobs:
           npx react-native autolink-windows
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Show generated diffs (autolink/codegen)
+      # Codegen/autolink sync gate: committed generated headers
+      # must match the specs they were generated from. A spec
+      # edited without regenerating (or headers edited by hand)
+      # shifts event indices between JS and native; the build
+      # must fail here, not on Davi's PC. Line-ending-only
+      # differences are not drift.
+      - name: Codegen/autolink sync gate
         shell: pwsh
         working-directory: .
-        run: git diff --stat -- LomaTunes-app-for-Windows/windows
+        run: |
+          $paths = @(
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/codegen',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.cpp',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.h',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.props',
+            'LomaTunes-app-for-Windows/windows/LomaTunesWindows/AutolinkedNativeModules.g.targets')
+          git diff --stat --ignore-cr-at-eol -- @paths
+          git diff --exit-code --ignore-cr-at-eol -- @paths
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Codegen/autolink output is out of sync with the committed specs. Run npx react-native codegen-windows and npx react-native autolink-windows, then commit the generated files.'
+          }
+          $untracked = git status --porcelain -- @paths |
+            Where-Object { $_ -match '^\?\?' }
+          if ($untracked) {
+            $untracked | ForEach-Object { Write-Host $_ }
+            throw 'Codegen/autolink produced uncommitted generated files. Commit them with the spec change.'
+          }
+          Write-Host 'Codegen/autolink output in sync with committed specs'
 
       - name: Tests
         shell: pwsh
@@ -208,19 +261,37 @@ jobs:
           npm test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # Public Firebase client config from GitHub variables or secrets.
-      # Step-level env only (secrets context is invalid at job level);
-      # values are never printed and empty values must not fail the build.
       - name: Bundle
         shell: pwsh
-        env: &firebase-env
-          EXPO_PUBLIC_FIREBASE_API_KEY: ${{ vars.EXPO_PUBLIC_FIREBASE_API_KEY || secrets.EXPO_PUBLIC_FIREBASE_API_KEY }}
-          EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN: ${{ vars.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || secrets.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN }}
-          EXPO_PUBLIC_FIREBASE_PROJECT_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_PROJECT_ID || secrets.EXPO_PUBLIC_FIREBASE_PROJECT_ID }}
-          EXPO_PUBLIC_FIREBASE_APP_ID: ${{ vars.EXPO_PUBLIC_FIREBASE_APP_ID || secrets.EXPO_PUBLIC_FIREBASE_APP_ID }}
         run: |
-          $firebaseConfigured = [bool]($env:EXPO_PUBLIC_FIREBASE_API_KEY -and $env:EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN -and $env:EXPO_PUBLIC_FIREBASE_PROJECT_ID -and $env:EXPO_PUBLIC_FIREBASE_APP_ID)
-          Write-Host "Firebase public config present: $firebaseConfigured (values not printed; absence does not fail the build)"
+          if ('${{ inputs.app_variant }}' -eq 'testing') {
+            # Bundle identity: About must show the Testing version,
+            # not the main package.json version. Testing versions
+            # ALWAYS end in "Testing" (permanent rule).
+            $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
+            # Hot versions count commits since versionBaseCommit;
+            # a base that is not an ancestor of this build would
+            # miscount and could collide with a published number.
+            git -C .. merge-base --is-ancestor $hotConfig.versionBaseCommit HEAD
+            if ($LASTEXITCODE -ne 0) { throw "hotupdate.json versionBaseCommit $($hotConfig.versionBaseCommit) is not an ancestor of this build" }
+            $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
+            # versionDisplay is the DELIVERY version (base + commits,
+            # same count as the hot payload), base* stays the
+            # hotupdate.json base: stamping the base as the version
+            # hid native deliveries from decideNativeUpdate (the
+            # 0.4.82 payload read as "not newer" than base 0.4.44).
+            $deliveryVersion = (node scripts/hotupdate-manifest.mjs version).Trim()
+            if ($LASTEXITCODE -ne 0 -or $deliveryVersion -notmatch '^\d+\.\d+\.\d+Testing$') { throw "Bad delivery version: $deliveryVersion" }
+            $identity = @{ testing = $true; versionDisplay = $deliveryVersion; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; nativeFingerprint = $fingerprint; sourceCommit = $env:GITHUB_SHA } | ConvertTo-Json -Compress
+            Set-Content -Path src/appIdentity.json -Value $identity -Encoding utf8
+            Write-Host "Testing identity: $deliveryVersion (base $($hotConfig.versionDisplay)) fingerprint $($fingerprint.Substring(0,12))"
+            "LOMATUNES_DELIVERY_VERSION=$deliveryVersion" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+            # One fingerprint for the whole build: the installer
+            # step reuses this value (and asserts its recompute
+            # matches), so bundle identity, installed file and
+            # payload manifest can never drift apart mid-build.
+            "LOMATUNES_NATIVE_FINGERPRINT=$fingerprint" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
           if ('${{ inputs.ui_variant }}' -eq 'minimal') {
             npx react-native bundle --platform windows --dev false --entry-file index.minimal.js --bundle-output build/index.windows.bundle --assets-dest build/assets --reset-cache
           } else {
@@ -252,7 +323,6 @@ jobs:
       - name: Build Release x64
         if: inputs.target == 'release' || inputs.target == 'installer' || inputs.target == 'all'
         shell: pwsh
-        env: *firebase-env
         run: |
           .\scripts\workflow-timing.ps1 mark msbuild_start
           msbuild /restore windows\LomaTunesWindows.sln /p:Configuration=Release /p:Platform=x64 /m /v:minimal /bl:release.binlog
@@ -327,8 +397,11 @@ jobs:
       # to the full Setup when the delta does not apply. Online
       # variant only: the offline distribution embeds Python, whose
       # tree is not part of the delta contract.
+      # Main only: Testing never self-updates (its installer
+      # drops LomaTunes-Update.ps1) and must not ship a delta
+      # manifest naming the main version over the Testing dist.
       - name: Generate update manifest and delta package
-        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'online'
+        if: (inputs.target == 'installer' || inputs.target == 'all') && inputs.installer_variant == 'online' && inputs.app_variant == 'main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -414,25 +487,204 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
             $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           }
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $testing = '${{ inputs.app_variant }}' -eq 'testing'
+          # Testing versions ALWAYS end in "Testing" (permanent rule);
+          # numeric VERSION stays platform-compatible.
+          $hotConfig = Get-Content hotupdate.json -Raw | ConvertFrom-Json
+          $version = if ($testing) { $hotConfig.versionNumeric } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
+          $versionDisplay = if ($testing) { $hotConfig.versionDisplay } else { $version }
+          # Testing + online = the single bootstrapper (Davi
+          # 2026-12-29): no app inside, no version in the name, the
+          # same file installs every future delivery by downloading
+          # the nativeupdate-testing payload. It is generated here
+          # on every installer build so it can never drift from the
+          # scripts in the repo, but it only needs redistributing
+          # when the installer itself changes. Main and the offline
+          # variant keep the embedded per-version setup.
+          $bootstrapper = $testing -and ('${{ inputs.installer_variant }}' -eq 'online')
+          $setupName = if ($bootstrapper) { 'LomaTunes-Testing-Setup.exe' } elseif ($testing) { "LomaTunes-Testing-Setup-$versionDisplay.exe" } else { "LomaTunes-Setup-$version.exe" }
           New-Item -ItemType Directory -Force installer\Output | Out-Null
-          $outFile = (Join-Path (Resolve-Path installer\Output).Path "LomaTunes-Setup-$version.exe")
+          $outFile = (Join-Path (Resolve-Path installer\Output).Path $setupName)
           $distDir = (Resolve-Path dist\LomaTunes).Path
+          $identityDefs = @()
+          if ($testing) {
+            # Own executable identity: same binary renamed, identity
+            # (data dir/title/AUMID) derives from the exe name.
+            Rename-Item (Join-Path $distDir 'LomaTunes.exe') 'LomaTunesTesting.exe'
+            # Testing never self-updates into the main app.
+            Remove-Item (Join-Path $distDir 'LomaTunes-Update.ps1') -ErrorAction SilentlyContinue
+            # Installed native fingerprint NEXT TO THE EXE, outside
+            # anything a hot update can replace: HotUpdate.h refuses
+            # an applied update whose manifest fingerprint differs
+            # (stale bundle over a new native, Davi 0.2.0Testing).
+            # Same value embedded in the bundle's appIdentity.json.
+            $fingerprint = (node scripts/hotupdate-manifest.mjs fingerprint).Trim()
+            if ($fingerprint -notmatch '^[0-9a-f]{64}$') { throw "Bad native fingerprint: $fingerprint" }
+            if ($env:LOMATUNES_NATIVE_FINGERPRINT -and $env:LOMATUNES_NATIVE_FINGERPRINT -ne $fingerprint) {
+              throw "Native fingerprint drifted during build: bundle $($env:LOMATUNES_NATIVE_FINGERPRINT.Substring(0,12)) vs installer $($fingerprint.Substring(0,12))"
+            }
+            # versionDisplay/sourceCommit are THIS delivery's: the
+            # native decision compares the remote delivery against
+            # the installed one read from this file, and the hot
+            # gate requires a hot version newer than it. base*
+            # stays the hotupdate.json base so the next hot payload
+            # matches after a native update with no manual edit.
+            $deliveryVersion = $env:LOMATUNES_DELIVERY_VERSION
+            if (-not $deliveryVersion) { $deliveryVersion = (node scripts/hotupdate-manifest.mjs version).Trim() }
+            if ($deliveryVersion -notmatch '^\d+\.\d+\.\d+Testing$') { throw "Bad delivery version: $deliveryVersion" }
+            $fpJson = @{ nativeFingerprint = $fingerprint; versionDisplay = $deliveryVersion; baseVersionDisplay = $hotConfig.versionDisplay; baseCommit = $hotConfig.versionBaseCommit; sourceCommit = $env:GITHUB_SHA } | ConvertTo-Json -Compress
+            Set-Content -Path (Join-Path $distDir 'native-fingerprint.json') -Value $fpJson -Encoding utf8
+            Write-Host "Installed native fingerprint file: $deliveryVersion $($fingerprint.Substring(0,12))"
+            # VERSIONDISPLAY is the delivery version, matching
+            # native-fingerprint.json above: the installer's staged
+            # identity check and the registry/marker it writes must
+            # name the app being installed, not the hot base. (The
+            # bootstrapper overrides this with its own version and
+            # reads the real one from the downloaded manifest.)
+            $identityDefs = @('/DPRODUCTNAME=LomaTunes Testing','/DEXENAME=LomaTunesTesting.exe','/DDATADIRNAME=LomaTunes Testing','/DINSTALLDIRNAME=LomaTunes Testing',"/DVERSIONDISPLAY=$deliveryVersion",'/DTESTING=1')
+          } else {
+            # Main never carries the Testing native updater.
+            Remove-Item (Join-Path $distDir 'LomaTunes-NativeUpdate.ps1') -ErrorAction SilentlyContinue
+          }
+          # Final distribution manifest over the exact tree being
+          # packaged (FFmpeg staged, Testing renamed, fingerprint
+          # written), verified before makensis: the installer
+          # stages, hash-verifies and reconciles against it, and
+          # the uninstaller deletes only what it lists.
+          node scripts/distribution-manifest.mjs write dist/LomaTunes
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $verifyArgs = @('scripts/distribution-manifest.mjs', 'verify', 'dist/LomaTunes',
+            '--exe', $(if ($testing) { 'LomaTunesTesting.exe' } else { 'LomaTunes.exe' }),
+            '--require', 'Bundle/index.windows.bundle',
+            '--require', 'ffmpeg/ffmpeg.exe',
+            '--require', 'ffmpeg/LICENSE.txt',
+            '--require', 'ffmpeg/FFMPEG-NOTICE.txt',
+            '--require', 'python-app/ytdlp/main.py',
+            '--require', 'python-app/ytdlp/windows_video.py',
+            '--require', 'THIRD-PARTY-NOTICES.txt')
+          if ($testing) { $verifyArgs += @('--require', 'native-fingerprint.json') }
+          if ('${{ inputs.installer_variant }}' -eq 'online') {
+            $verifyArgs += @('--forbid', 'python')
+          } else {
+            $verifyArgs += @('--require', 'python/python312.dll')
+          }
+          node @verifyArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Final distribution verification failed' }
+          # The installer verifies the carried FFmpeg payload
+          # (hash/version/notice) before overwriting; it needs the
+          # pinned version from ffmpeg-payload.json, never a copy.
+          $ffmpegPin = Get-Content installer\ffmpeg-payload.json -Raw | ConvertFrom-Json
           if ('${{ inputs.installer_variant }}' -eq 'online') {
             $payload = Get-Content installer\python-payload.json -Raw | ConvertFrom-Json
             Write-Host "Online installer: Python payload $($payload.version) $($payload.url)"
-            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" installer\LomaTunes.nsi
+            if ($bootstrapper) {
+              # No /DDISTDIR: nothing of the app is packaged. VERSION
+              # 1.0.0 is the bootstrapper's own (metadata only; bump
+              # when the installer itself changes), and PYTHON_* is
+              # only the fallback CPython pin for payloads that do
+              # not declare their own python component yet.
+              $bootstrapDefs = @($identityDefs | ForEach-Object { if ($_ -like '/DVERSIONDISPLAY=*') { '/DVERSIONDISPLAY=1.0.0' } else { $_ } })
+              & $makensis "/DVERSION=1.0.0" "/DOUTFILE=$outFile" /DBOOTSTRAPPER /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" "/DFFMPEG_VERSION=$($ffmpegPin.version)" @bootstrapDefs installer\LomaTunes.nsi
+            } else {
+              & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" /DONLINE "/DPYTHON_URL=$($payload.url)" "/DPYTHON_SHA256=$($payload.sha256)" "/DFFMPEG_VERSION=$($ffmpegPin.version)" @identityDefs installer\LomaTunes.nsi
+            }
           } else {
-            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" installer\LomaTunes.nsi
+            & $makensis "/DVERSION=$version" "/DDISTDIR=$distDir" "/DOUTFILE=$outFile" "/DFFMPEG_VERSION=$($ffmpegPin.version)" @identityDefs installer\LomaTunes.nsi
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $setupName = "LomaTunes-Setup-$version.exe"
           $setup = "installer\Output\$setupName"
           if (-not (Test-Path $setup)) { throw "Installer not produced: $setup" }
+          if ($bootstrapper -and (Get-Item $setup).Length -gt 2MB) {
+            throw "Bootstrapper is $((Get-Item $setup).Length) bytes; it must carry scripts only, never the app"
+          }
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
           Write-Host "$setupName (${{ inputs.installer_variant }}): $((Get-Item $setup).Length) bytes SHA256: $hash"
           "$setupName SHA256: $hash" >> $env:GITHUB_STEP_SUMMARY
           .\scripts\workflow-timing.ps1 mark installer_end
+
+      # Testing native update payload: the whole distribution
+      # (exe/DLLs/Bundle/python-app/ffmpeg/scripts) except CPython
+      # (python/, carried as the pinned components[] zip), the
+      # oauth-client.json credential and sourcemaps, published to
+      # the nativeupdate-testing branch for the shipped PowerShell
+      # updater. The manifest carries the DELIVERY version (base +
+      # commits, like the hot payload); stamping the installer base
+      # hid the 0.4.82 delivery from the app's decision. No
+      # continue-on-error: a payload that does not publish is a
+      # failed build, with the error in the log (Davi). Not a
+      # Release; publish=false Testing rule stands.
+      # Order (Davi 2026-12-29): publish BEFORE the install test
+      # below, with dist + installer already built, so the
+      # bootstrapper install test downloads THIS delivery from
+      # GitHub instead of the previously published one.
+      - name: Publish Testing native update payload
+        if: success() && inputs.app_variant == 'testing' && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $dist = (Resolve-Path dist\LomaTunes).Path
+          $payload = Join-Path $env:RUNNER_TEMP 'nativeupdate-dist'
+          if (Test-Path $payload) { Remove-Item $payload -Recurse -Force }
+          New-Item -ItemType Directory -Force $payload | Out-Null
+          # Previous published manifest, only to compute removed[]
+          # (files that left the distribution). A missing branch is
+          # a first publish, not a failure; anything else is logged.
+          $previousManifest = Join-Path $env:RUNNER_TEMP 'native-manifest-previous.json'
+          Remove-Item $previousManifest -Force -ErrorAction SilentlyContinue
+          try {
+            Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/nativeupdate-testing/native-manifest.json" -OutFile $previousManifest -UseBasicParsing
+            Write-Host 'Previous native manifest fetched for removed[] computation'
+          } catch {
+            Write-Warning "Previous native manifest unavailable ($($_.Exception.Message)); removed[] will be empty"
+            Remove-Item $previousManifest -Force -ErrorAction SilentlyContinue
+          }
+          $nativeArgs = @('scripts/hotupdate-manifest.mjs', 'native-build', $dist, $payload, $env:GITHUB_SHA)
+          if (Test-Path $previousManifest) { $nativeArgs += $previousManifest }
+          node @nativeArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Native payload assembly failed (see error above)' }
+          # Explicit offer simulation before anything is pushed:
+          # installed on the previous delivery/base + this manifest
+          # must decide native-update, installed on this delivery
+          # must not. Failing here fails the build.
+          node scripts/hotupdate-manifest.mjs native-validate (Join-Path $payload 'native-manifest.json')
+          if ($LASTEXITCODE -ne 0) { throw 'Native manifest offer simulation failed (see error above)' }
+          $manifest = Get-Content (Join-Path $payload 'native-manifest.json') -Raw | ConvertFrom-Json
+          if ($env:LOMATUNES_DELIVERY_VERSION -and $manifest.versionDisplay -ne $env:LOMATUNES_DELIVERY_VERSION) { throw "Native manifest version $($manifest.versionDisplay) != delivery $env:LOMATUNES_DELIVERY_VERSION" }
+          if ($manifest.sourceCommit -ne $env:GITHUB_SHA) { throw "Native manifest sourceCommit $($manifest.sourceCommit) != $env:GITHUB_SHA" }
+          Set-Location $payload
+          git init -q -b nativeupdate-testing
+          git config core.autocrlf false
+          git config user.name "Davixdsh"
+          git config user.email "232292695+Davixdsh@users.noreply.github.com"
+          git add -A
+          if ($LASTEXITCODE -ne 0) { throw 'git add of native payload failed' }
+          git commit -q -m "nativeupdate payload $($manifest.versionDisplay) [skip ci]"
+          if ($LASTEXITCODE -ne 0) { throw 'git commit of native payload failed' }
+          git push -f "https://x-access-token:$env:GH_TOKEN@github.com/$env:GITHUB_REPOSITORY.git" nativeupdate-testing
+          if ($LASTEXITCODE -ne 0) { throw 'Push of nativeupdate-testing payload failed; Verificar atualizacoes would not offer this delivery' }
+          Write-Host "Published nativeupdate-testing payload $($manifest.versionDisplay) ($($manifest.files.Count) files, $($manifest.removed.Count) removed, $($manifest.components.Count) component(s))"
+          # The install test right after this downloads the payload
+          # from the plain raw URL the bootstrapper uses; wait until
+          # that URL serves THIS delivery (raw CDN can lag a force
+          # push), or the test would silently install the previous
+          # one and its exact-delivery assertions would be lying.
+          $published = $false
+          foreach ($attempt in 1..24) {
+            try {
+              $remoteFile = Join-Path $env:RUNNER_TEMP 'native-manifest-published.json'
+              Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/nativeupdate-testing/native-manifest.json" -OutFile $remoteFile -UseBasicParsing
+              $remote = Get-Content $remoteFile -Raw | ConvertFrom-Json
+              if ($remote.versionDisplay -eq $manifest.versionDisplay -and $remote.sourceCommit -eq $env:GITHUB_SHA) { $published = $true; break }
+              Write-Host "Published manifest not visible yet (saw $($remote.versionDisplay) $($remote.sourceCommit)); waiting"
+            } catch {
+              Write-Host "Published manifest fetch failed ($($_.Exception.Message)); waiting"
+            }
+            Start-Sleep -Seconds 15
+          }
+          if (-not $published) { throw "Published native manifest $($manifest.versionDisplay) not visible on raw.githubusercontent.com after waiting; the install test would download the previous delivery" }
+          Write-Host "Published manifest $($manifest.versionDisplay) visible; install test will download this delivery"
+
 
       # Real per-user install test on the runner: silent setup, Start
       # Menu and desktop shortcuts by default, app process
@@ -442,21 +694,46 @@ jobs:
       - name: Install, launch and uninstall test
         if: success() && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
+        env:
+          APP_VARIANT: ${{ inputs.app_variant }}
+          INSTALLER_VARIANT: ${{ inputs.installer_variant }}
+          UI_VARIANT: ${{ inputs.ui_variant }}
         run: |
-          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          $setup = (Resolve-Path "installer\Output\LomaTunes-Setup-$version.exe").Path
+          $testing = $env:APP_VARIANT -eq 'testing'
+          $appName = if ($testing) { 'LomaTunes Testing' } else { 'LomaTunes' }
+          $exeName = if ($testing) { 'LomaTunesTesting.exe' } else { 'LomaTunes.exe' }
+          $procName = if ($testing) { 'LomaTunesTesting' } else { 'LomaTunes' }
+          $version = if ($testing) { (Get-Content hotupdate.json -Raw | ConvertFrom-Json).versionDisplay } else { (Get-Content package.json -Raw | ConvertFrom-Json).version }
+          # Bootstrapper downloads the delivery published on
+          # nativeupdate-testing -- which the step right before
+          # this one just published from THIS build (and waited
+          # until raw serves it), so the assertions below expect
+          # this build's exact delivery, not the previous one.
+          $bootstrapper = $testing -and ($env:INSTALLER_VARIANT -eq 'online')
+          $setupFile = if ($bootstrapper) { 'LomaTunes-Testing-Setup.exe' } elseif ($testing) { "LomaTunes-Testing-Setup-$version.exe" } else { "LomaTunes-Setup-$version.exe" }
+          $setup = (Resolve-Path "installer\Output\$setupFile").Path
           # Seed disposable cache + user data before installing: setup
           # must clear only cache folders and preserve user data.
-          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          $dataDir = "$env:LOCALAPPDATA\$appName"
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             New-Item -ItemType Directory -Force (Join-Path $dataDir $cacheDir) | Out-Null
             Set-Content (Join-Path $dataDir "$cacheDir\stale.tmp") 'cache'
           }
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
+          # Seed a previous install: an obsolete app file listed
+          # in its manifest (must be reconciled away) and a user
+          # file not listed anywhere (must survive install and
+          # uninstall). The staged swap + Preserve logic decides.
+          $appDirSeed = "$env:LOCALAPPDATA\Programs\$appName"
+          New-Item -ItemType Directory -Force $appDirSeed | Out-Null
+          Set-Content (Join-Path $appDirSeed 'obsolete-app-file.dll') 'old'
+          Set-Content (Join-Path $appDirSeed 'user-keep.txt') 'mine'
+          $seedManifest = @{ format = 1; files = @(@{ path = 'obsolete-app-file.dll'; size = 3; sha256 = ('0' * 64) }) } | ConvertTo-Json -Depth 4
+          Set-Content (Join-Path $appDirSeed 'distribution-manifest.json') $seedManifest -Encoding utf8
           $proc = Start-Process $setup -ArgumentList '/S' -Wait -PassThru
-          if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; throw "Setup failed: $($proc.ExitCode)" }
-          $appDir = "$env:LOCALAPPDATA\Programs\LomaTunes"
-          foreach ($must in @('LomaTunes.exe','Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','ffmpeg\ffmpeg.exe','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt')) {
+          if ($proc.ExitCode -ne 0) { $plog = Join-Path $env:TEMP 'lomatunes-prerequisites.log'; if (Test-Path $plog) { Get-Content $plog }; $dlog = Join-Path $env:TEMP 'lomatunes-installer-diag.log'; if (Test-Path $dlog) { Get-Content $dlog }; throw "Setup failed: $($proc.ExitCode)" }
+          $appDir = "$env:LOCALAPPDATA\Programs\$appName"
+          foreach ($must in @($exeName,'Bundle\index.windows.bundle','python\python312.dll','python-app\ytdlp\innertube.py','python-app\ytdlp\main.py','python-app\ytdlp\windows_video.py','ffmpeg\ffmpeg.exe','ffmpeg\ffmpeg.exe.sha256','ffmpeg\LICENSE.txt','ffmpeg\FFMPEG-NOTICE.txt','THIRD-PARTY-NOTICES.txt')) {
             if (-not (Test-Path (Join-Path $appDir $must))) { throw "Installed app missing $must" }
           }
           # Bundled FFmpeg must actually run from the installed
@@ -467,24 +744,132 @@ jobs:
           $ffmpegVersion = & (Join-Path $appDir 'ffmpeg\ffmpeg.exe') -version 2>&1 | Out-String
           if ($LASTEXITCODE -ne 0 -or $ffmpegVersion -notmatch 'ffmpeg version') { throw "Installed ffmpeg.exe -version failed: $ffmpegVersion" }
           if ($ffmpegVersion -match '--enable-gpl' -or $ffmpegVersion -match '--enable-nonfree') { throw 'Installed ffmpeg.exe is a GPL/nonfree build' }
+          # Installed exe must match its hash sidecar and the pin:
+          # a partial overwrite (old exe, new notice) fails here.
+          $ffmpegPin = Get-Content installer\ffmpeg-payload.json -Raw | ConvertFrom-Json
+          # Bootstrapper too: it installed the payload published
+          # from this build just above, so its FFmpeg is this
+          # build's pinned one.
+          if (-not $ffmpegVersion.Contains("ffmpeg version $($ffmpegPin.version)")) { throw "Installed ffmpeg.exe is not the pinned $($ffmpegPin.version): $ffmpegVersion" }
+          $installedHash = (Get-FileHash (Join-Path $appDir 'ffmpeg\ffmpeg.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $recordedHash = (Get-Content (Join-Path $appDir 'ffmpeg\ffmpeg.exe.sha256') -Raw).Trim().ToLowerInvariant()
+          if ($installedHash -ne $recordedHash) { throw 'Installed ffmpeg.exe hash does not match ffmpeg.exe.sha256' }
+          $ffmpegNotice = Get-Content (Join-Path $appDir 'ffmpeg\FFMPEG-NOTICE.txt') -Raw
+          if (-not $ffmpegNotice.Contains('LomaAudioEngine')) { throw 'Installed FFMPEG-NOTICE.txt does not describe the audio engine use' }
           Write-Host "Installed FFmpeg OK: $(($ffmpegVersion -split "`n")[0].Trim()) (static, no DLLs)"
-          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\LomaTunes.lnk"
+          if ($testing) {
+            # LomaAudioEngine HTTP pacing/reconnect args must exist in
+            # the bundled minimal FFmpeg, or every stream load fails
+            # at spawn. Prove them on the installed binary.
+            $ffmpegHelp = & (Join-Path $appDir 'ffmpeg\ffmpeg.exe') -hide_banner -h full 2>&1 | Out-String
+            foreach ($opt in @('readrate_initial_burst','reconnect_on_network_error','reconnect_on_http_error')) {
+              if ($ffmpegHelp -notmatch $opt) { throw "Installed ffmpeg.exe lacks -$opt (audio engine pacing/reconnect)" }
+            }
+            Write-Host 'Installed FFmpeg pacing/reconnect options present'
+            if (-not (Test-Path (Join-Path $appDir 'native-fingerprint.json'))) { throw 'Installed app missing native-fingerprint.json' }
+          }
+          $startMenu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$appName.lnk"
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing' }
-          if (-not (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk")) { throw 'Desktop shortcut missing by default' }
+          if (-not (Test-Path "$env:USERPROFILE\Desktop\$appName.lnk")) { throw 'Desktop shortcut missing by default' }
           foreach ($cacheDir in @('audio_cache','video_cache','cache')) {
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Installer did not clear $cacheDir" }
           }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'Installer removed user data while clearing cache' }
           $installedVersion = Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw
-          $packageVersion = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          # Marker names the installed delivery: this build's,
+          # embedded or downloaded by the bootstrapper from the
+          # payload published just above.
+          $packageVersion = if ($testing -and $env:LOMATUNES_DELIVERY_VERSION) { $env:LOMATUNES_DELIVERY_VERSION } elseif ($bootstrapper) { (Get-Content (Join-Path $appDir 'native-fingerprint.json') -Raw | ConvertFrom-Json).versionDisplay } else { $version }
           if ($installedVersion.Trim() -ne $packageVersion) { throw "Installed version marker mismatch: $installedVersion vs $packageVersion" }
+          if ($bootstrapper) { Write-Host "Bootstrapper installed this build's published delivery $packageVersion" }
+          if (Test-Path (Join-Path $appDir 'obsolete-app-file.dll')) { throw 'Obsolete app file survived the staged install (reconciliation failed)' }
+          if (-not (Test-Path (Join-Path $appDir 'user-keep.txt'))) { throw 'User file in install folder was removed by the installer' }
+          if (-not (Test-Path (Join-Path $appDir 'distribution-manifest.json'))) { throw 'Installed app missing distribution-manifest.json' }
           Write-Host "Installer cache clear OK; user data preserved; version $packageVersion"
           .\scripts\workflow-timing.ps1 mark install_end
-          Start-Process (Join-Path $appDir 'LomaTunes.exe') -WorkingDirectory $appDir
+          if ($testing) {
+            $installedIdentity = Get-Content (Join-Path $appDir 'native-fingerprint.json') -Raw | ConvertFrom-Json
+            $installedFp = $installedIdentity.nativeFingerprint
+            # Embedded or bootstrapper-downloaded, the installed
+            # identity is THIS build's delivery (the payload was
+            # published from this build just above): exact base,
+            # delivery version and source commit.
+            if ($installedIdentity.baseVersionDisplay -ne $version -or $installedIdentity.baseCommit -notmatch '^[0-9a-f]{40}$') { throw "Installed native-fingerprint.json base mismatch: $($installedIdentity.baseVersionDisplay) $($installedIdentity.baseCommit)" }
+            # Installed version is the DELIVERY version (base+commits),
+            # not the base: the native decision compares against it.
+            if ($env:LOMATUNES_DELIVERY_VERSION -and $installedIdentity.versionDisplay -ne $env:LOMATUNES_DELIVERY_VERSION) { throw "Installed native-fingerprint.json version $($installedIdentity.versionDisplay) != delivery $env:LOMATUNES_DELIVERY_VERSION" }
+            if ($installedIdentity.sourceCommit -ne $env:GITHUB_SHA) { throw "Installed native-fingerprint.json sourceCommit mismatch: $($installedIdentity.sourceCommit)" }
+            if ($installedFp -notmatch '^[0-9a-f]{64}$') { throw "Installed native-fingerprint.json invalid: $installedFp" }
+            $hotCurrent = Join-Path $dataDir 'hotupdate\current'
+            # Phase 1 (Davi 0.2.0Testing): a STALE applied update --
+            # manifest fingerprint from another native build -- must
+            # be discarded at startup and the bundled files loaded,
+            # never the stale bundle over the new binary.
+            New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
+            Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
+            Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
+            # Real hot payloads carry only .py (oauth-client.json is a
+            # credential and never rides the public payload); seed the
+            # same shape so CI cannot mask the installed-python-app
+            # credential lookup the hot copy depends on.
+            Remove-Item (Join-Path $hotCurrent 'python-app\ytdlp\oauth-client.json') -Force -ErrorAction SilentlyContinue
+            $staleManifest = @{ format = 1; versionDisplay = $version; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = ('0' * 64); files = @() } | ConvertTo-Json -Compress
+            Set-Content (Join-Path $hotCurrent 'manifest.json') $staleManifest -Encoding utf8
+            Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":false,"attempts":0}' -Encoding utf8
+            Start-Process (Join-Path $appDir $exeName) -WorkingDirectory $appDir
+            $staleApp = $null
+            foreach ($i in 1..20) {
+              Start-Sleep -Seconds 1
+              $staleApp = Get-Process -Name $procName -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($staleApp) { break }
+            }
+            if (-not $staleApp) { throw 'Stale-hotupdate phase: process did not start' }
+            Start-Sleep -Seconds 8
+            $staleLog = "$env:LOCALAPPDATA\$appName\logs\startup.log"
+            # Shared read: log collection must never fail the
+            # build (file-in-use is a silly error, Davi's rule).
+            $staleLogText = ''
+            try {
+              $s = [System.IO.File]::Open($staleLog, 'Open', 'Read', 'ReadWrite')
+              try { $staleLogText = (New-Object System.IO.StreamReader($s)).ReadToEnd() }
+              finally { $s.Dispose() }
+            } catch { Write-Host "diagnostic: startup.log unreadable: $($_.Exception.Message)" }
+            Stop-Process -Id $staleApp.Id -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+            if ($staleLogText -notmatch 'hotupdate: discarded stale update') {
+              throw 'Stale hot update was not discarded (see startup.log)'
+            }
+            if (Test-Path $hotCurrent) { throw 'Stale hot update current/ still present after discard' }
+            Write-Host 'Stale hot update discarded at startup; bundled files loaded'
+            # Phase 2: prove an APPLIED hot update with the MATCHING
+            # fingerprint actually loads (0.1.7Testing shipped a
+            # BundleRootPath one folder too high, so the update never
+            # loaded and silently rolled back). Seed current/ with a
+            # copy of the installed bundle+python and a pending boot
+            # state, exactly like activate() leaves it.
+            New-Item -ItemType Directory -Force (Join-Path $hotCurrent 'Bundle') | Out-Null
+            Copy-Item (Join-Path $appDir 'Bundle\index.windows.bundle') (Join-Path $hotCurrent 'Bundle\index.windows.bundle')
+            Copy-Item (Join-Path $appDir 'python-app') (Join-Path $hotCurrent 'python-app') -Recurse
+            # Real hot payloads carry only .py (oauth-client.json is a
+            # credential and never rides the public payload); seed the
+            # same shape so CI cannot mask the installed-python-app
+            # credential lookup the hot copy depends on.
+            Remove-Item (Join-Path $hotCurrent 'python-app\ytdlp\oauth-client.json') -Force -ErrorAction SilentlyContinue
+            # Seed must be newer than the INSTALLED delivery version
+            # in native-fingerprint.json (the native hot gate compares
+            # against it), not merely base+1.
+            $seedParts = $installedIdentity.versionDisplay -replace 'Testing$','' -split '\.'
+            $seedVersion = "$($seedParts[0]).$($seedParts[1]).$([int]$seedParts[2] + 1)Testing"
+            $seedManifest = @{ format = 1; versionDisplay = $seedVersion; baseVersionDisplay = $installedIdentity.baseVersionDisplay; baseCommit = $installedIdentity.baseCommit; sourceCommit = $env:GITHUB_SHA; publishedAt = '2026-12-24T00:00:00.000Z'; nativeFingerprint = $installedFp; files = @() } | ConvertTo-Json -Compress
+            Set-Content (Join-Path $hotCurrent 'manifest.json') $seedManifest -Encoding utf8
+            Set-Content (Join-Path $dataDir 'hotupdate\state.json') '{"pending":true,"attempts":0}' -Encoding utf8
+            Write-Host 'Seeded applied hot update for boot-path proof'
+          }
+          Start-Process (Join-Path $appDir $exeName) -WorkingDirectory $appDir
           $app = $null
           foreach ($i in 1..20) {
             Start-Sleep -Seconds 1
-            $app = Get-Process -Name 'LomaTunes' -ErrorAction SilentlyContinue | Select-Object -First 1
+            $app = Get-Process -Name $procName -ErrorAction SilentlyContinue | Select-Object -First 1
             if ($app) { break }
           }
           if (-not $app) { throw 'LomaTunes process did not start' }
@@ -494,15 +879,27 @@ jobs:
           Write-Host "App process alive after launch: PID $($app.Id)"
           # Interface must actually mount (UI Automation on the installed
           # exe), not just keep a process alive.
-          $expected = if ('${{ inputs.ui_variant }}' -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Biblioteca' }
-          $searchQuery = if ('${{ inputs.ui_variant }}' -eq 'minimal') { '' } else { 'lofi beats' }
-          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery
+          $expected = if ($env:UI_VARIANT -eq 'minimal') { 'LOMATUNES_JS_ROOT_OK' } else { 'Biblioteca' }
+          $searchQuery = if ($env:UI_VARIANT -eq 'minimal') { '' } else { 'Hall of Fame Stray Kids' }
+          & .\scripts\check-ui.ps1 -ExpectedName $expected -TimeoutSeconds 60 -SearchQuery $searchQuery -AppName $appName -ProcName $procName
           $uiOk = ($LASTEXITCODE -eq 0)
-          $log = "$env:LOCALAPPDATA\LomaTunes\logs\startup.log"
-          if (Test-Path $log) { Write-Host '--- startup.log ---'; Get-Content $log }
-          if (-not $uiOk) { throw "Interface/search check failed (see check-ui output above; expected element '$expected')" }
-          if ('${{ inputs.ui_variant }}' -ne 'minimal') {
-            $logText = if (Test-Path $log) { Get-Content $log -Raw } else { '' }
+          $log = "$env:LOCALAPPDATA\$appName\logs\startup.log"
+          try {
+            if (Test-Path $log) {
+              Write-Host '--- startup.log ---'
+              $s = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+              try { Write-Host (New-Object System.IO.StreamReader($s)).ReadToEnd() }
+              finally { $s.Dispose() }
+            }
+          } catch { Write-Host "diagnostic: startup.log unreadable: $($_.Exception.Message)" }
+          if (-not $uiOk) { throw "Interface/search/clip check failed (see check-ui output above; shell element '$expected' is only the mount gate -- the failing gate is named in the check-ui output)" }
+          if ($env:UI_VARIANT -ne 'minimal') {
+            $logText = ''
+            try {
+              $s = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+              try { $logText = (New-Object System.IO.StreamReader($s)).ReadToEnd() }
+              finally { $s.Dispose() }
+            } catch { Write-Host "diagnostic: startup.log unreadable: $($_.Exception.Message)" }
             if ($logText -notmatch 'Python status:.*"search_ready":true') {
               throw 'Embedded Python not search-ready in installed app (see startup.log above)'
             }
@@ -517,29 +914,54 @@ jobs:
             if (($logText -match 'mediaOpened generation=') -and
                 ($logText -match 'firstPlaying generation=')) {
               Write-Host 'Playback diagnostic: mediaOpened and firstPlaying evidenced in startup.log'
-            } elseif ($logText -match 'YTDLP_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
+            } elseif ($logText -match 'INNERTUBE_AUTH_REQUIRED|Sign in to confirm.*not a bot') {
               Write-Host 'Playback diagnostic: NOT evidenced in CI - YouTube anti-bot blocked extraction on the runner; manual playback test required'
             } else {
               Write-Host 'Playback diagnostic: NOT evidenced in CI - no mediaOpened/firstPlaying in startup.log; manual playback test required'
             }
+            if ($testing -and $logText -notmatch 'hotupdate: loading applied update') {
+              throw 'Applied hot update did not load (see startup.log above)'
+            }
+            if ($testing -and $logText -notmatch 'JS bundle loaded successfully') {
+              throw 'Hot update bundle did not load successfully (see startup.log above)'
+            }
+            if ($testing) {
+              $hotState = Get-Content (Join-Path $dataDir 'hotupdate\state.json') -Raw
+              if ($hotState -notmatch '"pending":\s*false') {
+                throw "Hot update boot was not acked by JS: $hotState"
+              }
+              Write-Host 'Applied hot update loaded and acked in startup.log/state.json'
+            }
             if ($logText -notmatch 'Update cache clear: version=.*cleared=true') {
               throw 'First launch did not clear AsyncStorage cache for installed version'
             }
+            # Honesty: F11 is hard-gated in check-ui.ps1 via the
+            # presenter log lines; videoclip first-frame is NOT
+            # evidenced in CI (needs a logged-in counterpart and
+            # non-antibot extraction) and remains a manual test.
+            if ($logText -match 'fullscreen presenterAfter=fullscreen') {
+              Write-Host 'F11 fullscreen evidenced in startup.log (check-ui gate)'
+            }
+            Write-Host 'Videoclip diagnostic: NOT evidenced in CI - first frame needs a logged-in counterpart and non-antibot extraction on the runner; manual videoclip test required'
+            "Videoclip first-frame: NOT evidenced in CI (manual test required); F11: gated via check-ui presenter log" >> $env:GITHUB_STEP_SUMMARY
             Write-Host 'Embedded Python and search evidenced in startup.log'
           }
           Write-Host "Interface mounted: '$expected' found via UI Automation"
           Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
           .\scripts\workflow-timing.ps1 mark launch_end
           # User data must survive uninstall by default.
-          $dataDir = "$env:LOCALAPPDATA\LomaTunes"
+          $dataDir = "$env:LOCALAPPDATA\$appName"
           New-Item -ItemType Directory -Force $dataDir | Out-Null
           Set-Content (Join-Path $dataDir 'preserve-me.txt') 'data'
           $uninstaller = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
           if (-not $uninstaller) { throw 'Uninstaller missing' }
           $un = Start-Process $uninstaller.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un.ExitCode -ne 0) { throw "Uninstall failed: $($un.ExitCode)" }
-          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after uninstall' }
+          if (Test-Path (Join-Path $appDir $exeName)) { throw 'App executable remains after uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by uninstall' }
+          if (-not (Test-Path (Join-Path $appDir 'user-keep.txt'))) { throw 'Uninstaller deleted a user file from the install folder' }
+          if (Test-Path (Join-Path $appDir 'Bundle\index.windows.bundle')) { throw 'Uninstaller left the app bundle behind' }
+          Write-Host 'Uninstaller removed only app files; user file in install folder preserved'
           .\scripts\workflow-timing.ps1 mark uninstall_end
           # Reinstall (update path) opting out of the desktop shortcut:
           # data must still be there, and
@@ -550,9 +972,9 @@ jobs:
           }
           $proc2 = Start-Process $setup -ArgumentList '/S','/DESKTOPICON=0' -Wait -PassThru
           if ($proc2.ExitCode -ne 0) { throw "Reinstall failed: $($proc2.ExitCode)" }
-          if (-not (Test-Path (Join-Path $appDir 'LomaTunes.exe'))) { throw 'Reinstall missing LomaTunes.exe' }
+          if (-not (Test-Path (Join-Path $appDir $exeName))) { throw 'Reinstall missing LomaTunes.exe' }
           if (-not (Test-Path $startMenu)) { throw 'Start Menu shortcut missing after reinstall' }
-          if (Test-Path "$env:USERPROFILE\Desktop\LomaTunes.lnk") { throw 'Desktop shortcut remains after opting out' }
+          if (Test-Path "$env:USERPROFILE\Desktop\$appName.lnk") { throw 'Desktop shortcut remains after opting out' }
           # The desktop shortcut once rendered blank because it relied on
           # Explorer extracting the exe's embedded icon; it must carry an
           # explicit IconLocation to the shipped LomaTunes.ico.
@@ -568,23 +990,78 @@ jobs:
             if (Test-Path (Join-Path $dataDir $cacheDir)) { throw "Reinstall did not clear $cacheDir" }
           }
           Write-Host 'Reinstall with desktop shortcut opt-out OK'
+          if ($bootstrapper) {
+            # Reinstalling over the installed app with the same
+            # bootstrapper is a delta update: unchanged files are
+            # reused by hash, data/profiles survive, and the app
+            # stays installed at the published delivery.
+            $proc3 = Start-Process $setup -ArgumentList '/S','/DESKTOPICON=0' -Wait -PassThru
+            if ($proc3.ExitCode -ne 0) { throw "Bootstrapper delta reinstall failed: $($proc3.ExitCode)" }
+            if (-not (Test-Path (Join-Path $appDir $exeName))) { throw 'Delta reinstall missing exe' }
+            if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data lost on delta reinstall' }
+            $deltaVersion = (Get-Content (Join-Path $dataDir 'installed-version.txt') -Raw).Trim()
+            if ($deltaVersion -ne $packageVersion) { throw "Delta reinstall version marker $deltaVersion != $packageVersion" }
+            # Count the downloads (Davi 2026-12-29): reinstalling
+            # the SAME delivery over itself must download zero app
+            # files and reuse every one by hash. The installer
+            # diag log carries the bootstrapper counts; the last
+            # bootstrap line is this delta reinstall.
+            # NSIS $TEMP is the per-user temp, not the runner's
+            # $env:TEMP (D:\a\_temp): check both.
+            $diag = ''
+            foreach ($candidate in @((Join-Path $env:TEMP 'lomatunes-installer-diag.log'),
+                (Join-Path $env:LOCALAPPDATA 'Temp\lomatunes-installer-diag.log'))) {
+              if (Test-Path $candidate) {
+                $diag += Get-Content $candidate -Raw
+              }
+            }
+            if (-not $diag) { throw 'Installer diag log not found in TEMP or LOCALAPPDATA\Temp' }
+            $bootstrapLines = @([regex]::Matches($diag, 'filesDownloaded=(\d+) filesReused=(\d+) bytesDownloaded=(\d+) bytesReused=(\d+)'))
+            if ($bootstrapLines.Count -eq 0) {
+              Write-Host "Installer diag log tail:`n$(($diag -split "`n" | Select-Object -Last 20) -join "`n")"
+              throw 'Installer diag log has no bootstrap download counts'
+            }
+            $last = $bootstrapLines[$bootstrapLines.Count - 1]
+            $dl = [int]$last.Groups[1].Value; $reused = [int]$last.Groups[2].Value
+            $dlBytes = [long]$last.Groups[3].Value; $reusedBytes = [long]$last.Groups[4].Value
+            Write-Host "Bootstrapper delta counts: downloaded=$dl ($dlBytes bytes) reused=$reused ($reusedBytes bytes)"
+            if ($dl -gt 2 -or $dlBytes -gt 1MB) { throw "Delta reinstall of the same delivery downloaded $dl file(s) ($dlBytes bytes); unchanged files must be reused by hash" }
+            if ($reused -lt 40 -or $reusedBytes -le 0) { throw "Delta reinstall reused only $reused file(s); expected the whole app reused" }
+            Write-Host "Bootstrapper delta reinstall OK at $deltaVersion"
+          }
           $uninstaller2 = Get-ChildItem $appDir -Filter 'uninstall.exe' | Select-Object -First 1
           $un2 = Start-Process $uninstaller2.FullName -ArgumentList '/S' -Wait -PassThru
           if ($un2.ExitCode -ne 0) { throw "Second uninstall failed: $($un2.ExitCode)" }
-          if (Test-Path (Join-Path $appDir 'LomaTunes.exe')) { throw 'App executable remains after second uninstall' }
+          if (Test-Path (Join-Path $appDir $exeName)) { throw 'App executable remains after second uninstall' }
           if (-not (Test-Path (Join-Path $dataDir 'preserve-me.txt'))) { throw 'User data removed by second uninstall' }
           .\scripts\workflow-timing.ps1 mark reinstall_end
+
+      # Button/pop-up transition proof (not the bootstrapper):
+      # seed a 0.4.85Testing-shaped install from this dist and
+      # run the shipped updater script hidden against the payload
+      # published above, plus a failure simulation that must
+      # return an honest failed result with files untouched.
+      - name: Native updater transition simulation (0.4.85 to delivery)
+        if: success() && inputs.app_variant == 'testing' && (inputs.target == 'installer' || inputs.target == 'all')
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File scripts\test-native-updater.ps1 -Mode Transition -DistDir (Resolve-Path dist\LomaTunes).Path -DeliveryVersion $env:LOMATUNES_DELIVERY_VERSION
+          if ($LASTEXITCODE -ne 0) { throw "Native updater transition simulation failed: $LASTEXITCODE" }
 
       # Publish only after build + distribution + install/launch/
       # uninstall/reinstall tests all passed. The Setup is the main
       # Release asset; a SHA256 file accompanies it.
       - name: Publish prerelease with installer
-        if: success() && inputs.publish && inputs.ui_variant == 'original' && (inputs.target == 'installer' || inputs.target == 'all')
+        if: success() && inputs.publish && inputs.app_variant == 'main' && inputs.ui_variant == 'original' && (inputs.target == 'installer' || inputs.target == 'all')
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          # Recompute here: $setupName was set in the NSIS build
+          # step, and PowerShell variables do not survive across
+          # steps -- the publish step read an empty name and
+          # hashed/released "installer\Output\".
           $setupName = "LomaTunes-Setup-$version.exe"
           $setup = "installer\Output\$setupName"
           $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
@@ -649,10 +1126,38 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: LomaTunes-Setup-${{ github.sha }}
-          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes-Setup-*.exe
+          path: LomaTunes-app-for-Windows/installer/Output/LomaTunes*-Setup*.exe
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+      # upload-artifact rejects paths outside the workspace mixed
+      # with workspace paths (rootDirectory is not a parent), so
+      # stage the logs inside the workspace first.
+      - name: Stage startup log for upload
+        if: always()
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $dest = 'ci-logs'
+          New-Item -ItemType Directory -Force $dest | Out-Null
+          foreach ($name in @('LomaTunes', 'LomaTunes Testing')) {
+            $log = Join-Path $env:LOCALAPPDATA "$name\logs\startup.log"
+            try {
+              if (Test-Path $log) {
+                # Shared copy: the app may still hold the log.
+                $src = [System.IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+                try {
+                  $dst = [System.IO.File]::Create((Join-Path $dest "$name-startup.log"))
+                  try { $src.CopyTo($dst) } finally { $dst.Dispose() }
+                } finally { $src.Dispose() }
+              }
+            } catch {
+              Write-Host "diagnostic: could not stage $name startup.log: $($_.Exception.Message)"
+            }
+          }
+          Get-ChildItem $dest -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host "staged $($_.FullName)" }
 
       - name: Upload startup log
         if: always()
@@ -661,7 +1166,7 @@ jobs:
         with:
           name: lomatunes-startup-log-${{ github.sha }}
           path: |
-            ~\AppData\Local\LomaTunes\logs\startup.log
+            LomaTunes-app-for-Windows/ci-logs/*.log
             LomaTunes-app-for-Windows/ui-screenshot*.png
           if-no-files-found: ignore
           retention-days: 14

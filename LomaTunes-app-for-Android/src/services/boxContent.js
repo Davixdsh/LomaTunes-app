@@ -1,4 +1,3 @@
-import { ensurePreferencesSession, initializeFirebase } from '../config/firebase';
 import { getVideoId, cleanArtistName } from './artistService';
 import { fetchLyricsForTrack, romanizeLyricsData } from './lyricsService';
 import { getHistory, getMostPlayed, getPlaylists, getPlaylistTracks } from './musicService';
@@ -50,13 +49,9 @@ function revision(text) {
 }
 
 export async function loadBoxCatalog(previous) {
-  const { auth } = initializeFirebase();
-  const empty = { profile: { name: 'Convidado', guest: true }, mostPlayed: [], history: [], mix: [], playlists: [] };
-  if (!auth) return { data: empty, revision: revision(JSON.stringify(empty)) };
-
-  const session = await ensurePreferencesSession();
+  // Local catalog only: most-played, history and playlists already
+  // stored on this device for the active local profile.
   const user = await getCurrentUser();
-  if (session.uid !== user.uid) return null;
   const retained = previous?.uid === user.uid ? previous : null;
   const [mostResult, historyResult, playlistResult] = await Promise.all([
     getMostPlayed(user.uid), getHistory(user.uid), getPlaylists(user.uid, 12),
@@ -65,7 +60,7 @@ export async function loadBoxCatalog(previous) {
   const history = historyResult.error ? retained?.data.history ?? [] : tracksForBox(historyResult.history?.slice(0, 16));
   const mix = [...new Set([...mostPlayed, ...history].map(track => track.artist).filter(Boolean))].slice(0, 8);
   let playlists = retained?.playlists ?? [];
-  let complete = !(mostResult.error || mostResult.offline || historyResult.error || historyResult.offline || playlistResult.error);
+  let complete = !(mostResult.error || historyResult.error || playlistResult.error);
   if (!playlistResult.error) {
     playlists = await Promise.all(playlistResult.playlists.map(async (playlist) => {
       const { tracks, error } = await getPlaylistTracks(user.uid, playlist.id, 15);
@@ -78,7 +73,6 @@ export async function loadBoxCatalog(previous) {
       };
     }));
   }
-  if (auth.currentUser?.uid !== user.uid) return null;
   const data = {
     profile: {
       name: user.isAnonymous ? 'Convidado' : compact(user.displayName, 72) || 'Usuário',
@@ -117,7 +111,6 @@ export async function loadBoxRecommendations(track, userId) {
 }
 
 export async function loadBoxLyrics(track) {
-  initializeFirebase();
   const result = await fetchLyricsForTrack({
     ...track, videoId: track.id, uri: `https://www.youtube.com/watch?v=${track.id}`,
   });

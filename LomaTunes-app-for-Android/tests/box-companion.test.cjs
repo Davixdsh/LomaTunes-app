@@ -172,15 +172,11 @@ test('busca pedida pela caixa, resposta reenviada e faixa já salva', async () =
 test('catálogo preserva a revisão e a biblioteca após falha transitória; a letra conserva os tempos', async () => {
   const uid = 'private-uid';
   const id = 'AbCd1234_-a';
-  const user = { uid, email: 'usuario@example.test', displayName: 'Davi', isAnonymous: false };
-  const track = { id: 'firestore-document', uri: `https://www.youtube.com/watch?v=${id}`, title: 'Música', artist: 'Artista' };
+  const user = { uid, email: null, displayName: 'Usuário Anônimo', isAnonymous: true };
+  const track = { id: 'local-document', uri: `https://www.youtube.com/watch?v=${id}`, title: 'Música', artist: 'Artista' };
   let fail = false;
   const app = await loadService('boxContent.js', {
-    '../config/firebase': {
-      initializeFirebase: () => ({ auth: { currentUser: user } }),
-      ensurePreferencesSession: async () => user,
-    },
-    './artistService': { getVideoId: (item) => item?.uri?.split('=')[1] || item?.id },
+    './artistService': { getVideoId: (item) => item?.uri?.split('=')[1] || item?.id, cleanArtistName: (name) => name },
     './lyricsService': {
       fetchLyricsForTrack: async () => ({ ok: true, data: { synced: true, lines: [{ time: 1.25, text: '안녕' }] } }),
       romanizeLyricsData: async () => ({ success: true, lines: ['annyeong'] }),
@@ -209,7 +205,7 @@ test('catálogo preserva a revisão e a biblioteca após falha transitória; a l
   assert.equal(parsed.mostPlayed.length, 1);
   assert.equal(parsed.history[0].id, id);
   assert.equal(parsed.playlists[0].tracks[0].id, id);
-  assert.deepEqual(parsed.profile, { name: 'Davi', guest: false, plays: 0 });
+  assert.deepEqual(parsed.profile, { name: 'Convidado', guest: true, plays: 0 });
 
   fail = true;
   const retained = await app.loadBoxCatalog(first);

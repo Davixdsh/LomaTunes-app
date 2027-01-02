@@ -5,7 +5,7 @@ const { readFileSync } = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-// Real sibling modules (playlistStoreStorage/CloudSync/Imported) load
+// Real sibling modules (playlistStoreStorage/Imported) load
 // recursively and share one instance per fixture, so their module
 // state (the serialized lock) is the same one the facade uses; only
 // the listed imports are doubles.
@@ -38,12 +38,11 @@ async function loadModuleObject(file, mocks, cache) {
 
 async function fixture() {
   // Real playlistStore + playlistImport over in-memory AsyncStorage.
-  // Firebase doubles record any touch: import must not need them.
   const stored = new Map();
   const data = { success: true, name: 'Uma lista', skipped: 2, snapshot: 'a'.repeat(64),
     artworkUrl: 'https://lh3.googleusercontent.com/cover=w544-h544', tracks: [] };
   for (let i = 0; i < 405; i++) data.tracks.push({ id: String(i % 400).padStart(11, '0'), title: 'Faixa ' + i });
-  const db = { loads: 0, firebaseTouches: 0, failNextRecordWrite: false };
+  const db = { loads: 0, failNextRecordWrite: false };
   const storage = {
     getItem: async key => stored.get(key) ?? null,
     setItem: async (key, value) => {
@@ -58,21 +57,9 @@ async function fixture() {
   };
   const store = await loadModule('src/services/playlistStore.js', {
     '@react-native-async-storage/async-storage': { default: storage },
-    'firebase/firestore': {
-      collection: () => { db.firebaseTouches++; },
-      doc: () => { db.firebaseTouches++; },
-      getDocs: async () => { db.firebaseTouches++; throw new Error('offline'); },
-      writeBatch: () => { db.firebaseTouches++; throw new Error('offline'); },
-      deleteDoc: async () => { db.firebaseTouches++; },
-    },
-    '../config/firebase': {
-      getDb: () => { db.firebaseTouches++; return {}; },
-      getFirebaseAuth: () => ({ currentUser: null }),
-    },
     './userService': { getUserId: async () => 'usr_guestlocal' },
     './profileService': {
       profileScopedScope: scope => scope,
-      isDefaultProfile: () => true,
     },
     './artistService': await loadModule('src/services/artistService.js', {}),
   });
@@ -95,7 +82,7 @@ test('all sources use just the ID, with no network read for malformed input', as
   assert.equal(db.loads, 0);
 });
 
-test('large import saves locally without Firebase; order, repeats and reimport are preserved', async () => {
+test('large import saves locally with no account; order, repeats and reimport are preserved', async () => {
   const { db, store, service } = await fixture();
   const run = () => service('youtube', 'PL01234567890');
   db.failNextRecordWrite = true;
@@ -106,7 +93,6 @@ test('large import saves locally without Firebase; order, repeats and reimport a
   assert.equal(result.count, 405);
   assert.equal(result.skipped, 2);
   assert.equal(result.existing, false);
-  assert.equal(db.firebaseTouches, 0, 'import never touches Firebase');
   const { playlists } = await store.listLocalPlaylists('usr_guestlocal');
   assert.equal(playlists.length, 1);
   assert.equal(playlists[0].trackCount, 405);

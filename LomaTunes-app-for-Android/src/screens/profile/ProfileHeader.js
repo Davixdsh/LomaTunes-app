@@ -53,9 +53,7 @@ export default function ProfileHeader({ user, stats }) {
   useFocusEffect(useCallback(() => { refreshYtAccount(); }, [refreshYtAccount]));
   // Connected Google/YouTube identity wins outright. When the
   // account is connected but its real name/photo have not arrived,
-  // show a neutral connected label -- never the LomaTunes (Firebase)
-  // login's name/photo, which presented a different login's identity
-  // (e.g. "Davi") as if it were the Google account's.
+  // show a neutral connected label instead of a local placeholder.
   const ytConnected = ytAccount?.signedIn === true;
   const photoURL = ytConnected ? (ytAccount?.avatarUrl || '') : (user?.photoURL || '');
   const displayName = ytConnected

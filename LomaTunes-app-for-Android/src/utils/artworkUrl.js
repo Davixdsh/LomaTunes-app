@@ -73,12 +73,17 @@ export function buildArtworkCandidates(uri, videoId, extraUris, highResolution) 
   };
   const id = String(videoId || '');
   const youtubeId = /^[A-Za-z0-9_-]{11}$/.test(id);
+  // A square rendition (studio cover, or CDN square crop) is
+  // a deliberate presentation choice: guessed rectangular
+  // ytimg thumbnails must not compete with it, or returning
+  // to audio keeps the clip cover (Davi, 2026-12-31).
+  const squareIntent = isSquareArtworkUri(uri);
   if (highResolution) {
     push(upgradeArtworkUrl(uri, target));
     // A small YouTube thumbnail must not shadow maxres/sd; it still
     // appears below as the last-resort fallback.
     if (typeof uri === 'string' && !/\/(?:default|mqdefault|hqdefault)\.jpg(?:\?|$)/i.test(uri)) push(uri);
-    if (youtubeId) {
+    if (youtubeId && !squareIntent) {
       push(`https://i.ytimg.com/vi/${id}/maxresdefault.jpg`);
       push(`https://i.ytimg.com/vi/${id}/sddefault.jpg`);
       push(`https://i.ytimg.com/vi/${id}/hqdefault.jpg`);
@@ -193,4 +198,133 @@ export function squareArtworkUrl(uri, size = LIST_ARTWORK_TARGET) {
   }
   if (/[=-]s\d+/.test(uri)) return uri.replace(/([=-])s\d+/, `$1s${size}-c`);
   return null;
+}
+
+/**
+ * Next candidate index after `eventUri` failed (or proved to be a
+ * tiny placeholder). An event for any URI other than the candidate
+ * currently being attempted is stale -- previous track, previous
+ * cover URL, duplicate error -- and must not advance the list,
+ * otherwise repeated/stale errors exhaust every candidate and the
+ * Player shows the grey placeholder while the same artwork loads
+ * fine in the queue (Davi 0.1.1Testing).
+ */
+export function advanceArtworkCandidate(index, candidates, eventUri) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  if (!Number.isInteger(index) || index < 0 || index >= list.length) return index;
+  if (list[index] !== eventUri) return index;
+  return Math.min(index + 1, list.length);
+}
+
+/**
+ * Proven artwork across LomaMix layers. Preload, current and
+ * outgoing are separate TrackArtwork instances: without shared
+ * proof each layer restarted the candidate list at index 0, so a
+ * rectangular clip cover retried a maxresdefault that does not
+ * exist (404 or the 120px placeholder) on every layer -- the
+ * outgoing layer mounted transparent during the 900 ms fade (dry
+ * swap / grey flash) even though the preload layer had already
+ * proven hqdefault. A URI that loaded once starts every later
+ * layer directly; a URI that failed is skipped. Bounded, in-memory
+ * only, keyed by exact URI.
+ */
+const PROVEN_ARTWORK_LIMIT = 256;
+const provenArtwork = new Map(); // uri -> { ok, aspect }
+function rememberArtwork(uri, patch) {
+  if (typeof uri !== 'string' || !uri) return;
+  const previous = provenArtwork.get(uri) || {};
+  provenArtwork.delete(uri);
+  provenArtwork.set(uri, { ...previous, ...patch });
+  while (provenArtwork.size > PROVEN_ARTWORK_LIMIT) {
+    provenArtwork.delete(provenArtwork.keys().next().value);
+  }
+}
+export function rememberArtworkLoaded(uri, aspectRatio) {
+  const aspect = Number(aspectRatio);
+  rememberArtwork(uri, {
+    ok: true,
+    ...(aspect > 0 && Number.isFinite(aspect) ? { aspect } : {}),
+  });
+}
+export function rememberArtworkFailed(uri) {
+  // A later failure never erases an earlier proof of the same URI.
+  if (provenArtwork.get(uri)?.ok) return;
+  rememberArtwork(uri, { ok: false });
+}
+/**
+ * First candidate index a fresh layer should attempt: the proven
+ * URI when one is in the list, else the first candidate not known
+ * to fail. When every candidate is known-failed, restart at 0 --
+ * a transient network failure must not grey the cover forever.
+ */
+function isSquareArtworkUri(uri) {
+  return typeof uri === 'string'
+    && (/[=-]w(\d+)-h\1(?=[-&#?]|$)/.test(uri)
+      || /[=-]s\d+(?:-c)?(?=[-&#?]|$)/.test(uri));
+}
+export function initialArtworkCandidateIndex(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  // A square first candidate is a deliberate presentation
+  // choice (returning to studio): a proven rectangular clip
+  // thumbnail later in the list must not jump ahead of it,
+  // or only the backdrop changes (Davi, 2026-12-31).
+  // Otherwise proven-first keeps transition layers from
+  // retrying dead guesses, as before.
+  const first = list.findIndex(uri => provenArtwork.get(uri)?.ok !== false);
+  if (first >= 0 && isSquareArtworkUri(list[first])) return first;
+  const proven = list.findIndex(uri => provenArtwork.get(uri)?.ok);
+  if (proven >= 0) return proven;
+  return first >= 0 ? first : 0;
+}
+/** Aspect ratio proven by any candidate (preload), or null. */
+export function cachedArtworkAspect(candidates) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  for (const uri of list) {
+    const aspect = provenArtwork.get(uri)?.aspect;
+    if (aspect > 0) return aspect;
+  }
+  return null;
+}
+
+/**
+ * Cover for the SETTLED presentation mode (Davi, 2026-12-29:
+ * "a capa também muda" -- it was not changing when the clip
+ * fell back to audio). A clip-identity track (OMV slot / direct
+ * Clipes pick) carries the rectangular video thumbnail; when
+ * it settles in audio -- failed flip, post-load fallback, or a
+ * queue track converted by the clip session breaker -- the
+ * cover is the square audio cover: the studio counterpart's
+ * artwork when known, a square thumbnail the track carries, or
+ * the same Google artwork square-cropped by the CDN. Video
+ * presentation and plain audio tracks keep their own artwork.
+ */
+export function settledArtworkUrl(track, mediaType) {
+  if (!track || typeof track !== 'object') return null;
+  const own = track.artworkUrl || null;
+  if (mediaType !== 'audio') return own;
+  const type = String(track.musicVideoType || track.videoType || '')
+    .toUpperCase();
+  const clipIdentity = type.endsWith('_OMV')
+    || track.resultType === 'video';
+  if (!clipIdentity) return own;
+  const counterpartArtwork = track.counterpart?.artworkUrl;
+  if (isHttpUrl(counterpartArtwork)) return counterpartArtwork;
+  if (isHttpUrl(track.audioArtworkUrl)) return track.audioArtworkUrl;
+  if (Array.isArray(track.thumbnails)) {
+    let square = null;
+    let squareArea = 0;
+    for (const thumbnail of track.thumbnails) {
+      const url = typeof thumbnail === 'string'
+        ? thumbnail : thumbnail?.url;
+      const width = Number(thumbnail?.width) || 0;
+      const height = Number(thumbnail?.height) || 0;
+      if (!isHttpUrl(url) || !width || width !== height) continue;
+      if (width * height > squareArea) {
+        square = url;
+        squareArea = width * height;
+      }
+    }
+    if (square) return square;
+  }
+  return squareArtworkUrl(own, PLAYER_ARTWORK_TARGET) || own;
 }

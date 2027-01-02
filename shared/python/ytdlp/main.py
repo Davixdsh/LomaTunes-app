@@ -51,28 +51,33 @@ def _error_code(message: str) -> str:
     if "invalid_query" in text:
         return "INVALID_QUERY"
     if "invalid url" in text or "unsupported url" in text:
-        return "YTDLP_EXTRACTION_ERROR"
+        return "INNERTUBE_EXTRACTION_ERROR"
     # Bot/captcha before sign-in: "Sign in to confirm you're not a
     # bot" is an antibot block, not a missing account (same order as
     # innertube._playability_error and stream._error).
-    if "captcha" in text or "bot" in text or "confirm you're not" in text:
-        return "YTDLP_PROVIDER_BLOCKED"
+    if "cancel" in text:
+        return "CANCELLED"
+    if "captcha" in text or "bot" in text or "confirm you're not" in text \
+            or "http 429" in text:
+        return "INNERTUBE_PROVIDER_BLOCKED"
     if "sign in" in text or "login" in text or "authentication" in text:
-        return "YTDLP_AUTH_REQUIRED"
+        return "INNERTUBE_AUTH_REQUIRED"
     if "unavailable" in text or "private video" in text or "not available" in text:
-        return "YTDLP_VIDEO_UNAVAILABLE"
-    if "timed out" in text or "timeout" in text:
-        return "YTDLP_TIMEOUT"
+        return "INNERTUBE_VIDEO_UNAVAILABLE"
+    if "ffmpeg" in text and ("tempo limite" in text or "timeout" in text):
+        return "FFMPEG_TIMEOUT"
+    if "timed out" in text or "timeout" in text or "tempo limite" in text:
+        return "INNERTUBE_TIMEOUT"
     if "ffmpeg" in text and ("não encontrado" in text or "not found" in text
                              or "unavailable" in text):
         return "FFMPEG_UNAVAILABLE"
     if "format" in text:
-        return "YTDLP_FORMAT_NOT_FOUND"
+        return "INNERTUBE_FORMAT_NOT_FOUND"
     if "python" in text or "chaquopy" in text:
         return "PYTHON_ERROR"
     if "network" in text or "connection" in text or "http error" in text:
         return "NETWORK_ERROR"
-    return "YTDLP_ERROR"
+    return "INNERTUBE_ERROR"
 
 
 def request(action: str, payload_json: str = "{}"):  # noqa: C901
@@ -111,6 +116,48 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
         if action == "youtube_auth_set_profile":
             from . import auth
             return auth.set_profile(payload.get("profileId", "principal"))
+        if action == "clip_route_status":
+            # Which route this profile's clip takes (Davi
+            # 2026-12-29): logged in -> the person's own account,
+            # never an anonymous token; logged out -> its own
+            # isolated anonymous token. No credential/token value
+            # ever crosses back in this answer.
+            from . import auth, innertube, po_token
+            logged_in = innertube.clip_logged_in()
+            return {"success": True, "loggedIn": logged_in,
+                    "route": po_token.clip_route(logged_in),
+                    "profileId": auth.profile_id()}
+        if action == "po_token_mint_allowed":
+            # Gate + limiter count before the native isolated
+            # WebView generates anything. Logged in: refused here
+            # too, so no caller can mint for an account profile.
+            from . import auth, innertube, po_token
+            try:
+                allowed = po_token.mint_request_allowed(
+                    auth.profile_id(), innertube.clip_logged_in())
+            except Exception as exc:
+                return {"success": False,
+                        "code": getattr(exc, "code", "CLIP_ABUSE_BLOCKED"),
+                        "error": str(exc)}
+            return {"success": True, "allowed": allowed,
+                    "route": "anonymous-token" if allowed else "account"}
+        if action == "po_token_store":
+            # The native isolated WebView minted for the ACTIVE
+            # profile only; a stale profile id is refused so a
+            # token can never land in another profile's slot.
+            # The token value is never logged or echoed back.
+            from . import auth, po_token
+            if str(payload.get("profileId") or "") != auth.profile_id():
+                return {"success": False, "code": "PROFILE_MISMATCH",
+                        "error": "Token de outro perfil recusado."}
+            stored = po_token.store_minted(
+                auth.profile_id(), payload.get("videoId"),
+                payload.get("token"), payload.get("visitor") or "")
+            return {"success": bool(stored), "stored": bool(stored)}
+        if action == "po_token_forget_profile":
+            from . import po_token
+            po_token.forget_profile(payload.get("profileId"))
+            return {"success": True}
         if action == "youtube_auth_status":
             from . import innertube
             return innertube.account_status()
@@ -174,6 +221,19 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             from . import innertube
             playlists = innertube.account_playlists(max(1, min(int(payload.get("limit", 100)), 200)))
             return {"success": True, "playlists": playlists, "count": len(playlists)}
+        if action == "youtube_artist":
+            from . import innertube
+            if payload.get("summary"):
+                return innertube.artist_summary(
+                    str(payload.get("name", "")),
+                    str(payload.get("browseId", "")))
+            return innertube.artist_page(
+                str(payload.get("name", "")), str(payload.get("browseId", "")))
+        if action == "youtube_artist_subscribe":
+            from . import innertube
+            return innertube.artist_subscribe(
+                str(payload.get("browseId", "")),
+                payload.get("subscribe") is not False)
         if action == "youtube_playlist":
             from . import innertube
             return innertube.account_playlist(str(payload.get("id", "")))
@@ -206,16 +266,43 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
             return download_api.list_offline_files(payload.get("downloadDir"))
 
         url = str(payload.get("url", "")).strip()
+        # Extraction purpose: "prefetch" is anonymous-only in
+        # Python (no account reserve; second anonymous pass); anything
+        # else is a track actually playing/downloading.
+        purpose = ("prefetch" if payload.get("purpose") == "prefetch"
+                   else "playback")
+        # Optional caller deadline (seconds, clamped): extraction
+        # and preparation honour it instead of running unbounded.
+        # Forwarded only when present so existing call shapes and
+        # the JS contract are unchanged by default.
+        deadline_kwargs = {}
+        raw_deadline = payload.get("deadlineSeconds",
+                                   payload.get("deadlineMs"))
+        if raw_deadline is not None:
+            try:
+                seconds = float(raw_deadline)
+                if payload.get("deadlineMs") is not None and \
+                        payload.get("deadlineSeconds") is None:
+                    seconds /= 1000.0
+                # No minimum grant: the caller deadline is the
+                # budget (JS 230 s vs its 240 s bridge timeout).
+                deadline_kwargs["deadline"] = max(0.0, min(600.0, seconds))
+            except (TypeError, ValueError):
+                pass
         if not url:
             return {"success": False, "code": "INVALID_URL", "error": "URL do vídeo não informada."}
+        expected_video_id = str(payload.get("expectedVideoId") or payload.get("videoId") or "").strip()
 
         if action == "info":
-            return {"success": True, "info": search_api.extract_info(url)}
+            return {"success": True, "info": search_api.extract_info(
+                url, expected_video_id=expected_video_id)}
         if action == "audio_formats":
-            formats = search_api.get_audio_formats(url)
+            formats = search_api.get_audio_formats(
+                url, expected_video_id=expected_video_id)
             return {"success": True, "formats": formats, "count": len(formats)}
         if action == "video_formats":
-            formats = search_api.get_video_formats(url)
+            formats = search_api.get_video_formats(
+                url, expected_video_id=expected_video_id)
             return {"success": True, "formats": formats, "count": len(formats)}
         if action == "stream_url":
             # platform='windows' + type='video' must never return
@@ -225,9 +312,10 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 url, payload.get("formatId"), payload.get("type", "audio"),
                 platform=str(payload.get("platform", "") or "") or None,
                 quality=str(payload.get("quality", "1080p")),
-                alternate_client=payload.get("alternateClient") is True)
+                alternate_client=payload.get("alternateClient") is True,
+                purpose=purpose, expected_video_id=expected_video_id, **deadline_kwargs)
         if action == "audio_stream":
-            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True)
+            return stream_api.get_audio_stream_url(url, str(payload.get("quality", "high")), alternate_client=payload.get("alternateClient") is True, purpose=purpose, expected_video_id=expected_video_id, **deadline_kwargs)
         if action == "video_stream":
             # alternateClient rotates the extraction client/format on a
             # flip retry (ANDROID_VR muxed MP4 before VISIONOS HLS),
@@ -240,42 +328,62 @@ def request(action: str, payload_json: str = "{}"):  # noqa: C901
                 return stream_api.get_windows_video_stream_url(
                     url, str(payload.get("quality", "1080p")),
                     alternate_client=payload.get("alternateClient") is True,
-                    allow_remux=payload.get("allowRemux") is not False)
+                    allow_remux=payload.get("allowRemux") is not False,
+                    purpose=purpose, expected_video_id=expected_video_id,
+                    **deadline_kwargs)
             return stream_api.get_video_stream_url(
                 url, str(payload.get("quality", "1080p")),
-                alternate_client=payload.get("alternateClient") is True)
+                alternate_client=payload.get("alternateClient") is True,
+                purpose=purpose, expected_video_id=expected_video_id,
+                **deadline_kwargs)
         if action == "video_file":
             return stream_api.get_video_file(
                 url,
                 str(payload.get("quality", "720p")),
                 payload.get("downloadDir"),
                 platform=str(payload.get("platform", "") or "") or None,
+                expected_video_id=expected_video_id, **deadline_kwargs,
             )
         if action == "audio_file":
             return stream_api.get_audio_file(
                 url,
                 str(payload.get("quality", "high")),
                 payload.get("downloadDir"),
+                expected_video_id=expected_video_id, **deadline_kwargs,
             )
         if action == "stream_info":
-            return stream_api.get_stream_info(url)
+            return stream_api.get_stream_info(url, expected_video_id=expected_video_id)
 
         raise ValueError(f"Ação desconhecida: {action}")
+    except KeyboardInterrupt:
+        # Async cancellation must surface as CANCELLED, never as a
+        # generic Python error the player retries as a failure.
+        return {"success": False, "code": "CANCELLED", "cancelled": True,
+                "category": "cancelled", "httpStatus": 0, "stage": "PYTHON",
+                "source": "PYTHON", "exceptionClass": "KeyboardInterrupt",
+                "exceptionMessage": "Operação cancelada",
+                "originalError": "Operação cancelada",
+                "error": "Operação cancelada", "message": "Operação cancelada",
+                "extraction_attempts": []}
     except Exception as exc:
         message = str(exc) or "Erro desconhecido ao executar o provedor InnerTube."
         safe_message = stream_api._safe_message(message)
         # An InnerTubeError already carries its classified code and
         # per-client attempts; re-deriving the code from the message
-        # text lost both (a bare PYTHON_ERROR/YTDLP_ERROR with
+        # text lost both (a bare PYTHON_ERROR/INNERTUBE_ERROR with
         # attempts=null in the log). Preserve them, with the safe
         # category label, and only classify unclassified exceptions
         # from their message.
         code = str(getattr(exc, "code", "") or "") or _error_code(safe_message)
+        # Recovery errors keep their HTTP status even when it only
+        # survives in the message text or the post metadata.
+        http_status = stream_api._http_status_of(exc, safe_message)
         return {
             "success": False,
             "code": code,
+            "cancelled": code == "CANCELLED",
             "category": innertube_api.error_category(code, exc),
-            "httpStatus": int(getattr(exc, "http_status", 0) or 0),
+            "httpStatus": http_status,
             "stage": "PYTHON",
             "source": "PYTHON",
             "exceptionClass": type(exc).__name__,
@@ -312,10 +420,22 @@ def native_request(action: str, payload_json: str = "{}"):
             return auth.cancel_web_capture()
         return {"success": False, "code": "UNKNOWN_NATIVE_ACTION",
                 "error": "Ação nativa desconhecida."}
+    except KeyboardInterrupt:
+        return {"success": False, "code": "CANCELLED", "cancelled": True,
+                "category": "cancelled", "httpStatus": 0,
+                "error": "Operação cancelada",
+                "exceptionClass": "KeyboardInterrupt",
+                "extraction_attempts": []}
     except Exception as exc:
-        return {"success": False, "code": "WEB_SESSION_ERROR",
+        code = str(getattr(exc, "code", "") or "") or "WEB_SESSION_ERROR"
+        return {"success": False, "code": code,
+                "cancelled": code == "CANCELLED",
+                "category": innertube_api.error_category(code, exc),
+                "httpStatus": stream_api._http_status_of(exc, str(exc)),
                 "error": "Não foi possível concluir o login web.",
-                "exceptionClass": type(exc).__name__}
+                "exceptionClass": type(exc).__name__,
+                "extraction_attempts": list(
+                    getattr(exc, "attempts", []) or [])}
 
 
 def native_request_json(action: str, payload_json: str = "{}") -> str:
@@ -356,8 +476,9 @@ def search(query: str, max_results: int = 15):
     return search_api.search_youtube(query, max_results)
 
 
-def extract_info(url: str):
-    return search_api.extract_info(url)
+def extract_info(url: str, expected_video_id: str = ""):
+    return search_api.extract_info(
+        url, expected_video_id=expected_video_id)
 
 
 def get_audio_stream(url: str, quality: str = "high"):

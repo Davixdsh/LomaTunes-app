@@ -2,10 +2,8 @@
  * PlaylistImport - LomaTunes
  *
  * Reads a public/unlisted playlist from another platform and saves it
- * into the local offline-first playlist store. The public read happens
- * first and the save is purely local: importing never requires a
- * Firebase session or network access to Firestore. When a session does
- * exist, the store syncs the imported playlist in the background.
+ * into the local playlist store. The public read happens first and
+ * the save is purely local: importing never requires an account.
  *
  * The playlist id is deterministic (source + source id + a snapshot
  * hash of the ordered track ids), so importing the same snapshot again
@@ -48,8 +46,8 @@ export async function importPlaylist(source, input, onSaving) {
   const provider = playlistSources.find(p => p.key === source);
   const id = String(input || '').trim();
   if (!provider || !provider.pattern.test(id)) throw new Error('Informe somente o ID após o endereço exibido.');
-  // Public metadata first: no local or Firebase state is touched until
-  // the platform returns a valid, ordered track list.
+  // Public metadata first: no local state is touched until the
+  // platform returns a valid, ordered track list.
   const result = await readPublicPlaylist(source, id);
   const tracks = validatePublicResult(result);
   const canonical = source === 'youtubeMusic' ? 'youtube' : source;

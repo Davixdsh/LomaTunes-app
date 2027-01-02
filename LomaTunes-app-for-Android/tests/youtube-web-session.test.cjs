@@ -135,7 +135,8 @@ test('queue radio preserves account order and hard-filters', () => {
   assert.match(service, /isAccountQueueSource\(radio\.source\) && radio\.tracks\.length > 0/);
   const auth = read('src/screens/AuthScreen.js');
   assert.match(auth, /clearPlayerQueueSession\(getActiveProfileId\(\)\)/);
-  assert.match(service, /RADIO_HARD_REJECT/);
+  assert.match(service, /filterRadioTracks/);
+  assert.match(read('src/services/recommendationRanking.js'), /RADIO_HARD_REJECT/);
   assert.match(service, /localRecommendationSeed/);
   assert.match(service, /currentTrack/);
   const queue = read('src/screens/player/usePlayerQueue.js');
@@ -144,7 +145,7 @@ test('queue radio preserves account order and hard-filters', () => {
   // Temporary (Davi): local queue disabled behind one named flag,
   // algorithm preserved; only the account queue may appear and the
   // log says so (localQueue=disabled) with the real source.
-  assert.match(service, /export const LOCAL_QUEUE_ENABLED = false/);
+  assert.match(service, /export const LOCAL_QUEUE_ENABLED = true/);
   assert.match(service, /localQueue: localQueueEnabled \? 'enabled' : 'disabled'/);
   assert.match(service, /Fila local desativada; sem fila da conta, próximas vazias/);
   assert.match(service, /isAccountQueueSource\(radio\.source\) \? radio\.tracks : \[\]/);

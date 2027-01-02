@@ -4,6 +4,7 @@
 // Methods return Promises resolved from the Python worker thread, so JS/UI
 // never block on yt-dlp/ytmusicapi work.
 #include "EmbeddedPython.h"
+#include "../LomaTunesPlayer/HotUpdate.h"
 #include "WebSessionWindow.h"
 #include "JSValue.h"
 #include "NativeModules.h"
@@ -50,10 +51,17 @@ struct LomaTunesPythonModule {
         : std::filesystem::current_path();
     lomatunes::EmbeddedPythonConfig config;
     config.pythonHome = (exeDir / L"python").wstring();
-    config.moduleSearchPaths = {
+    config.moduleSearchPaths = {};
+    // Hot update (Testing only): applied Python wins over the shipped
+    // copy. Empty for the main app, which never sees the override.
+    if (auto overrideDir = lomatunes_hotupdate::PythonAppOverride();
+        !overrideDir.empty()) {
+      config.moduleSearchPaths.push_back(overrideDir);
+    }
+    config.moduleSearchPaths.insert(config.moduleSearchPaths.end(), {
         (exeDir / L"python-app").wstring(),
         (exeDir / L"python" / L"Lib" / L"site-packages").wstring(),
-    };
+    });
     std::string error;
     // Result is kept in the singleton (stage + real CPython error) and
     // surfaced through getStatus()/per-call errors; the app window must
@@ -97,6 +105,171 @@ struct LomaTunesPythonModule {
     std::thread([future = std::move(future), promise]() mutable {
       promise.Resolve(future.get());
     }).detach();
+  }
+
+  // Hot update file operations (Testing only; native gate inside
+  // HandleAction). JS downloads + hash-verifies, native only writes
+  // whitelisted paths under the Testing data folder and swaps copies.
+  REACT_METHOD(hotUpdate)
+  void hotUpdate(std::string action, std::string payloadJson,
+                 ReactPromise<std::string> promise) noexcept {
+    if (action == "restart") {
+      if (!lomatunes_identity::IsTesting()) {
+        promise.Resolve("{\"success\":false}");
+        return;
+      }
+      // Spawn the replacement BEFORE exiting, and only exit when the
+      // spawn actually succeeded (Davi 0.1.7Testing: app closed and
+      // never reopened). Quoted command line + exe folder as working
+      // directory, same as launching from the shortcut.
+      wchar_t exe[MAX_PATH]{};
+      if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"restart: exe path unknown\"}");
+        return;
+      }
+      std::wstring exePath(exe);
+      std::wstring commandLine = L"\"" + exePath + L"\"";
+      std::wstring workDir =
+          std::filesystem::path(exePath).parent_path().wstring();
+      STARTUPINFOW si{sizeof(si)};
+      PROCESS_INFORMATION pi{};
+      if (!CreateProcessW(exe, commandLine.data(), nullptr, nullptr,
+                          FALSE, CREATE_NEW_PROCESS_GROUP, nullptr,
+                          workDir.c_str(), &si, &pi)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"restart: CreateProcess "
+            "failed\"}");
+        return;
+      }
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      promise.Resolve("{\"success\":true}");
+      std::thread([] {
+        Sleep(400);
+        ExitProcess(0);
+      }).detach();
+      return;
+    }
+    if (action == "launchNativeUpdate") {
+      // Native update via the shipped PowerShell updater: it
+      // downloads the native payload from GitHub, verifies hashes,
+      // closes this app, swaps binaries with rollback and restarts.
+      // Testing only, script path fixed next to the exe (never JS).
+      if (!lomatunes_identity::IsTesting()) {
+        promise.Resolve("{\"success\":false}");
+        return;
+      }
+      wchar_t exe[MAX_PATH]{};
+      if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"native update: exe path unknown\"}");
+        return;
+      }
+      std::filesystem::path exeDir =
+          std::filesystem::path(exe).parent_path();
+      std::filesystem::path script =
+          exeDir / L"LomaTunes-NativeUpdate.ps1";
+      std::error_code ec;
+      if (!std::filesystem::exists(script, ec)) {
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"native update script missing\"}");
+        return;
+      }
+      // Correlation id + initial result BEFORE spawning: JS
+      // polls native-update-result.json for this id, so even a
+      // script that dies instantly (the 0.4.85Testing parse
+      // error) returns as an honest failure with the buttons
+      // restored, never a spinner stuck forever.
+      std::string resultId =
+          std::to_string(GetTickCount64()) + "-" +
+          std::to_string(GetCurrentProcessId());
+      lomatunes_hotupdate::WriteNativeUpdateResult(
+          resultId, "running", "launch",
+          "Abrindo o atualizador…", 0);
+      std::wstring resultIdW(resultId.begin(), resultId.end());
+      // PowerShell console must NEVER be visible (Davi video
+      // 2026-12-29: blue full-screen console): -WindowStyle
+      // Hidden plus CREATE_NO_WINDOW and SW_HIDE, no new
+      // console. The script itself shows its own small dark
+      // progress window (Davi 2026-12-31: hidden updater left
+      // the user not knowing whether it was updating); -STA is
+      // what WinForms needs.
+      std::wstring commandLine =
+          L"powershell.exe -NoProfile -NonInteractive -STA "
+          L"-WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
+          script.wstring() + L"\" -AppDir \"" + exeDir.wstring() +
+          L"\" -ResultId \"" + resultIdW + L"\"";
+      STARTUPINFOW si{sizeof(si)};
+      si.dwFlags = STARTF_USESHOWWINDOW;
+      si.wShowWindow = SW_HIDE;
+      PROCESS_INFORMATION pi{};
+      if (!CreateProcessW(nullptr, commandLine.data(), nullptr, nullptr,
+                          FALSE, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
+                          nullptr, exeDir.wstring().c_str(), &si, &pi)) {
+        lomatunes_hotupdate::WriteNativeUpdateResult(
+            resultId, "failed", "launch",
+            "Não consegui abrir o atualizador. O aplicativo "
+            "continua utilizável nesta versão.",
+            static_cast<long>(GetLastError()));
+        promise.Resolve(
+            "{\"success\":false,\"error\":\"native update: CreateProcess failed\"}");
+        return;
+      }
+      CloseHandle(pi.hThread);
+      // Monitor: if the updater exits while this app is still
+      // alive, the update did not take the close/swap/reopen
+      // path -- record the failure (unless the script already
+      // wrote a terminal result for this id) so JS can surface
+      // it. On the success path this process is closed by the
+      // updater first, so the monitor dies with it.
+      HANDLE process = pi.hProcess;
+      std::thread([process, resultId] {
+        WaitForSingleObject(process, INFINITE);
+        DWORD exitCode = 1;
+        GetExitCodeProcess(process, &exitCode);
+        CloseHandle(process);
+        auto root = lomatunes_hotupdate::DataRoot();
+        std::string current;
+        bool terminal = false;
+        if (!root.empty() &&
+            lomatunes_hotupdate::ReadTextFile(
+                root / L"native-update-result.json", current)) {
+          // Parse fields, never substring-match compact JSON:
+          // the PowerShell updater writes pretty JSON
+          // ("resultId": "..." with a space), so the old
+          // compact substring check never saw its terminal
+          // result and this monitor overwrote the script's
+          // named failure with a bare "código 1" (Davi
+          // 2026-12-29 23:00, 0.4.95 -> 0.4.96).
+          std::string fileResultId;
+          std::string fileState;
+          terminal =
+              lomatunes_hotupdate::JsonStringField(
+                  current, "resultId", fileResultId) &&
+              fileResultId == resultId &&
+              lomatunes_hotupdate::JsonStringField(
+                  current, "state", fileState) &&
+              (fileState == "failed" || fileState == "succeeded" ||
+               fileState == "up-to-date");
+        }
+        if (!terminal) {
+          lomatunes_hotupdate::WriteNativeUpdateResult(
+              resultId, "failed", "updater-exited",
+              "O atualizador terminou sem aplicar a atualização "
+              "(código " +
+                  std::to_string(exitCode) +
+                  "). O aplicativo continua utilizável nesta "
+                  "versão; tente de novo em Perfil > Verificar "
+                  "atualizações.",
+              static_cast<long>(exitCode));
+        }
+      }).detach();
+      promise.Resolve("{\"success\":true,\"resultId\":\"" + resultId +
+                      "\"}");
+      return;
+    }
+    promise.Resolve(lomatunes_hotupdate::HandleAction(action, payloadJson));
   }
 
   REACT_METHOD(connectWebSession)

@@ -13,7 +13,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Focusable from './Focusable';
 import useMeasuredDimensions from './useMeasuredDimensions';
 import { getAdaptiveLayout } from '../utils/adaptiveLayout';
-import { getCurrentUser, onAuthChange } from '../services/userService';
+import { getCurrentUser } from '../services/userService';
 
 import { onYouTubeAccountChange, getYouTubeAccountStatus } from '../services/youtubeAccountService';
 import { getProfilesSnapshot, onProfileChange } from '../services/profileService';
@@ -40,7 +40,7 @@ const icons = {
  * pointerEvents="box-none" keeps the content below normally interactive.
  */
 
-export default function TopTabBar({ state, navigation }) {
+export default function TopTabBar({ state, navigation, bottomNavOverride }) {
   const insets = useSafeAreaInsets();
   const windowDimensions = useWindowDimensions();
   // Measured root, not useWindowDimensions alone: on RNW the latter
@@ -54,8 +54,8 @@ export default function TopTabBar({ state, navigation }) {
     isTV: Platform.isTV === true,
     platformOS: Platform.OS,
   });
-  const isTVLayout = Platform.isTV === true || width >= 800;
-  const bottomNav = layout.navPosition === 'bottom';
+  const bottomNav = bottomNavOverride ?? layout.navPosition === 'bottom';
+  const isTVLayout = !bottomNav && (Platform.isTV === true || width >= 800);
   // Narrow top bar (Windows window shrunk, small TV surface): the
   // brand block and four flex:1 tabs used to squeeze each label into
   // "Ho.../Pes.../Bib.../Pe...". Below 900 the tabs size to their
@@ -101,11 +101,8 @@ export default function TopTabBar({ state, navigation }) {
     };
     refreshYtAccount();
 
-    // The Profile tab avatar/icon must reflect login/logout even without the
-    // bar being remounted (the tab navigator stays mounted).
-    const unsubscribe = onAuthChange(() => refresh());
     const unsubscribeProfile = onProfileChange((snapshot) => {
-      if (mounted) setProfileSnapshot(snapshot);
+      if (mounted) { setProfileSnapshot(snapshot); refresh(); }
     });
     const unsubscribeYt = onYouTubeAccountChange((account) => {
       if (!mounted) return;
@@ -115,16 +112,15 @@ export default function TopTabBar({ state, navigation }) {
 
     return () => {
       mounted = false;
-      unsubscribe();
       unsubscribeProfile();
       unsubscribeYt();
     };
   }, []);
 
   // Connected YouTube account wins outright on the Profile tab too:
-  // with no account photo/name yet, show a neutral initial, never the
-  // LomaTunes (Firebase) login's photo or name initial. These must be
-  // computed before the returns below: renderTabs runs during them.
+  // with no account photo/name yet, show a neutral initial. These
+  // must be computed before the returns below: renderTabs runs
+  // during them.
   const ytConnected = ytAccount?.signedIn === true;
   const profilePhoto = ytConnected ? (ytAccount?.avatarUrl || '') : (user?.photoURL || '');
   const profileInitial = (ytConnected
@@ -151,6 +147,17 @@ export default function TopTabBar({ state, navigation }) {
     if (keyboardOpen) return null;
     return (
       <View pointerEvents="box-none" style={StyleSheet.absoluteFill} onLayout={measured.onLayout}>
+        {/* The shell stays at bottom: 0, inside this absolute-fill
+            parent. Davi item 11 (0.4.27/28Testing): Windows
+            phone-like pushed it below with a negative bottom so it
+            painted in the now-playing slot below the navigation
+            area -- visible, but outside every ancestor's frame, and
+            Fabric hit-testing never reaches a child outside its
+            parent's bounds, so Search/Library/Profile were dead
+            whenever a track was loaded. Windows phone-like now
+            lays scene, now-playing accessory and this tab strip
+            out in one in-flow column (WindowsNavigators), and
+            this shell never leaves its parent. */}
         <View style={[styles.bottomShell, { paddingBottom: insets.bottom }]}>
           <View style={styles.bottomTabs}>{renderTabs(true)}</View>
         </View>

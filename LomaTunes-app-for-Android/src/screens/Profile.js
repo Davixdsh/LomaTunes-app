@@ -5,8 +5,7 @@
  *
  * Features:
  * - Show user information
- * - Login (navigates to the authentication screen)
- * - Logout
+ * - Login (navigates to the Google authentication screen)
  * - Usage statistics
  * - "Diagnóstico e Logs" button below About, opening its own screen
  * - Working vertical scrolling + D-pad support (focus scrolls the page)
@@ -16,7 +15,7 @@
  * styles in ./profile/Profile.styles. Diagnostics live in ./Logs.
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   View,
   Text,
@@ -26,13 +25,14 @@ import {
 } from 'react-native';
 
 import ApprovedChoicesModal from '../components/ApprovedChoicesModal';
-import LyricsPickerModal from '../components/LyricsPickerModal';
-import { getCurrentTrack, getLastPlaybackTrack } from '../services/mediaService';
 import ProfileHeader from './profile/ProfileHeader';
 import ProfileActions, { WifiEntry } from './profile/ProfileActions';
 import Focusable from '../components/Focusable';
 import useProfileData from './profile/useProfileData';
 import styles from './profile/Profile.styles';
+import {
+  isHotUpdateAvailable, getInstalledHotUpdateLine,
+} from '../services/hotUpdateService';
 
 export default function ProfileScreen({ navigation }) {
   const {
@@ -40,19 +40,15 @@ export default function ProfileScreen({ navigation }) {
     stats,
     loading,
     runtimeInfo,
-    firebaseStatus,
-    checkingFirebase,
-    probeFirebase,
     openLogin,
-    handleLogout,
   } = useProfileData(navigation);
   const [approvalsVisible, setApprovalsVisible] = useState(false);
-  const [lyricsSettingsVisible, setLyricsSettingsVisible] = useState(false);
-  const [lyricsTrack, setLyricsTrack] = useState(null);
-  const openLyricsSettings = () => {
-    setLyricsTrack(getCurrentTrack() || getLastPlaybackTrack());
-    setLyricsSettingsVisible(true);
-  };
+  const [hotUpdateLine, setHotUpdateLine] = useState('');
+  useEffect(() => {
+    if (isHotUpdateAvailable()) {
+      getInstalledHotUpdateLine().then(setHotUpdateLine).catch(() => {});
+    }
+  }, []);
   const pageScrollRef = useRef(null);
   const pageOffsetRef = useRef(0);
 
@@ -81,15 +77,9 @@ export default function ProfileScreen({ navigation }) {
       <ProfileHeader user={user} stats={stats} />
 
       <ProfileActions
-        user={user}
         navigation={navigation}
-        firebaseStatus={firebaseStatus}
-        checkingFirebase={checkingFirebase}
-        probeFirebase={probeFirebase}
         openLogin={openLogin}
-        handleLogout={handleLogout}
         onOpenApprovals={() => setApprovalsVisible(true)}
-        onOpenLyricsSettings={openLyricsSettings}
         pageScrollRef={pageScrollRef}
         pageOffsetRef={pageOffsetRef}
       />
@@ -99,6 +89,7 @@ export default function ProfileScreen({ navigation }) {
       <Text style={styles.infoTitle}>Sobre o LomaTunes</Text>
       <Text style={styles.infoText}>
         Versão {runtimeInfo?.appVersion || '1.0.65'}
+        {!!hotUpdateLine && <>{'\n'}{hotUpdateLine}</>}
         {runtimeInfo?.available ? (
           <>
             {'\n'}
@@ -127,7 +118,6 @@ export default function ProfileScreen({ navigation }) {
       </Focusable>
     </ScrollView>
     <ApprovedChoicesModal visible={approvalsVisible} onClose={() => setApprovalsVisible(false)} />
-    <LyricsPickerModal visible={lyricsSettingsVisible} track={lyricsTrack} returnGroup="profile" returnFocusId="profile-lyrics-settings" onClose={() => setLyricsSettingsVisible(false)} />
     </View>
   );
 }

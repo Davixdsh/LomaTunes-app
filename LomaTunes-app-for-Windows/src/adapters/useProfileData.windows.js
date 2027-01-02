@@ -1,38 +1,19 @@
-// Windows copy of shared profile data hook: identical logic/visual state,
-// only the Firebase configuration message is platform-neutral (no "APK").
+// Windows copy of the shared profile data hook (Metro adapter contract).
 import { useState, useEffect, useCallback } from 'react';
-import { Alert } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 
 import {
-  getCurrentUser,
-  logoutUser
+  getCurrentUser
 } from '../../../LomaTunes-app-for-Android/src/services/userService';
 import { getMostPlayed, getHistory } from '../../../LomaTunes-app-for-Android/src/services/musicService';
-import { checkFirebaseConnection } from '../../../LomaTunes-app-for-Android/src/config/firebase';
 import * as YtDlpBridge from '../../../LomaTunes-app-for-Android/src/native/YtDlpBridge';
 
 /**
- * Profile data state and logic: user, statistics, runtime
- * (InnerTube/Python), Firebase and login/logout. Renders nothing.
+ * Profile data state and logic: local user, statistics, runtime
+ * (InnerTube/Python) and opening the Google login. Renders nothing.
  */
 export default function useProfileData(navigation) {
   const [user, setUser] = useState(null);
-  const [firebaseStatus, setFirebaseStatus] = useState('');
-  const [checkingFirebase, setCheckingFirebase] = useState(false);
-  const probeFirebase = async () => {
-    if (checkingFirebase) return;
-    setCheckingFirebase(true);
-    setFirebaseStatus('Verificando conexão…');
-    try {
-      await checkFirebaseConnection();
-      setFirebaseStatus('Firebase conectado');
-    } catch (error) {
-      setFirebaseStatus(error.code ? `Firebase: ${error.code}` : 'Firebase indisponível. Confira a configuração do aplicativo.');
-    } finally {
-      setCheckingFirebase(false);
-    }
-  };
   const [stats, setStats] = useState({
     totalPlays: 0,
     mostPlayedCount: 0,
@@ -81,8 +62,8 @@ export default function useProfileData(navigation) {
     }
   }, []);
 
-  // Reload whenever the screen gains focus: covers returning from the login screen
-  // (after login/sign-up) and logout, without depending on the tab remounting.
+  // Reload whenever the screen gains focus: covers returning from the
+  // Google login screen, without depending on the tab remounting.
   useFocusEffect(
     useCallback(() => {
       loadUserData();
@@ -95,35 +76,12 @@ export default function useProfileData(navigation) {
     navigation.navigate('Auth');
   };
 
-  // Logout
-  const handleLogout = async () => {
-    Alert.alert(
-      'Sair',
-      'Tem certeza que deseja sair?',
-      [
-        { text: 'Cancelar', style: 'cancel' },
-        {
-          text: 'Sair',
-          style: 'destructive',
-          onPress: async () => {
-            await logoutUser();
-            loadUserData();
-          },
-        },
-      ]
-    );
-  };
-
   return {
     user,
     stats,
     loading,
     runtimeInfo,
-    firebaseStatus,
-    checkingFirebase,
-    probeFirebase,
     openLogin,
-    handleLogout,
     loadUserData,
   };
 }

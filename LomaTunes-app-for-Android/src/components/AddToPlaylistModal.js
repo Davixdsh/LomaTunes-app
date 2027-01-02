@@ -20,6 +20,7 @@ import {
   TextInput,
   ScrollView,
   useWindowDimensions,
+  BackHandler,
 } from 'react-native';
 
 import Focusable from './Focusable';
@@ -38,7 +39,7 @@ const FEEDBACK_DURATION_MS = 2000;
 const PLAYER_FOCUS_GROUP = 'player';
 const MODAL_FOCUS_GROUP = 'playlist-modal';
 
-export default function AddToPlaylistModal({ visible, track, onClose }) {
+export default function AddToPlaylistModal({ visible, track, onClose, returnFocusGroup = PLAYER_FOCUS_GROUP, returnFocusId = 'player-play-pause' }) {
   const { width, height } = useWindowDimensions();
   const isTVLayout = width >= 800 && width > height;
   const [playlists, setPlaylists] = useState([]);
@@ -79,13 +80,18 @@ export default function AddToPlaylistModal({ visible, track, onClose }) {
   useEffect(() => {
     if (!visible) return undefined;
     FocusManager.setActiveGroups([MODAL_FOCUS_GROUP], MODAL_FOCUS_GROUP);
+    const close = () => { onClose?.(); return true; };
+    const removeBack = FocusManager.pushBackHandler?.(close);
+    const hardwareBack = BackHandler.addEventListener('hardwareBackPress', close);
     return () => {
+      removeBack?.();
+      hardwareBack.remove();
       // Return focus to the Player's exclusive context when closing the window.
-      FocusManager.setActiveGroups([PLAYER_FOCUS_GROUP], PLAYER_FOCUS_GROUP);
-      setTimeout(() => FocusManager.focus('player-play-pause'), 0);
+      FocusManager.setActiveGroups(returnFocusGroup === PLAYER_FOCUS_GROUP ? [PLAYER_FOCUS_GROUP] : [returnFocusGroup, 'default'], returnFocusGroup);
+      if (returnFocusId) setTimeout(() => FocusManager.focus(returnFocusId), 0);
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
     };
-  }, [visible]);
+  }, [visible, returnFocusGroup, returnFocusId]);
 
   useEffect(() => {
     if (!visible) return;

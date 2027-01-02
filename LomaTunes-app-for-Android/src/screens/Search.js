@@ -18,22 +18,26 @@ import {
   TextInput,
   FlatList,
   TouchableOpacity,
-  StyleSheet,
   ActivityIndicator,
   Keyboard,
   useWindowDimensions,
 } from 'react-native';
+import styles from './Search.styles';
 
 import { useFocusEffect } from '@react-navigation/native';
 
 import { searchTracks } from '../services/searchService';
+import { youtubeArtist } from '../native/YtDlpBridge';
+import { normalizeName } from '../services/artistService';
 import { recordRecommendationSignal } from '../services/recommendationProfileService';
 import { prefetchLyricsForTrack } from '../services/lyricsService';
+import { initialMediaTypeForTrack } from '../utils/playbackMode';
 import {
   logEvent,
   startOperation,
 } from '../services/diagnosticsService';
 import Focusable from '../components/Focusable';
+import FocusManager from '../native/FocusManager';
 import TrackArtwork from '../components/TrackArtwork';
 
 // Short debounce: internal-API search answers fast, typing should feel live.
@@ -42,6 +46,9 @@ const SEARCH_DEBOUNCE_MS = 350;
 export default function SearchScreen({ navigation, route }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
+  // Official artist matching the query, shown as the first option
+  // in Músicas search (Davi 2026-12-26); opens the artist page.
+  const [artistResult, setArtistResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [searched, setSearched] = useState(false);
@@ -81,6 +88,7 @@ export default function SearchScreen({ navigation, route }) {
     if (!trimmedQuery) {
       latestResultRef.current = null;
       setResults([]);
+      setArtistResult(null);
       setError('');
       setSearched(false);
       setLoading(false);
@@ -88,6 +96,7 @@ export default function SearchScreen({ navigation, route }) {
     }
 
     const operation = startOperation(options.refresh ? 'REFRESH' : 'UI', `Busca: "${trimmedQuery}"`);
+    setArtistResult(null);
     setLoading(true);
     setError('');
     // Do not close the keyboard (debounce may fire while typing) and
@@ -99,6 +108,10 @@ export default function SearchScreen({ navigation, route }) {
       // unchanged. Músicas is the one user-facing search that opts
       // in to the web session (personalized): same YouTube Music
       // Songs/ATV catalog, ranked by the account when connected.
+      const artistPromise = mode === 'music'
+        ? youtubeArtist(trimmedQuery, '', { summary: true })
+          .catch(() => null)
+        : Promise.resolve(null);
       const result = await searchTracks(trimmedQuery, {
         maxResults: 20, useCache: !options.refresh, refresh: options.refresh, operationId: operation.id,
         ...(mode === 'video' ? { type: 'video', forceLocal: true } : { personalized: true }),
@@ -141,6 +154,20 @@ export default function SearchScreen({ navigation, route }) {
         };
         setSearchSource(result.source || '');
         setResults(tracks);
+        artistPromise.then((artistData) => {
+          if (!mountedRef.current
+            || requestId !== searchRequestRef.current) return;
+          const found = artistData?.artist;
+          const wanted = normalizeName(trimmedQuery);
+          const foundName = normalizeName(found?.name || '');
+          const matches = foundName === wanted
+            || (wanted.length >= 3
+              && foundName.startsWith(`${wanted} `));
+          setArtistResult(found?.browseId && matches ? found : null);
+          if (latestResultRef.current?.requestId === requestId) {
+            latestResultRef.current.artist = matches ? found : null;
+          }
+        });
         setSearched(true);
         pendingPresentationRef.current = { operation, requestId, count: tracks.length };
         operation.info('Estado da lista atualizado', { count: tracks.length, focused: focusedRef.current, fromCache: result.fromCache });
@@ -197,6 +224,7 @@ export default function SearchScreen({ navigation, route }) {
       if (!latest || latest.query !== queryRef.current || latest.mode !== searchModeRef.current) return cleanup;
       if (latest.requestId !== searchRequestRef.current) return cleanup;
       setResults(latest.tracks);
+      setArtistResult(latest.artist || null);
       setSearchSource(latest.source || '');
       setError(latest.error);
       setSearched(latest.searched);
@@ -238,6 +266,7 @@ export default function SearchScreen({ navigation, route }) {
     latestResultRef.current = null;
     setQuery('');
     setResults([]);
+    setArtistResult(null);
     setSearchSource('');
     setError('');
     setSearched(false);
@@ -253,6 +282,7 @@ export default function SearchScreen({ navigation, route }) {
     // tab: clear them, then re-run the current query in the new mode.
     latestResultRef.current = null;
     setResults([]);
+    setArtistResult(null);
     setSearchSource('');
     setError('');
     setSearched(false);
@@ -269,21 +299,55 @@ export default function SearchScreen({ navigation, route }) {
     prefetchLyricsForTrack(track).catch(() => {});
     // Navigate to the Player that manages audio (avoids duplication with mediaService).
     // A picked clip opens straight in video mode, playing that exact video.
-    if (searchModeRef.current === 'video') {
-      navigation.navigate('Player', { track, initialMediaType: 'video' });
-    } else {
-      navigation.navigate('Player', { track });
-    }
+    navigation.navigate('Player', {
+      track,
+      initialMediaType: searchModeRef.current === 'video'
+        ? 'video' : initialMediaTypeForTrack(track),
+      queue: null, initialIndex: 0, reattachTrackUri: null,
+    });
   };
 
   /**
    * Render a list item
    */
+  const renderArtistHeader = () => {
+    if (!artistResult || searchMode !== 'music') return null;
+    const open = () => navigation.navigate('Artist', {
+      artist: {
+        name: artistResult.name, browseId: artistResult.browseId,
+        artworkUrl: artistResult.avatar || artistResult.thumbnail || null,
+        artworkIsArtist: true,
+      },
+    });
+    return (
+      <Focusable id="search-artist-result" group="search" order={0.5}
+        scrollRef={listRef} scrollOffsetRef={listOffsetRef} onPress={open}>
+        <TouchableOpacity style={styles.trackItem} onPress={open}
+          focusable={false} activeOpacity={0.7}>
+          <View style={styles.artistImageWrap}>
+            <TrackArtwork
+              uri={artistResult.avatar || artistResult.thumbnail}
+              style={styles.artistImage} placeholderText="♪" />
+          </View>
+          <View style={styles.trackInfo}>
+            <Text style={styles.trackTitle} numberOfLines={1}>
+              {artistResult.name}
+            </Text>
+            <Text style={styles.trackArtist} numberOfLines={1}>
+              {artistResult.subtitle || 'Artista'}
+            </Text>
+          </View>
+          <Text style={styles.artistChevron}>›</Text>
+        </TouchableOpacity>
+      </Focusable>
+    );
+  };
+
   const renderTrackItem = ({ item, index }) => (
     <Focusable
       id={`search-result-${index}`}
       group="search"
-      order={index}
+      order={index + 1}
       scrollRef={listRef}
       scrollOffsetRef={listOffsetRef}
       onPress={() => handlePlayTrack(item)}
@@ -412,7 +476,7 @@ export default function SearchScreen({ navigation, route }) {
       <View style={[styles.searchContainer, isTVLayout && styles.searchContainerTV]}>
         <View style={[styles.searchInputContainer, isTVLayout && styles.searchInputContainerTV]}>
           <Focusable id="search-input" group="search" order={-1} style={styles.searchFocusable} onPress={() => searchInputRef.current?.focus()}>
-            <View style={styles.searchField}>
+            <View style={[styles.searchField, isTVLayout && styles.searchFieldTV]}>
               <Text style={styles.searchIcon}>🔍</Text>
               <TextInput
                 ref={searchInputRef}
@@ -431,6 +495,7 @@ export default function SearchScreen({ navigation, route }) {
               />
             </View>
           </Focusable>
+          <View style={styles.searchClearOverlay}>
           {query.trim().length > 0 && (
             <Focusable id="search-refresh" group="search" order={-0.5} onPress={() => handleSearch(query, { refresh: true })}>
               <TouchableOpacity accessibilityLabel="Atualizar busca" focusable={false} onPress={() => handleSearch(query, { refresh: true })} style={styles.clearButton}>
@@ -454,6 +519,7 @@ export default function SearchScreen({ navigation, route }) {
               </TouchableOpacity>
             </Focusable>
           )}
+          </View>
         </View>
       </View>
 
@@ -496,13 +562,14 @@ export default function SearchScreen({ navigation, route }) {
         onViewableItemsChanged={onViewableItemsChanged}
         renderItem={renderTrackItem}
         keyExtractor={(item, index) => `${item.id || item.uri || 'track'}-${index}`}
-        onScroll={(event) => { listOffsetRef.current = event.nativeEvent.contentOffset.y; }}
+        onScroll={(event) => FocusManager.trackScroll(listRef, listOffsetRef, event)}
         scrollEventThrottle={16}
         nestedScrollEnabled
         removeClippedSubviews={false}
         initialNumToRender={30}
         maxToRenderPerBatch={30}
         windowSize={21}
+        ListHeaderComponent={renderArtistHeader()}
         ListEmptyComponent={renderEmptyState}
         contentContainerStyle={
           results.length === 0 ? styles.emptyList : styles.listContent
@@ -516,225 +583,3 @@ export default function SearchScreen({ navigation, route }) {
     </View>
   );
 }
-
-const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#121212',
-  },
-  header: {
-    paddingHorizontal: 20,
-    paddingBottom: 8,
-    backgroundColor: '#121212',
-  },
-  headerTV: {
-    paddingHorizontal: 34,
-    paddingBottom: 14,
-  },
-  headerTitle: {
-    fontSize: 28,
-    fontWeight: 'bold',
-    color: '#FFFFFF',
-  },
-  headerTitleTV: {
-    fontSize: 36,
-  },
-  searchContainer: {
-    paddingHorizontal: 20,
-    paddingBottom: 15,
-  },
-  searchContainerTV: {
-    paddingHorizontal: 34,
-    paddingBottom: 22,
-    alignItems: 'center',
-  },
-  searchInputContainer: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: '#282828',
-    borderRadius: 12,
-    paddingHorizontal: 15,
-    height: 50,
-    width: '100%',
-  },
-  searchInputContainerTV: {
-    maxWidth: 1200,
-    height: 66,
-    borderRadius: 16,
-    paddingHorizontal: 22,
-  },
-  searchFocusable: {
-    flex: 1,
-  },
-  searchField: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  searchIcon: {
-    fontSize: 18,
-    marginRight: 10,
-  },
-  searchInput: {
-    flex: 1,
-    fontSize: 16,
-    color: '#FFFFFF',
-  },
-  clearButton: {
-    padding: 5,
-  },
-  clearButtonText: {
-    fontSize: 16,
-    color: '#727272',
-  },
-  listContent: {
-    paddingHorizontal: 20,
-    paddingBottom: 20,
-    width: '100%',
-    maxWidth: 1400,
-    alignSelf: 'center',
-  },
-  emptyList: {
-    flex: 1,
-  },
-  trackItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: 12,
-    borderBottomWidth: 1,
-    borderBottomColor: '#282828',
-  },
-  trackImage: {
-    width: 56,
-    height: 56,
-    borderRadius: 8,
-  },
-  clipImage: {
-    width: 96,
-    height: 54,
-    borderRadius: 8,
-  },
-  modeContainer: {
-    flexDirection: 'row',
-    gap: 10,
-    marginHorizontal: 20,
-    marginBottom: 12,
-  },
-  modeContainerTV: {
-    width: '100%',
-    maxWidth: 1200,
-    alignSelf: 'center',
-    marginHorizontal: 0,
-  },
-  modeButton: {
-    paddingHorizontal: 20,
-    paddingVertical: 9,
-    borderRadius: 20,
-    backgroundColor: '#282828',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  modeButtonActive: {
-    backgroundColor: '#1DB954',
-  },
-  modeButtonText: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: '#B3B3B3',
-  },
-  searchSourceText: {
-    color: '#b3b3b3',
-    fontSize: 13,
-    paddingHorizontal: 16,
-    paddingBottom: 8,
-  },
-  modeButtonTextActive: {
-    color: '#FFFFFF',
-  },
-  trackImagePlaceholder: {
-    width: 56,
-    height: 56,
-    borderRadius: 8,
-    backgroundColor: '#282828',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  trackImagePlaceholderText: {
-    fontSize: 24,
-  },
-  trackInfo: {
-    flex: 1,
-    marginLeft: 12,
-  },
-  trackTitle: {
-    fontSize: 16,
-    fontWeight: '600',
-    color: '#FFFFFF',
-    marginBottom: 4,
-  },
-  trackArtist: {
-    fontSize: 14,
-    color: '#B3B3B3',
-  },
-  trackDuration: {
-    fontSize: 12,
-    color: '#727272',
-    marginTop: 4,
-  },
-  playButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: '#1DB954',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  playButtonText: {
-    fontSize: 16,
-    color: '#FFFFFF',
-    marginLeft: 2,
-  },
-  emptyContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 40,
-  },
-  emptyEmoji: {
-    fontSize: 48,
-    marginBottom: 16,
-  },
-  emptyText: {
-    fontSize: 18,
-    fontWeight: '600',
-    color: '#FFFFFF',
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  emptySubtext: {
-    fontSize: 14,
-    color: '#727272',
-    textAlign: 'center',
-  },
-  errorEmoji: {
-    fontSize: 48,
-    marginBottom: 16,
-  },
-  errorText: {
-    fontSize: 16,
-    color: '#FF6B6B',
-    textAlign: 'center',
-    marginBottom: 16,
-  },
-  retryButton: {
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    backgroundColor: '#1DB954',
-    borderRadius: 24,
-  },
-  retryButtonText: {
-    fontSize: 14,
-    fontWeight: '600',
-    color: '#FFFFFF',
-  },
-});

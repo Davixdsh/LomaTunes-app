@@ -9,10 +9,14 @@
  * queue entry, never changes queue order and never feeds
  * recommendations. It may be absent (no web session, imported
  * playlist, plain search result, or a slot without a pair); every
- * consumer must keep working without it, falling back to the regular
- * videoclip search. No login and no Premium are required by the app:
- * when the server sends the pair it is used, when it does not the
- * search fallback behaves exactly as before.
+ * consumer must keep working without it. The app requests the pair
+ * logged out too -- the anonymous next request is identical -- but
+ * YouTube only delivers counterpart wrappers to authenticated
+ * answers (verified 2026-12-23: anonymous panel of 50 items,
+ * counterpartCount 0 across request variants), so without a web
+ * session there is normally no pair and, per Davi's no-background-
+ * search rule, no videoclip button. Nothing in the app gates the
+ * request on login; the absence is server-side.
  *
  * Segment shape (milliseconds, primary = the queued track itself):
  *   { primaryStartMs, counterpartStartMs, durationMs }
@@ -55,6 +59,11 @@ export function sanitizeSegmentMap(raw) {
         || !durationMs) {
       return null;
     }
+    // A segment may not run past the timeline bound on either
+    // side: an overflowing end translated flips beyond any real
+    // duration and the clamp below could not recover it.
+    if (primaryStartMs + durationMs > MAX_TIME_MS
+        || counterpartStartMs + durationMs > MAX_TIME_MS) return null;
     segments.push({ primaryStartMs, counterpartStartMs, durationMs });
   }
   segments.sort((a, b) => a.primaryStartMs - b.primaryStartMs);
@@ -81,7 +90,8 @@ export function sanitizeCounterpart(raw, primaryVideoId = '') {
   if (!VIDEO_ID_PATTERN.test(videoId) || videoId === primaryVideoId) {
     return null;
   }
-  const musicVideoType = String(raw.musicVideoType || raw.videoType || '');
+  const musicVideoType = String(raw.musicVideoType || raw.videoType || '')
+    .trim().toUpperCase();
   const durationMs = cleanTimeMs(
     raw.durationMs ?? (Number(raw.duration) > 0
       ? Number(raw.duration) * 1000 : null));
@@ -90,6 +100,11 @@ export function sanitizeCounterpart(raw, primaryVideoId = '') {
     musicVideoType,
     durationMs: durationMs || 0,
     segmentMap: sanitizeSegmentMap(raw.segmentMap),
+    // Square studio cover when the pair was found by the
+    // authorized studio search: the settled audio presentation
+    // shows it instead of the rectangular clip thumbnail.
+    artworkUrl: typeof raw.artworkUrl === 'string'
+      && /^https?:\/\//i.test(raw.artworkUrl) ? raw.artworkUrl : null,
   };
 }
 
@@ -112,7 +127,8 @@ export function officialClipCounterpart(track) {
   if (!counterpart) return null;
   if (counterpart.musicVideoType.endsWith('_OMV')) return counterpart;
   const primaryType = String(
-    track?.musicVideoType || track?.videoType || '');
+    track?.musicVideoType || track?.videoType || '')
+    .trim().toUpperCase();
   if (!counterpart.musicVideoType && primaryType.endsWith('_ATV')) {
     return counterpart;
   }
@@ -133,7 +149,8 @@ export function officialAudioCounterpart(track) {
   if (!counterpart) return null;
   if (counterpart.musicVideoType.endsWith('_ATV')) return counterpart;
   const primaryType = String(
-    track?.musicVideoType || track?.videoType || '');
+    track?.musicVideoType || track?.videoType || '')
+    .trim().toUpperCase();
   if (!counterpart.musicVideoType && primaryType.endsWith('_OMV')) {
     return counterpart;
   }
@@ -171,7 +188,8 @@ export function translateSegmentPosition(positionMs, segmentMap, from, {
   if (!segments || (from !== 'primary' && from !== 'counterpart')) {
     return null;
   }
-  const position = Math.max(0, Number(positionMs) || 0);
+  const position = Math.min(
+    MAX_TIME_MS, Math.max(0, Number(positionMs) || 0));
   const replay = Math.max(0, Number(replayMs) || 0);
   const sourceStart = (segment) => (from === 'primary'
     ? segment.primaryStartMs : segment.counterpartStartMs);
@@ -224,12 +242,28 @@ export function translateSegmentPosition(positionMs, segmentMap, from, {
     }
   }
   if (!result) return null;
-  result.positionMs = Math.max(0, Math.round(result.positionMs));
-  const duration = Number(targetDurationMs) || 0;
-  if (duration > 1000) {
-    result.positionMs = Math.min(result.positionMs, duration - 1000);
-  }
+  result.positionMs = clampTimelinePositionMs(
+    result.positionMs, targetDurationMs, { endMarginMs: 1000 });
   return result;
+}
+
+/**
+ * Clamp a position inside a known timeline, keeping an end
+ * margin so a flip/seek cannot finish the track by itself.
+ * Unknown duration only floors at 0; a duration shorter than
+ * the margin clamps to the start instead of past the end
+ * (the old `duration > 1000` check left short clips unclamped).
+ */
+export function clampTimelinePositionMs(positionMs, durationMs, {
+  endMarginMs = 0,
+} = {}) {
+  const position = Math.min(
+    MAX_TIME_MS, Math.max(0, Number(positionMs) || 0));
+  const duration = Number(durationMs) || 0;
+  if (!(duration > 0)) return Math.round(position);
+  const ceiling = Math.max(
+    0, Math.min(duration, MAX_TIME_MS) - Math.max(0, Number(endMarginMs) || 0));
+  return Math.round(Math.min(position, ceiling));
 }
 
 /** Convenience: translated milliseconds or null. */
@@ -253,11 +287,14 @@ export function audioClipSegmentMap(track) {
   if (clip) return clip.segmentMap || null;
   const audio = officialAudioCounterpart(track);
   if (!audio?.segmentMap) return null;
-  return audio.segmentMap.map((segment) => ({
+  // Re-sanitize after swapping: the swapped list is sorted by
+  // the audio timeline, which the original order did not
+  // guarantee, and consumers read it as already-validated.
+  return sanitizeSegmentMap(audio.segmentMap.map((segment) => ({
     primaryStartMs: segment.counterpartStartMs,
     counterpartStartMs: segment.primaryStartMs,
     durationMs: segment.durationMs,
-  }));
+  })));
 }
 
 /**
@@ -275,6 +312,15 @@ export function audioClipSegmentMap(track) {
 export function clipAvailability(track) {
   if (officialClipCounterpart(track)
       || officialAudioCounterpart(track)) return 'available';
+  // An OMV slot without a delivered counterpart is still its
+  // own clip: the identity itself suffices, no pair needed.
+  const primaryType = String(
+    track?.musicVideoType || track?.videoType || '')
+    .trim().toUpperCase();
+  if (primaryType.endsWith('_OMV')
+      && VIDEO_ID_PATTERN.test(String(track?.videoId || track?.id || ''))) {
+    return 'available';
+  }
   return 'unavailable';
 }
 

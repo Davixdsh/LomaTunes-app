@@ -4,7 +4,6 @@
  * Entry point of the React Native/Expo app.
  *
  * Features:
- * - Firebase initialization
  * - Navigation setup (tabs + stack)
  * - Global dark theme
  * - Global state management
@@ -27,7 +26,6 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { initializeFirebase } from './src/config/firebase';
 import { startupCacheCheck } from './src/services/cacheMaintenanceService';
 import { refreshImportedPlaylists } from './src/services/playlistImport';
 import { loadProfiles, onProfileChange } from './src/services/profileService';
@@ -35,6 +33,14 @@ import { youtubeAuthSetProfile } from './src/native/YtDlpBridge';
 import { notifyYouTubeAccountChanged } from './src/services/youtubeAccountService';
 import { stopAudio } from './src/services/mediaService';
 import { hideMiniPlayer, clearPlayerSession } from './src/services/miniPlayerService';
+import { setDiagnosticsAppInfo } from './src/services/diagnosticsService';
+import { version as appVersion } from './package.json';
+
+setDiagnosticsAppInfo({
+  version: appVersion,
+  variant: 'principal',
+  platform: 'Android',
+});
 import ProfilePickerScreen from './src/screens/ProfilePicker';
 
 // Screens
@@ -44,6 +50,8 @@ import SearchScreen from './src/screens/Search';
 import PlayerScreen from './src/screens/Player';
 import LibraryScreen from './src/screens/Library';
 import PlaylistDetailScreen from './src/screens/PlaylistDetail';
+import ArtistScreen from './src/screens/Artist';
+import ArtistSectionScreen from './src/screens/ArtistSection';
 import ProfileScreen from './src/screens/Profile';
 import DataManagementScreen from './src/screens/DataManagement';
 import LogsScreen from './src/screens/Logs';
@@ -198,6 +206,20 @@ function AppNavigator() {
             </SafeAreaView>
           )}
         </Stack.Screen>
+        <Stack.Screen name="Artist">
+          {(props) => (
+            <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
+              <ArtistScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
+        <Stack.Screen name="ArtistSection">
+          {(props) => (
+            <SafeAreaView style={stackFrame} edges={['top', 'left', 'right']}>
+              <ArtistSectionScreen {...props} />
+            </SafeAreaView>
+          )}
+        </Stack.Screen>
         <Stack.Screen
           name="Player"
           options={{
@@ -229,19 +251,20 @@ function AppNavigator() {
       {/* Bottom now-playing bar: one surface outside the Player,
           across the main scenes and playlist/data/logs stack. */}
       <NowPlayingBar navigation={navigationRef} routeName={currentRoute} />
+
+      {/* Update pop-up (Davi 2026-12-29): over Home only, never
+          over the Player, silent with no update. Mounted at the
+          app frame, above the tab bar, so while it is open the
+          dimmed overlay really locks scrolling AND navigation
+          (inside Home it could not cover the tab bar, and Davi
+          navigated to Profile behind it). */}
     </NavigationContainer>
   );
 }
 
 export default function App() {
-  // Firebase is initialized synchronously on the first render, before
-  // any screen mounts and calls getCurrentUser(). The app is not blocked
-  // behind a login screen: Home is the first page shown.
-  const [firebaseReady] = useState(() => {
-    initializeFirebase();
-    return true;
-  });
-
+  // The app is not blocked behind a login screen: Home is the first
+  // page shown, on local data; Google login is optional in Profile.
   useEffect(startBoxCompanion, []);
 
   // Local profiles: load before the main menu. With two or more
@@ -311,9 +334,7 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [profileGate.chosen, profileGate.activeId]);
 
-  // firebaseReady ensures initializeFirebase() ran before the screens
-  // render, without adding an unnecessary loading state.
-  if (!firebaseReady || !profileGate.ready) {
+  if (!profileGate.ready) {
     return null;
   }
 

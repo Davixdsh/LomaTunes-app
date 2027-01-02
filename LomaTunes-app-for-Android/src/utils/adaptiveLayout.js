@@ -40,7 +40,11 @@ export function getAdaptiveLayout(width, height, options = {}) {
   const safeWidth = dimension(width, 390);
   const safeHeight = dimension(height, 844);
   const aspectRatio = safeWidth / safeHeight;
-  const breakpoint = safeWidth < BREAKPOINTS.compact
+  // Android TV reports dp, not pixels: a 1080p TiVo is 960x540dp,
+  // below every wide threshold, so the player fell back to the
+  // stacked phone layout Davi saw. A TV is wide by definition.
+  const tvLandscape = isTV && aspectRatio >= 1.25;
+  const breakpoint = tvLandscape ? 'wide' : safeWidth < BREAKPOINTS.compact
     ? 'compact'
     : safeWidth < BREAKPOINTS.medium
       ? 'medium'
@@ -52,7 +56,7 @@ export function getAdaptiveLayout(width, height, options = {}) {
 
   // Both columns need real room: a 900px-wide window is landscape, but a
   // ~340px cover plus a readable lyrics column does not fit there.
-  const playerSideBySide = safeWidth >= BREAKPOINTS.playerSideBySide && aspectRatio >= 1.25;
+  const playerSideBySide = (tvLandscape || safeWidth >= BREAKPOINTS.playerSideBySide) && aspectRatio >= 1.25;
   const playerStacked = !playerSideBySide;
 
   const pagePadding = isCompact ? 16 : breakpoint === 'medium' ? 22 : 34;
@@ -69,6 +73,9 @@ export function getAdaptiveLayout(width, height, options = {}) {
   // bottom padding, mirrored in PlayerAudioView.windows), with a
   // smaller artwork floor so short windows keep lyrics room.
   // Android and side-by-side keep the exact previous numbers.
+  const windowsPhoneLikeEarly = platformOS === 'windows' && !isTV
+    && (safeWidth < BREAKPOINTS.compact
+      || (isPortrait && safeWidth < BREAKPOINTS.medium));
   const windowsStacked = platformOS === 'windows' && playerStacked;
   // In stacked lyrics mode the cover becomes a bottom identity thumbnail:
   // large enough to recognize, small enough that lyrics keep the top.
@@ -82,7 +89,7 @@ export function getAdaptiveLayout(width, height, options = {}) {
   // the centered active line.
   const lyricsChrome = (isCompact ? 16 : 20) + 24 + 24;
   const lyricsHeight = playerSideBySide
-    ? Math.max(220, safeHeight * 0.88)
+    ? Math.max(220, safeHeight * (tvLandscape ? 0.78 : 0.88))
     : windowsStacked
       ? Math.max(240, safeHeight - lyricsArtworkSize - lyricsChrome)
       : clamp(safeHeight * 0.62, 240, 720);
@@ -99,17 +106,26 @@ export function getAdaptiveLayout(width, height, options = {}) {
       ? 170
       : clamp(safeWidth / 7, 180, 250);
 
-  // Navigation shell (PR #5, adapted): a phone gets the tab bar at the
-  // bottom like a mobile app; TV, tablet/wide and Windows keep the top
-  // bar Davi approved. Windows is gated out by platform so narrowing
-  // its window never moves the approved bar.
+  // Navigation shell: a phone gets the tab bar at the bottom like a
+  // mobile app; TV/tablet/wide keep the top bar Davi approved.
+  // Davi 2026-12-26: a small or portrait Windows window uses the
+  // same Android phone interface (bottom tabs, stacked player),
+  // keeping only the Windows-only buttons. Portrait means taller
+  // than wide below the medium breakpoint, so a maximized or
+  // landscape desktop window never moves its approved top bar.
   const isMobilePhone = platformOS === 'android' && !isTV && safeWidth < BREAKPOINTS.compact;
-  const navPosition = isMobilePhone ? 'bottom' : 'top';
-  const navHeight = isMobilePhone ? 64 : isTV || safeWidth >= 800 ? 92 : 82;
+  const isWindowsPhoneLike = windowsPhoneLikeEarly;
+  const isPhoneLike = isMobilePhone || isWindowsPhoneLike;
+  const navPosition = isPhoneLike ? 'bottom' : 'top';
+  // Phone-like shell is 65 tall (64 tabs + 1 top border in
+  // TopTabBar bottomShell); reserving 64 overlapped it by 1px.
+  const navHeight = isPhoneLike ? 65 : isTV || safeWidth >= 800 ? 92 : 82;
 
   return {
     isTV,
     isMobilePhone,
+    isWindowsPhoneLike,
+    isPhoneLike,
     navPosition,
     navHeight,
     width: safeWidth,

@@ -28,8 +28,15 @@ struct LomaTunesPlayerSpec : winrt::Microsoft::ReactNative::TurboModuleSpec {
       Method<void(double, Promise<std::string>) noexcept>{8, L"setRate"},
       Method<void(std::string, Promise<std::string>) noexcept>{9, L"setMetadata"},
       Method<void(Promise<std::string>) noexcept>{10, L"getStatus"},
-      EventEmitter<void(std::string)>{11, L"onPlaybackStatus"},
-      EventEmitter<void(std::string)>{12, L"onMediaButton"},
+      Method<void(std::string, double, std::string, Promise<std::string>) noexcept>{11, L"setTransitionMode"},
+      Method<void(std::string, Promise<std::string>) noexcept>{12, L"prepareNext"},
+      Method<void(Promise<std::string>) noexcept>{13, L"cancelPrepareNext"},
+      Method<void(Promise<std::string>) noexcept>{14, L"skipToNext"},
+      Method<void(std::string, Promise<std::string>) noexcept>{15, L"mintPoToken"},
+      Method<void(std::string, Promise<std::string>) noexcept>{16, L"forgetPoTokenProfile"},
+      EventEmitter<void(std::string)>{17, L"onPlaybackStatus"},
+      EventEmitter<void(std::string)>{18, L"onMediaButton"},
+      EventEmitter<void(std::string)>{19, L"onTransition"},
   };
 
   template <class TModule>
@@ -91,14 +98,48 @@ struct LomaTunesPlayerSpec : winrt::Microsoft::ReactNative::TurboModuleSpec {
           "getStatus",
           "    REACT_METHOD(getStatus) void getStatus(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
           "    REACT_METHOD(getStatus) static void getStatus(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
-    REACT_SHOW_EVENTEMITTER_SPEC_ERRORS(
+    REACT_SHOW_METHOD_SPEC_ERRORS(
           11,
+          "setTransitionMode",
+          "    REACT_METHOD(setTransitionMode) void setTransitionMode(std::string mode, double crossfadeMs, std::string transitionId, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(setTransitionMode) static void setTransitionMode(std::string mode, double crossfadeMs, std::string transitionId, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_METHOD_SPEC_ERRORS(
+          12,
+          "prepareNext",
+          "    REACT_METHOD(prepareNext) void prepareNext(std::string trackJson, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(prepareNext) static void prepareNext(std::string trackJson, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_METHOD_SPEC_ERRORS(
+          13,
+          "cancelPrepareNext",
+          "    REACT_METHOD(cancelPrepareNext) void cancelPrepareNext(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(cancelPrepareNext) static void cancelPrepareNext(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_METHOD_SPEC_ERRORS(
+          14,
+          "skipToNext",
+          "    REACT_METHOD(skipToNext) void skipToNext(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(skipToNext) static void skipToNext(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_METHOD_SPEC_ERRORS(
+          15,
+          "mintPoToken",
+          "    REACT_METHOD(mintPoToken) void mintPoToken(std::string requestJson, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(mintPoToken) static void mintPoToken(std::string requestJson, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_METHOD_SPEC_ERRORS(
+          16,
+          "forgetPoTokenProfile",
+          "    REACT_METHOD(forgetPoTokenProfile) void forgetPoTokenProfile(std::string profileId, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(forgetPoTokenProfile) static void forgetPoTokenProfile(std::string profileId, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_EVENTEMITTER_SPEC_ERRORS(
+          17,
           "onPlaybackStatus",
           "    REACT_EVENT(onPlaybackStatus) std::function<void(std::string)> onPlaybackStatus;\n");
     REACT_SHOW_EVENTEMITTER_SPEC_ERRORS(
-          12,
+          18,
           "onMediaButton",
           "    REACT_EVENT(onMediaButton) std::function<void(std::string)> onMediaButton;\n");
+    REACT_SHOW_EVENTEMITTER_SPEC_ERRORS(
+          19,
+          "onTransition",
+          "    REACT_EVENT(onTransition) std::function<void(std::string)> onTransition;\n");
   }
 };
 

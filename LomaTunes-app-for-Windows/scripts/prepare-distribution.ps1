@@ -5,6 +5,7 @@
 #   LomaTunes.exe
 #   LomaTunes.ico     shortcut/uninstall icon (Explorer does not reliably
 #                     extract the exe resource icon for the desktop shortcut)
+#   THIRD-PARTY-NOTICES.txt  MIT notices for compiled-in libraries
 #   Bundle\index.windows.bundle
 #   python\          embedded CPython 3.12 x64 (no include\, no libs\)
 #   python-app\      shared Python code from shared/python (repo root)
@@ -42,6 +43,7 @@ Write-Host "Distribution: $DistributionDir"
 
 if (Test-Path $DistributionDir) { Remove-Item $DistributionDir -Recurse -Force }
 New-Item -ItemType Directory -Force $DistributionDir | Out-Null
+$DistributionDir = (Resolve-Path $DistributionDir).Path
 
 # Copy the build output, dropping build-only artifacts. python\ and
 # python-app\ are re-copied from runtime\ below so the shipped tree is
@@ -66,7 +68,52 @@ $bundleDest = Join-Path $DistributionDir 'Bundle\index.windows.bundle'
 if (-not (Test-Path $BundleFile)) { throw "JS bundle missing: $BundleFile" }
 New-Item -ItemType Directory -Force (Split-Path $bundleDest -Parent) | Out-Null
 Copy-Item $BundleFile $bundleDest -Force
-Write-Host "Bundle shipped: $BundleFile -> $bundleDest ($((Get-Item $bundleDest).Length) bytes)" 
+Write-Host "Bundle shipped: $BundleFile -> $bundleDest ($((Get-Item $bundleDest).Length) bytes)"
+# Bundle freshness: a stale bundle (older than the JS/config it
+# was built from) must never ship silently -- the installer
+# would carry last week's interface under this week's version.
+# CI bundles minutes before packaging; a local run that forgot
+# to rebundle after editing src fails here instead.
+$bundleTime = (Get-Item $BundleFile).LastWriteTimeUtc
+$newestInput = $null
+foreach ($inputRoot in @((Join-Path $root 'index.js'),
+    (Join-Path $root 'metro.config.js'),
+    (Join-Path $root 'metro-resolver.cjs'),
+    (Join-Path $root 'babel.config.js'),
+    (Join-Path $root 'src'),
+    (Join-Path $root '..\LomaTunes-app-for-Android\src'))) {
+  if (-not (Test-Path $inputRoot)) { continue }
+  $items = if ((Get-Item $inputRoot).PSIsContainer) {
+    Get-ChildItem $inputRoot -Recurse -File
+  } else { @(Get-Item $inputRoot) }
+  foreach ($item in $items) {
+    if (-not $newestInput -or
+        $item.LastWriteTimeUtc -gt $newestInput.LastWriteTimeUtc) {
+      $newestInput = $item
+    }
+  }
+}
+if ($newestInput -and
+    $bundleTime -lt $newestInput.LastWriteTimeUtc.AddSeconds(-2)) {
+  throw ("JS bundle is stale: $BundleFile ($bundleTime) is older than " +
+    "$($newestInput.FullName) ($($newestInput.LastWriteTimeUtc)). " +
+    'Re-run npm run bundle:windows.')
+}
+# Metro assets emitted beside the bundle (--assets-dest
+# build/assets) ship as Bundle\assets, replacing whatever the
+# MSBuild output carried: a bundle referencing a new asset over
+# an old asset tree is a broken install, and the hot update
+# payload carries the same Bundle/assets tree.
+$assetsSrc = Join-Path (Split-Path $BundleFile -Parent) 'assets'
+$assetsDest = Join-Path $DistributionDir 'Bundle\assets'
+if (Test-Path $assetsDest) { Remove-Item $assetsDest -Recurse -Force }
+if (Test-Path $assetsSrc) {
+  $assetFiles = @(Get-ChildItem $assetsSrc -Recurse -File)
+  if ($assetFiles.Count -gt 0) {
+    Copy-Item $assetsSrc $assetsDest -Recurse -Force
+    Write-Host "Bundle assets shipped: $($assetFiles.Count) file(s) -> $assetsDest"
+  }
+}
 
 # Embedded CPython + shared Python code, minus build-time-only parts.
 # Skipped for the online installer (payload downloaded at install).
@@ -113,6 +160,13 @@ foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
   Write-Host "App-local VC++ runtime: $dll"
 }
 
+# Third-party notices for the compiled-in audio engine
+# (miniaudio) and the bundled FFmpeg payload.
+$noticesSrc = Join-Path $root '..\shared\native\loma-audio-engine\THIRD-PARTY-NOTICES.txt'
+if (-not (Test-Path $noticesSrc -PathType Leaf) -or (Get-Item $noticesSrc).Length -eq 0) { throw "Third-party notices missing or empty: $noticesSrc" }
+Copy-Item $noticesSrc (Join-Path $DistributionDir 'THIRD-PARTY-NOTICES.txt') -Force
+Write-Host "Third-party notices shipped: THIRD-PARTY-NOTICES.txt"
+
 # Shortcut icon file: the desktop/Start Menu shortcuts and the uninstall
 # entry point at this .ico explicitly (installer\LomaTunes.nsi
 # IconFilename), because relying on Explorer extracting the icon embedded
@@ -132,6 +186,14 @@ $updaterSrc = Join-Path $root 'installer\LomaTunes-Update.ps1'
 if (-not (Test-Path $updaterSrc)) { throw "Delta updater missing: $updaterSrc" }
 Copy-Item $updaterSrc (Join-Path $DistributionDir 'LomaTunes-Update.ps1') -Force
 Write-Host "Delta updater shipped: LomaTunes-Update.ps1 ($((Get-Item $updaterSrc).Length) bytes)"
+# Testing native updater (GitHub PowerShell): shipped in both
+# trees here; the workflow removes it from main and removes the
+# main delta updater from Testing, so each identity carries only
+# its own updater.
+$nativeUpdaterSrc = Join-Path $root 'installer\LomaTunes-NativeUpdate.ps1'
+if (-not (Test-Path $nativeUpdaterSrc)) { throw "Native updater missing: $nativeUpdaterSrc" }
+Copy-Item $nativeUpdaterSrc (Join-Path $DistributionDir 'LomaTunes-NativeUpdate.ps1') -Force
+Write-Host "Native updater shipped: LomaTunes-NativeUpdate.ps1 ($((Get-Item $nativeUpdaterSrc).Length) bytes)"
 
 # Required files, at the exact paths the native code resolves.
 $required = @(
@@ -143,13 +205,34 @@ $required = @(
   'vcruntime140.dll',
   'vcruntime140_1.dll',
   'LomaTunes-Update.ps1',
-  'python-app\ytdlp\main.py'
+  'LomaTunes-NativeUpdate.ps1',
+  'THIRD-PARTY-NOTICES.txt',
+  # python-app\ ships inside the setup in BOTH variants (only the
+  # CPython tree is downloaded online), so every module the app
+  # imports is required in both -- windows_video.py included: it
+  # is imported lazily by stream.py on the videoclip path, so a
+  # distribution missing it only failed when a clip was opened.
+  'python-app\ytdlp\main.py',
+  'python-app\ytdlp\innertube.py',
+  'python-app\ytdlp\stream.py',
+  'python-app\ytdlp\windows_video.py'
 )
+# Payload completeness, not just the named modules: every .py in
+# the shared source tree must be in the distribution, so the next
+# lazily-imported module cannot silently go missing either.
+$sharedPython = (Resolve-Path (Join-Path $root '..\shared\python\ytdlp')).Path
+if (-not (Test-Path $sharedPython)) { throw "Shared Python source missing: $sharedPython" }
+foreach ($module in @(Get-ChildItem $sharedPython -Recurse -Filter '*.py' -File)) {
+  $relModule = $module.FullName.Substring($sharedPython.Length).TrimStart('\')
+  $shipped = Join-Path $DistributionDir "python-app\ytdlp\$relModule"
+  if (-not (Test-Path $shipped) -or (Get-Item $shipped).Length -eq 0) {
+    throw "Distribution missing Python module: python-app\ytdlp\$relModule"
+  }
+}
 if (-not $ExcludePython) {
   $required += @(
     'python\python312.dll',
-    'python\vcruntime140.dll',
-    'python-app\ytdlp\innertube.py'
+    'python\vcruntime140.dll'
   )
 } else {
   # The online setup must not silently ship a stale Python tree.
@@ -175,8 +258,10 @@ $leaked = @(Get-ChildItem $DistributionDir -Recurse -File |
 if ($leaked.Count -gt 0) { throw "Build-only files leaked into distribution: $($leaked.FullName -join ', ')" }
 
 # PE dependency audit: every DLL LomaTunes.exe imports must be either in
-# the distribution folder or a Windows system DLL. Uses dumpbin from the
-# VS installation when available; absence is reported, not silently ok.
+# the distribution folder or a Windows system DLL. dumpbin is
+# REQUIRED: without it the audit cannot run, and shipping an
+# unaudited distribution is exactly how a missing DLL reached
+# users. Absence fails packaging, never a warning.
 $dumpbinCmd = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
 $dumpbin = if ($dumpbinCmd) { $dumpbinCmd.Source } else { $null }
 if (-not $dumpbin) {
@@ -209,8 +294,17 @@ if ($dumpbin) {
     Write-Host "  $dll -> $(if ($local) { 'distribution' } else { 'System32' })"
   }
 } else {
-  Write-Host '::warning::dumpbin.exe not found; PE dependency audit skipped'
+  throw 'dumpbin.exe not found; PE dependency audit cannot run. Install the Visual Studio C++ tools or run from a VS developer environment.'
 }
+
+# Preliminary distribution manifest (hash of every shipped
+# file). The workflow regenerates it after FFmpeg staging and
+# the Testing rename/fingerprint, then verifies the final tree
+# before makensis; this copy keeps a manual packaging run from
+# producing an installer without one.
+$manifestTool = Join-Path $PSScriptRoot 'distribution-manifest.mjs'
+& node $manifestTool write $DistributionDir
+if ($LASTEXITCODE -ne 0) { throw 'distribution-manifest generation failed' }
 
 $files = Get-ChildItem $DistributionDir -Recurse -File
 $total = ($files | Measure-Object Length -Sum).Sum

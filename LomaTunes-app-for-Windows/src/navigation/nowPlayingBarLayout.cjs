@@ -16,6 +16,13 @@ const NOW_PLAYING_VISIBLE_ROUTES = new Set([
   'Library',
   'Profile',
   'PlaylistDetail',
+  // Artist pages are secondary stack scenes exactly like
+  // PlaylistDetail (BarredScene in App.js); Android shows the
+  // bar there (its HIDDEN_ROUTES is only Player/Auth/picker),
+  // so Windows must too. Route names are the Stack.Screen
+  // names in App.js.
+  'Artist',
+  'ArtistSection',
   'Logs',
   'DataManagement',
 ]);

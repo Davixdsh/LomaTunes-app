@@ -50,11 +50,11 @@ const ACTIONS = [
   },
   {
     id: 'profile-data', label: 'Limpar dados do perfil', run: clearProfileData, danger: true,
-    confirm: 'Apagar os dados do perfil ativo (playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache), incluindo a cópia sincronizada na conta, e sair da conta Google e apagar a sessão web deste perfil? Os outros perfis não são afetados.',
+    confirm: 'Apagar os dados do perfil ativo (playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache) e sair da conta Google e apagar a sessão web deste perfil? Os outros perfis não são afetados.',
   },
   {
     id: 'data', label: 'Limpar dados do aplicativo', run: clearAppData, danger: true,
-    confirm: 'Apagar TODOS os dados do aplicativo: todos os perfis, playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache, incluindo a cópia sincronizada na conta, e sair de todas as contas Google, apagar todas as sessões web e sair do LomaTunes?',
+    confirm: 'Apagar TODOS os dados do aplicativo: todos os perfis, playlists, favoritos, histórico, recomendações, preferências, downloads registrados e cache, e sair de todas as contas Google e apagar todas as sessões web?',
   },
 ];
 

@@ -1,10 +1,16 @@
 /**
- * Bridge to the native Windows floating miniplayer (always-on-top Win32
- * window, LomaTunesMiniPlayer TurboModule). Windows-only by design: on
- * Android the module does not exist, availability is false and the Player
- * never renders the button, so Android behavior is untouched.
+ * Bridge to the native floating miniplayer: always-on-top Win32 window
+ * on Windows (LomaTunesMiniPlayer TurboModule) and a draggable
+ * draw-over-other-apps overlay on Android (LomaFloatingMiniPlayer,
+ * Davi 2026-12-26), so it keeps floating after leaving the app while
+ * the foreground service keeps playback alive. Same show/update/
+ * updatePosition/hide contract and action JSON on both platforms.
+ * Android needs the special overlay access: the first show() opens
+ * the system settings screen and resolves not-visible until granted.
  */
-import { Platform, TurboModuleRegistry } from 'react-native';
+import {
+  DeviceEventEmitter, NativeModules, Platform, TurboModuleRegistry,
+} from 'react-native';
 import { parseMiniPlayerAction } from '../utils/miniPlayerState';
 
 let cachedModule;
@@ -62,11 +68,14 @@ export async function requestPlaybackAction(action, positionMs) {
 }
 
 function nativeModule() {
-  if (Platform.OS !== 'windows') return null;
   if (!moduleResolved) {
     moduleResolved = true;
     try {
-      cachedModule = TurboModuleRegistry.get('LomaTunesMiniPlayer');
+      cachedModule = Platform.OS === 'windows'
+        ? TurboModuleRegistry.get('LomaTunesMiniPlayer')
+        : Platform.OS === 'android'
+          ? NativeModules.LomaFloatingMiniPlayer
+          : null;
     } catch (_) {
       cachedModule = null;
     }
@@ -78,9 +87,39 @@ export function isMiniPlayerAvailable() {
   return nativeModule() != null;
 }
 
+let androidBridgeSubscribed = false;
+function ensureAndroidNotificationBridge() {
+  if (Platform.OS !== 'android' || androidBridgeSubscribed) return;
+  androidBridgeSubscribed = true;
+  // Notification previous/play-pause/next (LomaAudioEngineService)
+  // drives the same Player session as the in-app miniplayer.
+  DeviceEventEmitter.addListener('lomaMediaAction', (action) => {
+    if (['toggle', 'next', 'previous'].includes(action)
+      && !dispatchAction({ action }, false)) {
+      requestPlaybackAction(action).catch(() => {});
+    }
+  });
+}
+
+let androidOverlayBridgeSubscribed = false;
+function ensureAndroidOverlayBridge() {
+  if (Platform.OS !== 'android' || androidOverlayBridgeSubscribed) return;
+  androidOverlayBridgeSubscribed = true;
+  DeviceEventEmitter.addListener('lomaFloatingMiniPlayerAction', (raw) => {
+    dispatchAction(parseMiniPlayerAction(raw));
+  });
+  // Overlay shown after returning from the permission settings:
+  // sync visibility so state/position ticks start flowing.
+  DeviceEventEmitter.addListener('lomaFloatingMiniPlayerVisibility', (value) => {
+    setMiniVisible(value === 'visible');
+  });
+}
+
 function ensureActionBridge() {
+  ensureAndroidNotificationBridge();
+  ensureAndroidOverlayBridge();
   const mod = nativeModule();
-  if (!mod || bridgeSubscribed) return;
+  if (!mod || bridgeSubscribed || Platform.OS !== 'windows') return;
   const handler = (raw) => dispatchAction(parseMiniPlayerAction(raw));
   // Codegen EventEmitters are exposed directly on the TurboModule (same
   // pattern as the Windows expo-av adapter).
@@ -237,7 +276,16 @@ export function detachPlayerSession() {
         durationMillis: status.duration || 0,
         didJustFinish: status.didJustFinish,
         error: status.error,
+        errorCode: status.errorCode || null,
+        mediaType: 'audio',
         diagnostic: status.diagnostic,
+        // Transition identity must reach the detached session too,
+        // or completion outside the Player never advances the track.
+        transition: status.transition || null,
+        transitionState: status.transitionState || null,
+        transitionEvent: status.transitionEvent || null,
+        isTransitioning: status.isTransitioning === true,
+        transitionCompleted: status.transitionCompleted === true,
       });
       playerSession.saveQueue?.();
     });
@@ -255,3 +303,12 @@ export function clearPlayerSession() {
   }
   setMiniVisible(false);
 }
+
+/** Playlist menu insertion into the live/detached Player queue. */
+export function insertIntoPlayerQueue(track, position) {
+  if (!playerSession?.insertQueueTrack) return null;
+  return playerSession.insertQueueTrack(track, position);
+}
+export function hasPlayerSession() { return !!playerSession; }
+
+ensureAndroidNotificationBridge();

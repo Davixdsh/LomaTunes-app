@@ -1,4 +1,4 @@
-import React, {useRef} from 'react';
+import React, {useEffect, useRef} from 'react';
 import {
   View,
   Text,
@@ -11,7 +11,11 @@ import TrackArtwork from '../../../LomaTunes-app-for-Android/src/components/Trac
 import {backdropArtworkUrl} from '../../../LomaTunes-app-for-Android/src/utils/artworkUrl';
 import PlayerControls from '../../../LomaTunes-app-for-Android/src/components/PlayerControls';
 import AddToPlaylistModal from '../../../LomaTunes-app-for-Android/src/components/AddToPlaylistModal';
+import {trackForPlaylistSave} from '../../../LomaTunes-app-for-Android/src/utils/playbackMode';
 import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player.styles';
+import ArtistNameLink from '../../../LomaTunes-app-for-Android/src/components/ArtistNameLink';
+import useLomaMixTransition from '../../../LomaTunes-app-for-Android/src/screens/player/useLomaMixTransition';
+import {animatedLayerOpacities} from '../../../LomaTunes-app-for-Android/src/utils/lomaMixTransition';
 
 /**
  * Windows adaptation of the shared Android audio player view: identical
@@ -34,6 +38,10 @@ import styles from '../../../LomaTunes-app-for-Android/src/screens/player/Player
  */
 function PlayerAudioView({
   currentTrack,
+  nextTrack,
+  transitionClockRef,
+  transitionDurationMs,
+  transitionPlaying,
   artworkBounds,
   artworkDisplayWidth,
   adaptiveLayout,
@@ -59,6 +67,7 @@ function PlayerAudioView({
   showMediaToggle,
   mediaType,
   isLoading,
+  preparingUrl,
   touchVisibleControls,
   scrollProps,
   addToPlaylistControl,
@@ -66,12 +75,32 @@ function PlayerAudioView({
   queueContent,
   playbackErrorPanel,
   preferencesModal,
+  playerSettingsMenu,
+  menuOpen,
   showAddToPlaylist,
   closeAddToPlaylist,
   autoLyrics,
   navigation,
 }) {
   const scrollY = useRef(new Animated.Value(0)).current;
+  // LomaMix stage 1, same shared hook/contract as Android: outgoing
+  // cover over the incoming cover, outgoing backdrop over the new
+  // backdrop but below the dark tint, one shared progress.
+  const {outgoing, preview, startProof, progressValue, leadValue, onIncomingArtworkLoad, onIncomingArtworkError, onIncomingBackdropLoad, onIncomingBackdropError} =
+    useLomaMixTransition(currentTrack, nextTrack, {clockRef: transitionClockRef, durationMs: transitionDurationMs, isPlaying: transitionPlaying});
+  // Animated opacities (see animatedLayerOpacities): Davi's direction --
+  // current/outgoing fade OUT to zero revealing the next layer at
+  // 100% behind, untouched. Backdrop alpha is 0.42 of the cover
+  // value, same progress.
+  const mix = animatedLayerOpacities(progressValue, leadValue, {
+    os: 'windows', hasOutgoing: Boolean(outgoing), backdropAlpha: 0.42,
+  });
+  const outgoingOpacity = mix.outgoing;
+  const currentOpacity = mix.current;
+  const previewOpacity = mix.preview;
+  const previewBackdropOpacity = mix.previewBackdrop;
+  const currentBackdropOpacity = mix.currentBackdrop;
+  const outgoingBackdropOpacity = mix.outgoingBackdrop;
   // Adaptive stacked lyrics: lyrics first at full width, then the
   // cover + title + artist identity row at the bottom. Side-by-side
   // (wide window/TV) keeps the large cover column on the left.
@@ -90,18 +119,61 @@ function PlayerAudioView({
   const viewportWidth = adaptiveLayout?.width > 0 ? adaptiveLayout.width : null;
   const overscan = 384;
   const fullBleedWidth = viewportWidth ? viewportWidth + overscan * 2 : undefined;
+  // No hidden preload layers: mounting an (almost) invisible
+  // next-cover/backdrop layer made the CURRENT cover paint at a
+  // few percent opacity over grey on RNW (CI screenshots: 0.1.0
+  // cover colourful, 0.1.1+ grey after preload layers landed;
+  // Davi 0.1.3Testing entry grey). Readiness comes from the
+  // visible incoming layer; the outgoing layer holds opaque for
+  // at most the bounded 1500 ms wait, then fades.
+  // CI fade proof trigger: no visible button on the cover (Davi
+  // 2026-12-24 removed the LomaMix tag). The Testing-only F9 key in
+  // App.js calls this; it is never rendered.
+  useEffect(() => {
+    global.__lomamixStartProof = startProof;
+    return () => {
+      if (global.__lomamixStartProof === startProof) {
+        global.__lomamixStartProof = null;
+      }
+    };
+  }, [startProof]);
   const artwork = (
     <View style={[styles.artworkContainer, artworkBounds, audioLyricsMode && isTVLayout && styles.lyricsArtwork, stackedLyrics && styles.identityArtwork]}>
+      {preview && (
+        <Animated.View key="lomamix-preview-cover" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: previewOpacity}]}>
+          <TrackArtwork uri={preview.artworkUrl} extraUris={preview.artworkFallbackUrl}
+            videoId={preview.videoId || preview.id} highResolution style={styles.artwork}
+            resizeMode="contain"
+            placeholderText="" transparentPlaceholder />
+        </Animated.View>
+      )}
+      <Animated.View key={`lomamix-current-cover-${preview?.videoId || preview?.id || 'none'}`} collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: currentOpacity}]}>
       <TrackArtwork
         uri={currentTrack?.artworkUrl}
         extraUris={currentTrack?.artworkFallbackUrl}
         videoId={currentTrack?.videoId || currentTrack?.id}
         highResolution
         style={styles.artwork}
-        resizeMode={adaptiveLayout?.width < 900 ? 'cover' : 'contain'}
+        resizeMode="contain"
         onAspectRatio={setArtworkRatio}
+        onArtworkLoad={onIncomingArtworkLoad}
+        onArtworkError={onIncomingArtworkError}
         placeholderText="♪"
       />
+      </Animated.View>
+      {outgoing && (
+        <Animated.View key="lomamix-outgoing-cover" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, {opacity: outgoingOpacity}]}>
+          <TrackArtwork
+            uri={outgoing.artworkUrl}
+            extraUris={outgoing.artworkFallbackUrl}
+            videoId={outgoing.videoId || outgoing.id}
+            highResolution
+            style={styles.artwork}
+            resizeMode="contain"
+            placeholderText="" transparentPlaceholder
+          />
+        </Animated.View>
+      )}
     </View>
   );
   const identityRow = stackedLyrics ? (
@@ -109,7 +181,7 @@ function PlayerAudioView({
       {artwork}
       <View style={[styles.trackInfo, styles.identityText]}>
         <Text style={[styles.title, styles.identityTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-        <Text style={[styles.artist, styles.identityArtist]} numberOfLines={2}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+        <ArtistNameLink track={currentTrack} navigation={navigation} style={[styles.artist, styles.identityArtist]} numberOfLines={2} focusId="player-artist-name-identity" scrollProps={scrollProps} onFocus={touchVisibleControls} />
       </View>
     </View>
   ) : null;
@@ -120,13 +192,14 @@ function PlayerAudioView({
       style={layerStyles.scroll}
       ref={pageScrollRef}
       contentContainerStyle={[styles.content, adaptiveLayout?.playerStacked && layerStyles.stackedContent, adaptiveLayout?.isCompact && styles.contentCompact, isTVLayout && styles.contentTV, layerStyles.fullWidthContent, viewportWidth ? {width: viewportWidth, minWidth: viewportWidth, alignSelf: 'stretch', marginHorizontal: 0} : null, audioLyricsMode && isTVLayout && styles.lyricsContentTV]}
+      onScrollBeginDrag={() => touchVisibleControls('scroll')}
       onScroll={event => {
-        touchVisibleControls('scroll');
         scrollY.setValue(event.nativeEvent.contentOffset.y);
         onQueueScroll(event, pageScrollRef, pageOffsetRef);
       }}
       scrollEventThrottle={16}
       nestedScrollEnabled
+      scrollEnabled={!menuOpen}
       keyboardShouldPersistTaps="handled"
     >
       {currentTrack && (
@@ -134,11 +207,24 @@ function PlayerAudioView({
           pointerEvents="none"
           collapsable={false}
           style={[layerStyles.backdrop, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
-          <View style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage]} collapsable={false}>
+          {preview && (
+            <Animated.View key="lomamix-preview-backdrop" style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: previewBackdropOpacity}]} collapsable={false}>
+              <TrackArtwork uri={backdropArtworkUrl(preview.artworkUrl)} extraUris={backdropArtworkUrl(preview.artworkFallbackUrl)} videoId={preview.videoId || preview.id}
+                blurRadius={24} resizeMode="cover" placeholderText="" transparentPlaceholder />
+            </Animated.View>
+          )}
+          <Animated.View key={`lomamix-current-backdrop-${preview?.videoId || preview?.id || 'none'}`} style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: currentBackdropOpacity}]} collapsable={false}>
             <TrackArtwork uri={backdropArtworkUrl(currentTrack.artworkUrl)} extraUris={backdropArtworkUrl(currentTrack.artworkFallbackUrl)} videoId={currentTrack.videoId || currentTrack.id}
-              blurRadius={24} resizeMode="cover" placeholderText="" />
-          </View>
-          <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint, layerStyles.backdropTint]} collapsable={false} />
+              blurRadius={24} resizeMode="cover" placeholderText=""
+              onArtworkLoad={onIncomingBackdropLoad} onArtworkError={onIncomingBackdropError} />
+          </Animated.View>
+          {outgoing && (
+            <Animated.View key="lomamix-outgoing-backdrop" pointerEvents="none" collapsable={false} style={[StyleSheet.absoluteFillObject, layerStyles.backdropImage, {opacity: outgoingBackdropOpacity}]}>
+              <TrackArtwork uri={backdropArtworkUrl(outgoing.artworkUrl)} extraUris={backdropArtworkUrl(outgoing.artworkFallbackUrl)} videoId={outgoing.videoId || outgoing.id}
+                blurRadius={24} resizeMode="cover" placeholderText="" transparentPlaceholder />
+            </Animated.View>
+          )}
+          <View style={[StyleSheet.absoluteFillObject, styles.lyricsBackdropTint, layerStyles.backdropTint, {zIndex: 3}]} collapsable={false} />
         </Animated.View>
       )}
       <View collapsable={false} style={[styles.audioLayout, layerStyles.content, adaptiveLayout?.playerStacked && styles.audioLayoutStacked, isTVLayout && styles.audioLayoutTV, audioLyricsMode && isTVLayout && styles.lyricsLayoutTV]}>
@@ -148,7 +234,7 @@ function PlayerAudioView({
         {audioLyricsMode && isTVLayout && (
           <View style={[styles.trackInfo, styles.trackInfoTV, { width: artworkDisplayWidth }]}>
             <Text style={[styles.title, styles.lyricsTrackTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-            <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={touchVisibleControls} />
           </View>
         )}
         </View>
@@ -157,17 +243,17 @@ function PlayerAudioView({
         <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV, stackedLyrics && styles.lyricsPanelStacked]}>
           {!(audioLyricsMode && isTVLayout) && !stackedLyrics && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
             <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-            <Text style={styles.artist} numberOfLines={1}>{currentTrack?.artist || 'Selecione uma música'}</Text>
+            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={touchVisibleControls} />
           </View>}
 
           {lyricsVisible && !controlsVisible && autoLyrics}
           {identityRow}
           {controlsVisible && (
             <Animated.View style={{ opacity: hudOpacity }}>
-              {isLoading && mediaType === 'video' && (
+              {(preparingUrl ?? isLoading) && mediaType === 'video' && (
                 <Text style={styles.preparingText}>Preparando URL do clipe…</Text>
               )}
-              {isLoading && mediaType === 'audio' && (
+              {(preparingUrl ?? isLoading) && mediaType === 'audio' && (
                 <Text style={styles.preparingText}>Preparando URL do áudio…</Text>
               )}
               {readiness}
@@ -219,9 +305,10 @@ function PlayerAudioView({
         collapsable={false}
         style={[layerStyles.modals, {width: fullBleedWidth, height: screenHeight + overscan * 2, transform: [{translateY: scrollY}]}]}>
         {preferencesModal}
+        {playerSettingsMenu}
         <AddToPlaylistModal
           visible={showAddToPlaylist}
-          track={currentTrack}
+          track={trackForPlaylistSave(currentTrack, mediaType)}
           onClose={closeAddToPlaylist}
         />
       </Animated.View>

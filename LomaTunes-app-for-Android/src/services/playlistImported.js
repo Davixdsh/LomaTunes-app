@@ -6,11 +6,10 @@
 
 import { cleanTrackArtistFields } from './artistService';
 import {
-  SYNC_TRACK_BATCH, serialized, resolveScopeInfo, sanitize,
+  IMPORT_TRACK_BATCH, serialized, resolveScopeInfo, sanitize,
   summaryFromRecord, normalizeRecord, loadRecord, loadIndex, saveIndex,
-  saveRecord, mergeGuestIntoScope, trackIdentityKeys, sortTracks,
+  saveRecord, consolidateLocalPlaylistScopes, trackIdentityKeys, sortTracks,
 } from './playlistStoreStorage';
-import { schedulePlaylistSync } from './playlistCloudSync';
 
 /**
  * Save an imported public playlist locally. The deterministic playlist
@@ -25,12 +24,12 @@ export async function saveImportedPlaylist({
   if (!playlistId || !Array.isArray(tracks) || !tracks.length) {
     throw new Error('A plataforma não retornou uma lista de faixas válida.');
   }
-  const { scope, authUid } = await resolveScopeInfo(userId);
+  const { scope } = await resolveScopeInfo(userId);
   const now = Date.now();
   const prepared = [];
   const seen = new Set();
-  for (let start = 0; start < tracks.length; start += SYNC_TRACK_BATCH) {
-    for (let i = start; i < Math.min(start + SYNC_TRACK_BATCH, tracks.length); i++) {
+  for (let start = 0; start < tracks.length; start += IMPORT_TRACK_BATCH) {
+    for (let i = start; i < Math.min(start + IMPORT_TRACK_BATCH, tracks.length); i++) {
       const track = cleanTrackArtistFields(sanitize({ ...tracks[i] }));
       const baseKey = String(track.docId || track.id || track.uri || i);
       track.docId = seen.has(baseKey) ? `${baseKey}-${i}` : baseKey;
@@ -40,10 +39,10 @@ export async function saveImportedPlaylist({
       track.addedAt = now + i;
       prepared.push(track);
     }
-    onSaving?.(Math.min(start + SYNC_TRACK_BATCH, tracks.length), tracks.length);
+    onSaving?.(Math.min(start + IMPORT_TRACK_BATCH, tracks.length), tracks.length);
   }
   const result = await serialized(async () => {
-    await mergeGuestIntoScope(scope, authUid);
+    await consolidateLocalPlaylistScopes(scope);
     const index = await loadIndex(scope);
     const existing = await loadRecord(scope, playlistId);
     if (existing && !existing.deleted && !existing.importPending) {
@@ -65,7 +64,6 @@ export async function saveImportedPlaylist({
       importPending: false,
       deleted: false,
       deletedAt: null,
-      pendingSync: true,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       tracks: prepared,
@@ -73,7 +71,6 @@ export async function saveImportedPlaylist({
     await saveRecord(scope, index, record);
     return { playlistId, name: record.name, count: prepared.length, existing: false };
   });
-  schedulePlaylistSync(userId);
   return result;
 }
 
@@ -90,10 +87,10 @@ export async function refreshImportedPlaylist({
   if (!playlistId || !Array.isArray(tracks) || !tracks.length) {
     throw new Error('A plataforma não retornou uma lista de faixas válida.');
   }
-  const { scope, authUid } = await resolveScopeInfo(userId);
+  const { scope } = await resolveScopeInfo(userId);
   const now = Date.now();
   const result = await serialized(async () => {
-    await mergeGuestIntoScope(scope, authUid);
+    await consolidateLocalPlaylistScopes(scope);
     const index = await loadIndex(scope);
     const record = await loadRecord(scope, playlistId);
     if (!record || record.deleted || record.importPending) {
@@ -140,10 +137,8 @@ export async function refreshImportedPlaylist({
     if (artworkUrl) record.artworkUrl = artworkUrl;
     record.snapshot = snapshot || record.snapshot;
     record.updatedAt = now;
-    record.pendingSync = true;
     await saveRecord(scope, index, record);
     return { updated: true, count: merged.length, addedTracks };
   });
-  if (result.updated) schedulePlaylistSync(userId);
   return result;
 }

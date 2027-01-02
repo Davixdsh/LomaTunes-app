@@ -2,7 +2,7 @@
  * DiagnosticsService - LomaTunes Mobile
  *
  * Single log/diagnostics system used by search, version identification,
- * yt-dlp, streaming, player, prefetch and UI.
+ * InnerTube, streaming, player, prefetch and UI.
  *
  * Rules:
  *  - Durations ALWAYS measured with a monotonic source (`performance.now()`),
@@ -136,11 +136,21 @@ function sanitizeDetail(detail, depth = 0) {
   if (typeof detail === 'number' || typeof detail === 'boolean') return detail;
   if (depth > 3) return '[…]';
   if (Array.isArray(detail)) {
-    return detail.slice(0, 12).map((item) => sanitizeDetail(item, depth + 1));
+    // 32: extraction attempt ladders exceed 12 and the account
+    // reserve attempts sit at the tail -- cutting at 12 hid them.
+    return detail.slice(0, 32).map((item) => sanitizeDetail(item, depth + 1));
   }
   if (typeof detail === 'object') {
     const result = {};
     Object.keys(detail).slice(0, MAX_DETAIL_ENTRIES).forEach((key) => {
+      // Extraction attempts carry account as a BOOLEAN (was the
+      // account reserve used?): proof Davi's log must show, not a
+      // credential. Only non-boolean account values redact.
+      if (String(key).toLowerCase() === 'account'
+          && typeof detail[key] === 'boolean') {
+        result[key] = detail[key];
+        return;
+      }
       if (isSensitiveKey(key)) {
         result[key] = '[redacted]';
         return;
@@ -304,7 +314,7 @@ export const logError = (category, message, detail, durationMs) =>
  *
  *   const op = startOperation('SEARCH', 'Search "x"');
  *   op.success('results ready', { count: 12 });
- *   op.fail('failed', { code: 'YTDLP_TIMEOUT' });
+ *   op.fail('failed', { code: 'INNERTUBE_TIMEOUT' });
  */
 export function startOperation(category, message, options = {}) {
   const startedAt = monotonicNow();
@@ -362,7 +372,7 @@ export function getPerformanceSummary(source = getLogs()) {
   const stages = [
     ['remoteSearch', 'Busca remota'],
     ['audioIdentification', 'Identificação de estúdio'],
-    ['urlExtraction', 'Extração de URL (yt-dlp)'],
+    ['urlExtraction', 'Extração de URL (InnerTube)'],
     ['audioBuffer', 'Buffer inicial de áudio'],
     ['audioStart', 'Total até iniciar áudio'],
   ];
@@ -428,11 +438,29 @@ export function formatLogLine(entry) {
   return `${head}${middle} ${entry.message}${detail}`;
 }
 
+// App identity for the exported header (Davi 2026-12-30): a log
+// pasted into an issue must say which version produced it. Set by
+// each platform entry point; no secrets, just version/variant/OS.
+let diagnosticsAppInfo = null;
+export function setDiagnosticsAppInfo(info) {
+  if (!info || typeof info !== 'object') return;
+  const clean = (value) => String(value || '').replace(/[^\w.+-]/g, '').slice(0, 40);
+  diagnosticsAppInfo = {
+    version: clean(info.version),
+    variant: clean(info.variant),
+    platform: clean(info.platform),
+  };
+}
+
 /** Full (filtered) text ready to copy/share. */
 export function getLogsText({ category = 'ALL', level = 'ALL' } = {}) {
   const list = getLogs({ category, level }).slice().reverse();
+  const info = diagnosticsAppInfo || {};
   const header = [
     'LomaTunes — Diagnóstico e Logs',
+    `Versão: ${info.version || 'desconhecida'}`
+      + `${info.variant ? ` (${info.variant})` : ''}`
+      + `${info.platform ? ` • ${info.platform}` : ''}`,
     `Gerado em ${new Date().toISOString()}`,
     `Filtro: ${category}${level !== 'ALL' ? ` • ${level}` : ''}`,
     `Registros: ${list.length}`,
@@ -462,6 +490,7 @@ export default {
   getLogCount,
   getDiagnosticsSnapshot,
   getLogsText,
+  setDiagnosticsAppInfo,
   formatLogLine,
   clearLogs,
   reloadLogs,

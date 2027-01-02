@@ -15,6 +15,7 @@ const CACHE_KEYS = [
   // lives in music-preferences and is intentionally not listed here.
   '@loma_lyrics_cache_v1',
   '@loma_lyrics_cache_v2',
+  '@loma_lyrics_cache_v3',
   // Track/artist identification derived from providers.
   '@loma_artist_identification_v2',
   // Registry for temporary downloaded audio/video cache files.
@@ -26,15 +27,43 @@ const CACHE_KEYS = [
 // (coverCacheService, Davi 2026-12-17).
 const PRESERVED_KEYS = ['@loma_cover_cache_v1'];
 
-const CACHE_KEY_PREFIXES = [
-  // Home sections cached per account/guest.
-  '@loma/home-cache/v1/',
-];
+// No disposable-cache prefixes: '@loma/home-cache/v1/' is NOT cache
+// despite the name -- musicService stores the per-profile playback
+// history, most-played counts and Meu Mix there, so clearing it on
+// every installed version erased the user's history (Davi
+// 2026-12-26). It is user data and is preserved like playlists.
+const CACHE_KEY_PREFIXES = [];
 
 function isCacheKey(key) {
   if (PRESERVED_KEYS.includes(key)) return false;
   return CACHE_KEYS.includes(key) ||
     CACHE_KEY_PREFIXES.some(prefix => String(key).startsWith(prefix));
+}
+
+/**
+ * The cache-clear key is the INSTALLER base version, never the
+ * running hot-update number: a hot payload's identity carries
+ * versionDisplay above the base (it counts up per publish), and
+ * keying on it cleared disposable cache on every hot update
+ * instead of once per installed build. baseVersionDisplay is
+ * stamped from hotupdate.json in both the installer bundle and
+ * every hot payload bundle, so it is stable across hot updates
+ * of one installer and changes exactly when a new installer
+ * lands. Legacy identities without it fall back to
+ * versionDisplay (one clear, then the new identity takes over).
+ */
+function installerBaseVersion(identity, fallbackVersion) {
+  if (identity && identity.testing === true) {
+    if (typeof identity.baseVersionDisplay === 'string'
+        && identity.baseVersionDisplay) {
+      return identity.baseVersionDisplay;
+    }
+    if (typeof identity.versionDisplay === 'string'
+        && identity.versionDisplay) {
+      return identity.versionDisplay;
+    }
+  }
+  return fallbackVersion;
 }
 
 async function clearCacheAfterInstall(storage, currentVersion) {
@@ -79,5 +108,6 @@ module.exports = {
   CACHE_KEY_PREFIXES,
   VERSION_MARKER_KEY,
   clearCacheAfterInstall,
+  installerBaseVersion,
   isCacheKey,
 };

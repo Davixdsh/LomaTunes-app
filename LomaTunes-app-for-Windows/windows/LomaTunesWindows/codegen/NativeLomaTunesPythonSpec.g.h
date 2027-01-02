@@ -22,6 +22,7 @@ struct LomaTunesPythonSpec : winrt::Microsoft::ReactNative::TurboModuleSpec {
       Method<void(Promise<std::string>) noexcept>{2, L"cancelCurrentRequest"},
       Method<void(Promise<std::string>) noexcept>{3, L"getStatus"},
       Method<void(std::string, double, Promise<std::string>) noexcept>{4, L"connectWebSession"},
+      Method<void(std::string, std::string, Promise<std::string>) noexcept>{5, L"hotUpdate"},
   };
 
   template <class TModule>
@@ -44,15 +45,20 @@ struct LomaTunesPythonSpec : winrt::Microsoft::ReactNative::TurboModuleSpec {
           "    REACT_METHOD(cancelCurrentRequest) void cancelCurrentRequest(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
           "    REACT_METHOD(cancelCurrentRequest) static void cancelCurrentRequest(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
     REACT_SHOW_METHOD_SPEC_ERRORS(
+          3,
+          "getStatus",
+          "    REACT_METHOD(getStatus) void getStatus(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(getStatus) static void getStatus(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+    REACT_SHOW_METHOD_SPEC_ERRORS(
           4,
           "connectWebSession",
           "    REACT_METHOD(connectWebSession) void connectWebSession(std::string profileId, double consentVersion, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
           "    REACT_METHOD(connectWebSession) static void connectWebSession(std::string profileId, double consentVersion, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
     REACT_SHOW_METHOD_SPEC_ERRORS(
-          3,
-          "getStatus",
-          "    REACT_METHOD(getStatus) void getStatus(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
-          "    REACT_METHOD(getStatus) static void getStatus(::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
+          5,
+          "hotUpdate",
+          "    REACT_METHOD(hotUpdate) void hotUpdate(std::string action, std::string payloadJson, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n"
+          "    REACT_METHOD(hotUpdate) static void hotUpdate(std::string action, std::string payloadJson, ::React::ReactPromise<std::string> &&result) noexcept { /* implementation */ }\n");
   }
 };
 

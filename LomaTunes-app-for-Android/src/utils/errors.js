@@ -22,13 +22,13 @@ const HTTP_CODE_BY_STATUS = {
   503: 'STREAM_HTTP_503',
 };
 
-const YTDLP_CODES = new Set([
-  'YTDLP_EXTRACTION_ERROR',
-  'YTDLP_FORMAT_NOT_FOUND',
-  'YTDLP_VIDEO_UNAVAILABLE',
-  'YTDLP_AUTH_REQUIRED',
-  'YTDLP_PROVIDER_BLOCKED',
-  'YTDLP_TIMEOUT',
+const INNERTUBE_CODES = new Set([
+  'INNERTUBE_EXTRACTION_ERROR',
+  'INNERTUBE_FORMAT_NOT_FOUND',
+  'INNERTUBE_VIDEO_UNAVAILABLE',
+  'INNERTUBE_AUTH_REQUIRED',
+  'INNERTUBE_PROVIDER_BLOCKED',
+  'INNERTUBE_TIMEOUT',
 ]);
 
 function hasValue(value) {
@@ -88,29 +88,77 @@ export function safeErrorText(value, maxLength = 2000) {
   return text.slice(0, maxLength);
 }
 
+/**
+ * FFmpeg AVERROR_HTTP_* codes: FFERRTAG(0xF8, '4', '0', '3') is
+ * -(0xF8 | '4'<<8 | '0'<<16 | '3'<<24) = -858797304 for HTTP 403
+ * (libavutil/error.h). The LomaAudioEngine reports that nativeCode
+ * with no httpStatus field; decoding the tag recovers the real
+ * status instead of "cause could not be determined" (Davi,
+ * MEGAVERSE 2026-12-29: nativeLog held the 403, the box denied it).
+ */
+export function httpStatusFromNativeCode(nativeCode) {
+  const code = Number(nativeCode);
+  if (!Number.isInteger(code) || code >= 0) return null;
+  const tag = -code;
+  if ((tag & 0xff) !== 0xf8) return null;
+  const digits = [8, 16, 24].map((shift) => (tag >> shift) & 0xff);
+  if (!digits.every((byte) => byte >= 0x30 && byte <= 0x39)) return null;
+  const status = Number(String.fromCharCode(...digits));
+  return HTTP_STATUS_CODES.has(status) ? status : null;
+}
+
 export function getHttpStatus(error) {
-  const direct = Number(error?.httpStatus ?? error?.status ?? error?.response?.status);
+  const direct = Number(error?.httpStatus ?? error?.status
+    ?? error?.response?.status ?? error?.diagnostic?.httpStatus);
   if (HTTP_STATUS_CODES.has(direct)) return direct;
-  const text = safeErrorText(error?.exceptionMessage || error?.message || error?.error || error);
+  const fromNative = httpStatusFromNativeCode(
+    error?.nativeCode ?? error?.diagnostic?.nativeCode);
+  if (fromNative) return fromNative;
+  const text = safeErrorText([
+    error?.exceptionMessage, error?.message, error?.error,
+    error?.nativeLog, error?.diagnostic?.nativeLog,
+  ].filter(Boolean).join(' ') || error);
+  const returned = text.match(/Server returned (400|401|403|404|408|410|416|429|500|502|503)\b/i)
+    || text.match(/\b(403) Forbidden\b/i);
+  if (returned) return Number(returned[1]);
   const match = text.match(/\b(400|401|403|404|408|410|416|429|500|502|503)\b/);
   return match ? Number(match[1]) : null;
 }
 
 const PERMANENT_PLAYER_CODES = new Set([
-  'CANCELLED', 'SUPERSEDED', 'YTDLP_VIDEO_UNAVAILABLE',
-  'YTDLP_FORMAT_NOT_FOUND', 'STREAM_VIDEO_NOT_FOUND', 'INVALID_URL',
+  'CANCELLED', 'SUPERSEDED', 'INNERTUBE_VIDEO_UNAVAILABLE',
+  'INNERTUBE_FORMAT_NOT_FOUND', 'STREAM_VIDEO_NOT_FOUND', 'INVALID_URL',
+  // LomaAudioEngine output-side payload failures: the bundled
+  // FFmpeg lacks the pipe protocol (stdout PCM) or the f32le
+  // muxer. No fresh URL or alternate client can fix the binary,
+  // so these must never enter the retry/URL-renewal ladder.
+  'AUDIO_ENGINE_OUTPUT_PROTOCOL_UNAVAILABLE',
+  'AUDIO_ENGINE_OUTPUT_FORMAT_UNAVAILABLE',
+  // No CA trust store for https (Android launcher fail-closed):
+  // a fresh signed URL cannot create it.
+  'AUDIO_ENGINE_CA_UNAVAILABLE',
 ]);
-// YTDLP_AUTH_REQUIRED is deliberately NOT permanent: without any login
+// INNERTUBE_AUTH_REQUIRED is deliberately NOT permanent: without any login
 // it is the bot check answering one extraction client, and the bounded
 // ladder (fresh extraction, then alternate client) is exactly how
 // playback recovers anonymously. Treating it as permanent ended the
 // track on the first client that tripped the check.
 const RETRYABLE_PLAYER_CODES = new Set([
   'PLAYER_LOAD_ERROR', 'PLAYER_LOAD_TIMEOUT', 'PLAYER_PLAY_ERROR',
+  // LomaAudioEngine decode/load failure (Testing): a fresh signed
+  // URL is exactly the recovery, same ladder as PLAYER_LOAD_ERROR.
+  // AUDIO_ENGINE_UNAVAILABLE/NOT_LOADED stay non-retryable.
+  'AUDIO_ENGINE_LOAD_FAILED',
   'PLAYER_RESUME_ERROR', 'STREAM_URL_EXPIRED', 'STREAM_TIMEOUT',
   'STREAM_CONNECTION_ERROR', 'STREAM_DNS_ERROR', 'STREAM_SSL_ERROR',
-  'YTDLP_PROVIDER_BLOCKED', 'YTDLP_TIMEOUT', 'YTDLP_AUTH_REQUIRED',
-  'YTDLP_EXTRACTION_ERROR', 'STREAM_HTTP_400',
+  'INNERTUBE_PROVIDER_BLOCKED', 'INNERTUBE_TIMEOUT', 'INNERTUBE_AUTH_REQUIRED',
+  'INNERTUBE_EXTRACTION_ERROR', 'STREAM_HTTP_400',
+  // A bridge/Python failure during URL renewal is not permanent:
+  // the ladder's next rung is a fresh extraction and its last is
+  // the alternate client, either of which can succeed where the
+  // failed call did not. Without these codes the renewal's
+  // PYTHON_ERROR ended the track on the spot, with no recovery.
+  'PYTHON_ERROR', 'CHAQUOPY_ERROR',
 ]);
 
 /**
@@ -125,6 +173,11 @@ export function isRetryablePlayerLoadError(error) {
   if (!error) return false;
   const code = error.code || '';
   if (PERMANENT_PLAYER_CODES.has(code)) return false;
+  // Same guard by engine stage, in case a native build reports
+  // the output-side stage under the generic load-failed code.
+  const engineStage = error.engineStage || error.diagnostic?.stage || '';
+  if (engineStage === 'output-pipe-init' || engineStage === 'output-format-init'
+      || engineStage === 'output-filter-init' || engineStage === 'ca-bundle') return false;
   const httpStatus = getHttpStatus(error);
   // 400 from extraction is the invalid-argument shape rejection: a
   // fresh extraction (alternate client) is a different payload, so it
@@ -158,7 +211,7 @@ export function getHeaderPresence(headers) {
 
 function inferSource(stage, source) {
   if (source) return source;
-  if (stage === 'INNERTUBE_EXTRACTION' || stage === 'YTDLP_EXTRACTION' || stage === 'PYTHON') return 'INNERTUBE';
+  if (stage === 'INNERTUBE_EXTRACTION' || stage === 'INNERTUBE_EXTRACTION' || stage === 'PYTHON') return 'INNERTUBE';
   if (stage === 'CHAQUOPY' || stage === 'NATIVE_MODULE') return 'CHAQUOPY';
   if (stage === 'HTTP_REQUEST' || stage === 'HTTP_RESPONSE') return 'BACKEND';
   if (stage?.startsWith('PLAYER')) return 'EXOPLAYER_OKHTTP';
@@ -168,7 +221,7 @@ function inferSource(stage, source) {
 function inferStage(input, context) {
   if (context.stage) return context.stage;
   if (input.stage) return input.stage;
-  if (input.code === 'YTDLP_TIMEOUT') return 'INNERTUBE_EXTRACTION';
+  if (input.code === 'INNERTUBE_TIMEOUT') return 'INNERTUBE_EXTRACTION';
   if (input.code === 'CHAQUOPY_ERROR' || input.code === 'PYTHON_ERROR') return 'CHAQUOPY';
   return 'PLAYER_LOAD';
 }
@@ -178,6 +231,7 @@ function inferPlayerCode(stage) {
   if (stage === 'PLAYER_PLAY') return 'PLAYER_PLAY_ERROR';
   if (stage === 'PLAYER_RESUME') return 'PLAYER_RESUME_ERROR';
   if (stage === 'PLAYER_SEEK') return 'PLAYER_SEEK_ERROR';
+  if (stage === 'PLAYER_PAUSE') return 'PLAYER_PAUSE_ERROR';
   return 'PLAYER_LOAD_ERROR';
 }
 
@@ -187,11 +241,24 @@ function inferCode(input, context, stage, source, httpStatus) {
   // A supplied extraction code carries the retry semantics; the bare
   // HTTP status must not overwrite it (HTTP 400 used to become
   // STREAM_HTTP_400, which the ladder treated as non-retryable).
-  if (supplied && YTDLP_CODES.has(supplied)) return supplied;
+  if (supplied && INNERTUBE_CODES.has(supplied)) return supplied;
   // Same for the Windows clip codes below: their retry semantics
   // (prefetch-skip is not a failure) must survive any HTTP digits
   // that happen to appear in the message text.
   if (supplied && (supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_'))) return supplied;
+  // LomaAudioEngine codes carry the real stage/code evidence;
+  // dropping them turned every engine failure into a generic
+  // PLAYER_LOAD_ERROR with an empty nativeLog (Davi 0.2.0Testing).
+  if (supplied && supplied.startsWith('AUDIO_ENGINE_')) return supplied;
+  // Same for the bridge/Python and player codes: a PYTHON_ERROR
+  // whose message mentions an HTTP status (or a PLAYER_LOAD_ERROR
+  // carrying one) must keep its own code -- rewriting it to
+  // STREAM_HTTP_* lost both the recovery classification above and
+  // the evidence of which layer actually failed.
+  if (supplied && (supplied.startsWith('PYTHON') || supplied.startsWith('CHAQUOPY')
+      || supplied.startsWith('PLAYER_') || supplied === 'NATIVE_MODULE_ERROR')) {
+    return supplied;
+  }
   if (httpStatus) {
     if (source === 'BACKEND') return `BACKEND_HTTP_${httpStatus}`;
     return HTTP_CODE_BY_STATUS[httpStatus] || `STREAM_HTTP_${httpStatus}`;
@@ -200,7 +267,7 @@ function inferCode(input, context, stage, source, httpStatus) {
   // dropping them here turned WINDOWS_MP4_PREFETCH_REMUX_SKIPPED
   // (an expected prefetch skip) into a generic extraction error
   // that prefetch then retried as a failure (Davi, 0.6.3).
-  if (supplied && (YTDLP_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_') || supplied === 'NATIVE_MODULE_ERROR')) {
+  if (supplied && (INNERTUBE_CODES.has(supplied) || supplied.startsWith('STUDIO_') || supplied.startsWith('STREAM_') || supplied.startsWith('PLAYER_') || supplied.startsWith('BACKEND_') || supplied.startsWith('CHAQUOPY') || supplied.startsWith('PYTHON') || supplied.startsWith('WINDOWS_') || supplied.startsWith('FFMPEG_') || supplied.startsWith('WEBVIDEO_') || supplied.startsWith('WEBVIEW2_') || supplied.startsWith('LOCAL_') || supplied === 'NATIVE_MODULE_ERROR')) {
     return supplied;
   }
   if (text.includes('timeout') || text.includes('timed out') || text.includes('abort')) return 'STREAM_TIMEOUT';
@@ -209,22 +276,22 @@ function inferCode(input, context, stage, source, httpStatus) {
   if (text.includes('network') || text.includes('connection') || text.includes('socket')) return 'STREAM_CONNECTION_ERROR';
   if (source === 'EXOPLAYER_OKHTTP' && (text.includes('format') || text.includes('codec') || text.includes('decoder'))) return 'PLAYER_FORMAT_ERROR';
   if (stage?.startsWith('PLAYER')) return inferPlayerCode(stage);
-  if (stage === 'INNERTUBE_EXTRACTION') return 'YTDLP_EXTRACTION_ERROR';
+  if (stage === 'INNERTUBE_EXTRACTION') return 'INNERTUBE_EXTRACTION_ERROR';
   if (stage === 'CHAQUOPY') return 'CHAQUOPY_ERROR';
   if (stage === 'PYTHON') return 'PYTHON_ERROR';
   return supplied || 'STREAM_ERROR';
 }
 
 const CATEGORY_BY_CODE = {
-  YTDLP_PROVIDER_BLOCKED: 'bot',
-  YTDLP_AUTH_REQUIRED: 'auth',
-  YTDLP_VIDEO_UNAVAILABLE: 'unavailable',
-  YTDLP_FORMAT_NOT_FOUND: 'format',
-  YTDLP_TIMEOUT: 'timeout',
+  INNERTUBE_PROVIDER_BLOCKED: 'bot',
+  INNERTUBE_AUTH_REQUIRED: 'auth',
+  INNERTUBE_VIDEO_UNAVAILABLE: 'unavailable',
+  INNERTUBE_FORMAT_NOT_FOUND: 'format',
+  INNERTUBE_TIMEOUT: 'timeout',
   STREAM_TIMEOUT: 'timeout',
   NETWORK_ERROR: 'network',
   PYTHON_ERROR: 'python',
-  YTDLP_EXTRACTION_ERROR: 'extraction',
+  INNERTUBE_EXTRACTION_ERROR: 'extraction',
   WINDOWS_MP4_PREFETCH_REMUX_SKIPPED: 'prefetch-skip',
   WINDOWS_MP4_INVALID_OUTPUT: 'format',
   WINDOWS_MP4_NOT_FOUND: 'format',
@@ -239,9 +306,12 @@ const CATEGORY_BY_CODE = {
 
 /** Safe short cause label for logs/diagnostics (never raw provider text). */
 export function errorCategory(error) {
+  const httpStatus = getHttpStatus(error);
+  if (httpStatus) return httpStatus === 403 ? 'http-forbidden' : `http-${httpStatus}`;
   const supplied = typeof error?.category === 'string'
     ? error.category.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) : '';
-  return supplied || CATEGORY_BY_CODE[error?.code] || 'other';
+  if (supplied && supplied !== 'other') return supplied;
+  return CATEGORY_BY_CODE[error?.code] || supplied || 'other';
 }
 
 /**
@@ -251,7 +321,9 @@ export function errorCategory(error) {
  */
 export function sanitizeExtractionAttempts(attempts) {
   if (!Array.isArray(attempts)) return [];
-  return attempts.slice(0, 12).map((attempt) => {
+  // Full ladder (pass1+pass2+account+probes) exceeds 12; cutting
+  // there hid the account-reserve attempts from the diagnosis.
+  return attempts.slice(0, 32).map((attempt) => {
     const clean = {
       client: String(attempt?.client || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40),
       account: attempt?.account === true,
@@ -267,6 +339,11 @@ export function sanitizeExtractionAttempts(attempts) {
     const formatId = String(attempt?.format_id || attempt?.formatId || '')
       .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20);
     if (formatId) clean.formatId = formatId;
+    const pass = Number(attempt?.pass) || 0;
+    if (pass) clean.pass = pass;
+    const reason = String(attempt?.reason || '')
+      .replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+    if (reason) clean.reason = reason;
     return clean;
   }).filter((attempt) => attempt.client || attempt.outcome);
 }
@@ -274,11 +351,11 @@ export function sanitizeExtractionAttempts(attempts) {
 function diagnosticCause(code, httpStatus, stage) {
   if (httpStatus === 403) return 'O servidor/CDN rejeitou a requisição HTTP.';
   if (httpStatus) return `O servidor respondeu HTTP ${httpStatus} durante ${stage || 'a requisição de mídia'}.`;
-  if (code === 'YTDLP_FORMAT_NOT_FOUND') return 'O InnerTube não encontrou formato compatível para a mídia.';
-  if (code === 'YTDLP_AUTH_REQUIRED') return 'O provedor indicou que o conteúdo exige autenticação.';
-  if (code === 'YTDLP_PROVIDER_BLOCKED') return 'O provedor bloqueou ou solicitou verificação da extração.';
-  if (code === 'YTDLP_VIDEO_UNAVAILABLE') return 'O vídeo está indisponível, privado ou removido.';
-  if (code === 'YTDLP_TIMEOUT' || code === 'STREAM_TIMEOUT') return 'A operação excedeu o tempo limite.';
+  if (code === 'INNERTUBE_FORMAT_NOT_FOUND') return 'O InnerTube não encontrou formato compatível para a mídia.';
+  if (code === 'INNERTUBE_AUTH_REQUIRED') return 'O provedor indicou que o conteúdo exige autenticação.';
+  if (code === 'INNERTUBE_PROVIDER_BLOCKED') return 'O provedor bloqueou ou solicitou verificação da extração.';
+  if (code === 'INNERTUBE_VIDEO_UNAVAILABLE') return 'O vídeo está indisponível, privado ou removido.';
+  if (code === 'INNERTUBE_TIMEOUT' || code === 'STREAM_TIMEOUT') return 'A operação excedeu o tempo limite.';
   if (code === 'STREAM_DNS_ERROR') return 'Não foi possível resolver o domínio do stream.';
   if (code === 'STREAM_CONNECTION_ERROR') return 'A conexão com o servidor de mídia falhou.';
   if (code === 'STREAM_SSL_ERROR') return 'A conexão segura com o servidor de mídia falhou.';
@@ -292,7 +369,7 @@ function diagnosisText(diagnostic) {
     }
     return 'O servidor rejeitou a requisição. A razão interna do CDN não foi informada ao player.';
   }
-  if (diagnostic.code?.startsWith('YTDLP_')) return diagnostic.causeDetected;
+  if (diagnostic.code?.startsWith('INNERTUBE_')) return diagnostic.causeDetected;
   return diagnostic.causeDetected;
 }
 
@@ -309,8 +386,16 @@ function rangeLabel(range) {
 /** Create a safe error object, preserving the exception and available context. */
 export function createStreamDiagnostic(input = {}, context = {}) {
   const error = input instanceof Error ? input : (input || {});
-  const stage = inferStage(error, context).replace('YTDLP_EXTRACTION', 'INNERTUBE_EXTRACTION');
-  const source = inferSource(stage, context.source || error.source).replace(/^YTDLP$/, 'INNERTUBE');
+  const stage = inferStage(error, context).replace('INNERTUBE_EXTRACTION', 'INNERTUBE_EXTRACTION');
+  // A LomaAudioEngine failure is never ExoPlayer/OkHttp, whatever
+  // label the caller passed: the wrong origin hid which layer
+  // actually refused the stream (Davi, MEGAVERSE 2026-12-29).
+  const isAudioEngine = error.engine === 'loma-audio-engine'
+    || error.diagnostic?.engine === 'loma-audio-engine'
+    || String(error.code || context.code || '').startsWith('AUDIO_ENGINE_');
+  const source = isAudioEngine
+    ? 'LOMA_AUDIO_ENGINE'
+    : inferSource(stage, context.source || error.source).replace(/^INNERTUBE$/, 'INNERTUBE');
   const httpStatus = getHttpStatus(error);
   const urlParts = safeUrlParts(context.url || error.url);
   const stream = context.streamDiagnostics || {};
@@ -364,6 +449,22 @@ export function createStreamDiagnostic(input = {}, context = {}) {
       context.extractionAttempts || error.extraction_attempts
       || error.extractionAttempts),
     causes: context.causes || error.causes,
+    // Native engine evidence (LomaAudioEngine diagnostic): stage,
+    // exit/HRESULT codes survive into the final failure log.
+    engine: error.diagnostic?.engine || error.engine,
+    engineStage: error.diagnostic?.stage || error.engineStage,
+    nativeCode: error.diagnostic?.nativeCode ?? error.nativeCode,
+    nativeHr: error.diagnostic?.nativeHr ?? error.nativeHr,
+    nativeError: error.diagnostic?.nativeError ?? error.nativeError,
+    adaptiveStatus: error.diagnostic?.adaptiveStatus
+      ?? error.adaptiveStatus,
+    // The native log tail is often the ONLY evidence behind a
+    // PLAYER_LOAD_ERROR; dropping it here left the final failure
+    // log with nativeLog=[] and every engine field null. It is
+    // sanitized natively (no URLs/headers/tokens) and re-redacted
+    // here, bounded, before it can reach a log or the error box.
+    nativeLog: safeErrorText(
+      error.nativeLog || error.diagnostic?.nativeLog || '', 4000),
   };
 
   Object.entries(optional).forEach(([key, value]) => {
@@ -379,8 +480,29 @@ export function createStreamDiagnostic(input = {}, context = {}) {
   return diagnostic;
 }
 
+/** A diagnostic with no code/stage/message/evidence is an empty
+ * shell (native status {}): formatting it produced the generic
+ * box with every field "Não disponível" while music played. */
+export function hasDiagnosticEvidence(diagnostic) {
+  if (!diagnostic || typeof diagnostic !== 'object') return false;
+  return Boolean(
+    diagnostic.code || diagnostic.stage || diagnostic.message
+    || diagnostic.originalError || diagnostic.exceptionMessage
+    || diagnostic.httpStatus || diagnostic.engineStage
+    || diagnostic.nativeCode != null || diagnostic.nativeHr != null
+    || diagnostic.nativeLog || diagnostic.extractionAttempts?.length
+    || diagnostic.attempts?.length,
+  );
+}
+
 /** Append attempt history without discarding the original diagnostics. */
 export function withRetryContext(diagnostic, context = {}) {
+  if (!hasDiagnosticEvidence(diagnostic)) {
+    diagnostic = createStreamDiagnostic(diagnostic || {}, {
+      stage: context.stage || 'PLAYER_LOAD',
+      mediaType: context.mediaType || diagnostic?.mediaType || 'audio',
+    });
+  }
   const merged = {
     ...diagnostic,
     ...(context.attempts ? { attempts: context.attempts } : {}),
@@ -396,31 +518,31 @@ export function withRetryContext(diagnostic, context = {}) {
 export function formatStreamError(diagnostic) {
   if (!diagnostic) return 'Não foi possível reproduzir a mídia. Diagnóstico não disponível.';
   const mediaLabel = diagnostic.mediaType === 'video' ? 'vídeo' : 'áudio';
-  const status = diagnostic.httpStatus ? `HTTP ${diagnostic.httpStatus}` : displayValue(diagnostic.code);
-  const source = displayValue(diagnostic.source);
-  const attempt = diagnostic.retryAttempt ? `Tentativa ${diagnostic.retryAttempt}` : 'Tentativa não disponível';
-  const retry = diagnostic.retryPerformed ? 'Uma nova tentativa foi realizada.' : 'Nenhuma nova tentativa foi realizada.';
-  const original = diagnostic.originalError ? `Detalhe original: ${diagnostic.originalError}` : 'Detalhe original: não disponível.';
+  const status = diagnostic.httpStatus ? `HTTP ${diagnostic.httpStatus}` : diagnostic.code;
+  const attempt = diagnostic.retryAttempt ? `Tentativa ${diagnostic.retryAttempt}` : null;
+  const retry = diagnostic.retryPerformed ? 'Uma nova tentativa foi realizada.' : null;
+  const original = diagnostic.originalError ? `Detalhe original: ${diagnostic.originalError}` : null;
   const previousCauses = diagnostic.causes?.length
     ? `Causas anteriores: ${diagnostic.causes.map((cause) => cause.code || cause.message || 'erro anterior').join(' → ')}`
     : null;
 
   return [
     `Não foi possível reproduzir o ${mediaLabel}.`,
-    `Etapa: ${displayValue(diagnostic.stage)}`,
-    `Origem: ${source}`,
-    `Resultado: ${status}`,
+    diagnostic.stage ? `Etapa: ${diagnostic.stage}` : null,
+    diagnostic.source ? `Origem: ${diagnostic.source}` : null,
+    status ? `Resultado: ${status}` : null,
     diagnostic.httpStatus ? `Status HTTP: ${diagnostic.httpStatus}` : null,
     diagnostic.domain ? `Domínio: ${diagnostic.domain}` : null,
     diagnostic.path ? `Caminho seguro: ${diagnostic.path}` : null,
     diagnostic.format || diagnostic.container ? `Formato: ${displayValue(diagnostic.format || diagnostic.container)}` : null,
     diagnostic.mimeType ? `MIME: ${diagnostic.mimeType}` : null,
     diagnostic.protocol ? `Protocolo: ${diagnostic.protocol}` : null,
-    `Cache: ${diagnostic.fromCache === true || diagnostic.cacheHit === true ? 'SIM' : diagnostic.fromCache === false || diagnostic.cacheHit === false ? 'NÃO' : 'Não disponível'}`,
-    `Retry: ${attempt}; ${retry}`,
-    diagnostic.range !== undefined ? `Range: ${rangeLabel(diagnostic.range)}` : 'Range: não disponível',
-    `Causa detectada: ${displayValue(diagnostic.causeDetected)}`,
-    `Detalhes: ${displayValue(diagnostic.details)}`,
+    diagnostic.fromCache !== undefined || diagnostic.cacheHit !== undefined
+      ? `Cache: ${diagnostic.fromCache === true || diagnostic.cacheHit === true ? 'SIM' : 'NÃO'}` : null,
+    attempt || retry ? `Retry: ${[attempt, retry].filter(Boolean).join('; ')}` : null,
+    diagnostic.range !== undefined ? `Range: ${rangeLabel(diagnostic.range)}` : null,
+    diagnostic.causeDetected ? `Causa detectada: ${diagnostic.causeDetected}` : null,
+    diagnostic.details ? `Detalhes: ${diagnostic.details}` : null,
     original,
     previousCauses,
   ].filter(Boolean).join('\n');
@@ -435,62 +557,39 @@ export function formatStreamDebug(diagnostic) {
   const attempts = diagnostic.attempts?.length
     ? diagnostic.attempts.map((attempt, index) => `Tentativa ${index + 1}: ${attempt.code || 'sem código'}${attempt.httpStatus ? ` / HTTP ${attempt.httpStatus}` : ''} / ${attempt.stage || 'etapa desconhecida'}`).join('\n')
     : 'Tentativas: Não disponível';
+  const line = (label, value) => (hasValue(value) ? `${label}: ${value}` : null);
   return [
     'ERRO DE REPRODUÇÃO',
-    `Código: ${displayValue(diagnostic.code)}`,
-    `Etapa: ${displayValue(diagnostic.stage)}`,
-    `Origem: ${displayValue(diagnostic.source)}`,
-    `HTTP: ${displayValue(diagnostic.httpStatus)}`,
-    `Domínio: ${displayValue(diagnostic.domain)}`,
-    `Caminho: ${displayValue(diagnostic.path)}`,
-    `Formato: ${displayValue(diagnostic.format)}`,
-    `Container: ${displayValue(diagnostic.container)}`,
-    `MIME: ${displayValue(diagnostic.mimeType)}`,
-    `Protocolo: ${displayValue(diagnostic.protocol)}`,
-    `Cache hit: ${diagnostic.cacheHit === undefined ? 'Não disponível' : diagnostic.cacheHit ? 'SIM' : 'NÃO'}`,
-    `Cache age: ${displayValue(diagnostic.cacheAge, 'Não disponível')}s`,
-    `Cache expirado: ${diagnostic.cacheExpired === undefined ? 'Não disponível' : diagnostic.cacheExpired ? 'SIM' : 'NÃO'}`,
-    `Cache invalidado: ${diagnostic.cacheInvalidated === undefined ? 'Não disponível' : diagnostic.cacheInvalidated ? 'SIM' : 'NÃO'}`,
-    `Retry: ${diagnostic.retryAttempt ? `${diagnostic.retryAttempt}/1` : 'Não disponível'}`,
-    `Range: ${rangeLabel(diagnostic.range)}`,
-    headerLine,
-    `Redirect: ${diagnostic.redirectDetected === undefined ? 'Não disponível' : diagnostic.redirectDetected ? `SIM (${diagnostic.redirectCount || 0})` : 'NÃO'}`,
-    `URL recém-extraída: ${diagnostic.urlFresh === undefined ? 'Não disponível' : diagnostic.urlFresh ? 'SIM' : 'NÃO'}`,
-    `Causa detectada: ${displayValue(diagnostic.causeDetected)}`,
-    `Diagnóstico: ${displayValue(diagnostic.diagnosis)}`,
-    `Exceção: ${displayValue(diagnostic.exceptionClass)}`,
-    `Mensagem original: ${displayValue(diagnostic.exceptionMessage || diagnostic.originalError)}`,
-    `Provider error: ${displayValue(diagnostic.providerError)}`,
-    diagnostic.causes?.length ? `Causas anteriores: ${diagnostic.causes.map((cause) => `${cause.code || 'sem código'} / ${cause.stage || 'etapa desconhecida'}`).join(' → ')}` : 'Causas anteriores: Não disponível',
-    attempts,
-  ].join('\n');
+    line('Código', diagnostic.code),
+    line('Etapa', diagnostic.stage),
+    line('Origem', diagnostic.source),
+    line('HTTP', diagnostic.httpStatus),
+    line('Domínio', diagnostic.domain),
+    line('Caminho', diagnostic.path),
+    line('Formato', diagnostic.format),
+    line('Container', diagnostic.container),
+    line('MIME', diagnostic.mimeType),
+    line('Protocolo', diagnostic.protocol),
+    diagnostic.cacheHit === undefined ? null : `Cache hit: ${diagnostic.cacheHit ? 'SIM' : 'NÃO'}`,
+    diagnostic.cacheAge === undefined ? null : `Cache age: ${diagnostic.cacheAge}s`,
+    diagnostic.cacheExpired === undefined ? null : `Cache expirado: ${diagnostic.cacheExpired ? 'SIM' : 'NÃO'}`,
+    diagnostic.cacheInvalidated === undefined ? null : `Cache invalidado: ${diagnostic.cacheInvalidated ? 'SIM' : 'NÃO'}`,
+    diagnostic.retryAttempt ? `Retry: ${diagnostic.retryAttempt}/1` : null,
+    diagnostic.range === undefined ? null : `Range: ${rangeLabel(diagnostic.range)}`,
+    presence ? headerLine : null,
+    diagnostic.redirectDetected === undefined ? null : `Redirect: ${diagnostic.redirectDetected ? `SIM (${diagnostic.redirectCount || 0})` : 'NÃO'}`,
+    diagnostic.urlFresh === undefined ? null : `URL recém-extraída: ${diagnostic.urlFresh ? 'SIM' : 'NÃO'}`,
+    line('Causa detectada', diagnostic.causeDetected),
+    line('Diagnóstico', diagnostic.diagnosis),
+    line('Exceção', diagnostic.exceptionClass),
+    line('Mensagem original', diagnostic.exceptionMessage || diagnostic.originalError),
+    line('Provider error', diagnostic.providerError),
+    diagnostic.causes?.length ? `Causas anteriores: ${diagnostic.causes.map((cause) => `${cause.code || 'sem código'} / ${cause.stage || 'etapa desconhecida'}`).join(' → ')}` : null,
+    diagnostic.attempts?.length ? attempts : null,
+  ].filter(Boolean).join('\n');
 }
 
-/**
- * Translate Firebase errors into friendly Portuguese messages.
- */
-export function translateFirebaseError(firebaseError) {
-  if (!firebaseError) return 'Erro desconhecido';
-
-  const errorLower = firebaseError.toLowerCase();
-
-  if (errorLower.includes('user-not-found')) return 'Usuário não encontrado. Verifique seu email.';
-  if (errorLower.includes('wrong-password')) return 'Senha incorreta. Tente novamente.';
-  if (errorLower.includes('invalid-email')) return 'Email inválido. Verifique o formato.';
-  if (errorLower.includes('email-already-in-use')) return 'Este email já está em uso. Tente fazer login.';
-  if (errorLower.includes('weak-password')) return 'A senha é muito fraca. Use pelo menos 6 caracteres.';
-  if (errorLower.includes('invalid-credential')) return 'Credenciais inválidas. Verifique email e senha.';
-  if (errorLower.includes('too-many-requests')) return 'Muitas tentativas. Aguarde alguns minutos.';
-  if (errorLower.includes('network-request-failed')) return 'Erro de conexão. Verifique sua internet.';
-  if (errorLower.includes('operation-not-allowed')) return 'Este método de login não está habilitado.';
-  if (errorLower.includes('permission-denied')) return 'Sem permissão para acessar os dados.';
-  if (errorLower.includes('not-found')) return 'Documento não encontrado.';
-  if (errorLower.includes('unavailable')) return 'Serviço indisponível. Tente novamente.';
-  if (errorLower.includes('fetch') || errorLower.includes('network')) return 'Erro de conexão. Verifique sua internet.';
-  return 'Ocorreu um erro. Tente novamente.';
-}
-
-export function translateYtDlpError(error) {
+export function translateInnerTubeError(error) {
   if (!error) return 'Não foi possível obter a mídia.';
   const code = typeof error === 'object' ? error.code : '';
   const message = typeof error === 'object' ? error.error : String(error);
@@ -502,18 +601,18 @@ export function translateYtDlpError(error) {
     case 'VIDEO_UNAVAILABLE':
       return 'Este vídeo está indisponível, privado ou foi removido.';
     case 'FORMAT_NOT_FOUND':
-    case 'YTDLP_FORMAT_NOT_FOUND':
+    case 'INNERTUBE_FORMAT_NOT_FOUND':
       return 'Nenhum formato compatível foi encontrado para este dispositivo.';
     case 'NETWORK_ERROR':
       return 'Não foi possível conectar à fonte do vídeo.';
     case 'TIMEOUT':
-    case 'YTDLP_TIMEOUT':
+    case 'INNERTUBE_TIMEOUT':
       return 'A fonte demorou demais para responder. Tente novamente.';
     case 'AUTH_REQUIRED':
-    case 'YTDLP_AUTH_REQUIRED':
+    case 'INNERTUBE_AUTH_REQUIRED':
       return 'Este conteúdo exige autenticação. Entre com sua conta do YouTube na tela de login.';
     case 'PROVIDER_BLOCKED':
-    case 'YTDLP_PROVIDER_BLOCKED':
+    case 'INNERTUBE_PROVIDER_BLOCKED':
       return 'A fonte solicitou verificação. Este conteúdo não pode ser processado sem autenticação.';
     case 'NATIVE_MODULE_UNAVAILABLE':
       return 'O processamento local não está disponível nesta versão do app.';
@@ -529,12 +628,12 @@ export function formatValidationErrors(errors) {
 }
 
 export default {
-  translateFirebaseError,
-  translateYtDlpError,
+  translateInnerTubeError,
   formatValidationErrors,
   safeUrlParts,
   safeErrorText,
   getHttpStatus,
+  httpStatusFromNativeCode,
   getHeaderPresence,
   createStreamDiagnostic,
   errorCategory,

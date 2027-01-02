@@ -27,6 +27,10 @@ struct LomaTunesVideoViewProps : winrt::implements<LomaTunesVideoViewProps, winr
        auto cloneFromProps = cloneFrom.as<LomaTunesVideoViewProps>();
        resizeMode = cloneFromProps->resizeMode;
        active = cloneFromProps->active;
+       hudX = cloneFromProps->hudX;
+       hudY = cloneFromProps->hudY;
+       hudWidth = cloneFromProps->hudWidth;
+       hudHeight = cloneFromProps->hudHeight;
   
      }
   }
@@ -40,6 +44,18 @@ struct LomaTunesVideoViewProps : winrt::implements<LomaTunesVideoViewProps, winr
 
   REACT_FIELD(active)
   bool active{true};
+
+  REACT_FIELD(hudX)
+  std::optional<double> hudX{};
+
+  REACT_FIELD(hudY)
+  std::optional<double> hudY{};
+
+  REACT_FIELD(hudWidth)
+  std::optional<double> hudWidth{};
+
+  REACT_FIELD(hudHeight)
+  std::optional<double> hudHeight{};
 
   const winrt::Microsoft::ReactNative::ViewProps ViewProps;
 };
