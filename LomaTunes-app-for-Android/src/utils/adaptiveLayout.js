@@ -40,7 +40,11 @@ export function getAdaptiveLayout(width, height, options = {}) {
   const safeWidth = dimension(width, 390);
   const safeHeight = dimension(height, 844);
   const aspectRatio = safeWidth / safeHeight;
-  const breakpoint = safeWidth < BREAKPOINTS.compact
+  // Android TV reports dp, not pixels: a 1080p TiVo is 960x540dp,
+  // below every wide threshold, so the player fell back to the
+  // stacked phone layout Davi saw. A TV is wide by definition.
+  const tvLandscape = isTV && aspectRatio >= 1.25;
+  const breakpoint = tvLandscape ? 'wide' : safeWidth < BREAKPOINTS.compact
     ? 'compact'
     : safeWidth < BREAKPOINTS.medium
       ? 'medium'
@@ -52,7 +56,7 @@ export function getAdaptiveLayout(width, height, options = {}) {
 
   // Both columns need real room: a 900px-wide window is landscape, but a
   // ~340px cover plus a readable lyrics column does not fit there.
-  const playerSideBySide = safeWidth >= BREAKPOINTS.playerSideBySide && aspectRatio >= 1.25;
+  const playerSideBySide = (tvLandscape || safeWidth >= BREAKPOINTS.playerSideBySide) && aspectRatio >= 1.25;
   const playerStacked = !playerSideBySide;
 
   const pagePadding = isCompact ? 16 : breakpoint === 'medium' ? 22 : 34;
@@ -85,7 +89,7 @@ export function getAdaptiveLayout(width, height, options = {}) {
   // the centered active line.
   const lyricsChrome = (isCompact ? 16 : 20) + 24 + 24;
   const lyricsHeight = playerSideBySide
-    ? Math.max(220, safeHeight * 0.88)
+    ? Math.max(220, safeHeight * (tvLandscape ? 0.78 : 0.88))
     : windowsStacked
       ? Math.max(240, safeHeight - lyricsArtworkSize - lyricsChrome)
       : clamp(safeHeight * 0.62, 240, 720);

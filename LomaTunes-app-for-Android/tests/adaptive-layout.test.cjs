@@ -81,7 +81,7 @@ test('both player views render lyrics before bottom identity when stacked', () =
     assert.match(view, /!stackedLyrics && \(/);
   }
   const player = read('src/screens/Player.js');
-  assert.match(player, /getAdaptiveLayout\(screenWidth, screenHeight, \{platformOS: Platform\.OS\}\)/);
+  assert.match(player, /getAdaptiveLayout\(screenWidth, screenHeight, \{platformOS: Platform\.OS, isTV: Platform\.isTV === true\}\)/);
   assert.match(player, /adaptiveLayout=\{adaptiveLayout\}/);
   assert.match(player, /height=\{showNextLyrics \? adaptiveLayout\.lyricsHeight \* 0\.6 : adaptiveLayout\.lyricsHeight\}/);
   const lyrics = read('src/components/LyricsView.js');

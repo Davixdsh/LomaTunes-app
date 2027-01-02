@@ -71,7 +71,7 @@ const LyricsView = forwardRef(function LyricsView(
   ref
 ) {
   const { width, height } = useWindowDimensions();
-  const adaptiveLayout = getAdaptiveLayout(width, height);
+  const adaptiveLayout = getAdaptiveLayout(width, height, { isTV: Platform.isTV === true, platformOS: Platform.OS });
   const sideBySide = adaptiveLayout.playerSideBySide;
   // Real device detection for the reduced TV mode. A wide Windows
   // window is side-by-side layout, not a television.

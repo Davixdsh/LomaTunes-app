@@ -97,6 +97,11 @@ export default function usePlayerControls({ isLoadingRef, mediaTypeRef, currentT
     // The layout shift when lyrics/controls swap can fire a scroll
     // event by itself; that is not the user exploring.
     if (source === 'scroll' && Date.now() - visibilityChangedAtRef.current < 800) return;
+    // Focus landing is not the user waking the HUD: when controls
+    // hide, focus falls onto the lyrics panel / artist link, whose
+    // onFocus used to re-show controls -- apaga/acende loop on the
+    // TiVo and lyrics never stayed. Back/touch/OK still wake.
+    if (source === 'focus' && !controlsVisibleRef.current) return;
     if (!controlsVisibleRef.current) {
       if (lyricsVisibleRef.current) showControls();
       return;

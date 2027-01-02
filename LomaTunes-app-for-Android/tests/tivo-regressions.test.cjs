@@ -48,3 +48,24 @@ test('5: search pill is the focus surface; transport ring is round', () => {
   // White Aleatório button needs a non-white ring.
   assert.match(read('src/screens/Artist.js'), /artist-shuffle"[^>]*focusStyle=\{\{ borderColor: '#1DB954'/s);
 });
+
+test('TV 960x540dp gets wide side-by-side, phone unchanged', () => {
+  const src = read('src/utils/adaptiveLayout.js').replace(/^export\s+/gm, '');
+  const { getAdaptiveLayout } = new Function(`${src}; return { getAdaptiveLayout };`)();
+  const tv = getAdaptiveLayout(960, 540, { isTV: true, platformOS: 'android' });
+  assert.equal(tv.breakpoint, 'wide');
+  assert.equal(tv.playerSideBySide, true);
+  assert.equal(tv.navPosition, 'top');
+  const phone = getAdaptiveLayout(390, 844, { platformOS: 'android' });
+  assert.equal(phone.playerStacked, true);
+  assert.equal(phone.navPosition, 'bottom');
+  // Same dp without TV (narrow Windows) still stacks.
+  assert.equal(getAdaptiveLayout(960, 540, { platformOS: 'windows' }).playerStacked, true);
+  assert.match(read('src/screens/Player.js'), /isTV: Platform\.isTV === true/);
+});
+
+test('lyrics blink: focus landing never re-wakes hidden controls', () => {
+  assert.match(read('src/screens/player/usePlayerControls.js'),
+    /source === 'focus' && !controlsVisibleRef\.current\) return/);
+  assert.match(read('src/screens/Player.js'), /onFocus=\{\(\) => touchVisibleControls\('focus'\)\}/);
+});

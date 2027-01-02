@@ -137,7 +137,7 @@ export default function PlayerAudioView({
       {artwork}
       <View style={[styles.trackInfo, styles.identityText]}>
         <Text style={[styles.title, styles.identityTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-        <ArtistNameLink track={currentTrack} navigation={navigation} style={[styles.artist, styles.identityArtist]} numberOfLines={2} focusId="player-artist-name-identity" scrollProps={scrollProps} onFocus={touchVisibleControls} />
+        <ArtistNameLink track={currentTrack} navigation={navigation} style={[styles.artist, styles.identityArtist]} numberOfLines={2} focusId="player-artist-name-identity" scrollProps={scrollProps} onFocus={() => touchVisibleControls('focus')} />
       </View>
     </View>
   ) : null;
@@ -183,7 +183,7 @@ export default function PlayerAudioView({
         {audioLyricsMode && isTVLayout && (
           <View style={[styles.trackInfo, styles.trackInfoTV, { width: artworkDisplayWidth }]}>
             <Text style={[styles.title, styles.lyricsTrackTitle]} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={touchVisibleControls} />
+            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={() => touchVisibleControls('focus')} />
           </View>
         )}
         </View>
@@ -192,7 +192,7 @@ export default function PlayerAudioView({
         <View style={[styles.audioPanel, isTVLayout && styles.audioPanelTV, audioLyricsMode && isTVLayout && styles.lyricsPanelTV, stackedLyrics && styles.lyricsPanelStacked]}>
           {!(audioLyricsMode && isTVLayout) && !stackedLyrics && <View style={[styles.trackInfo, isTVLayout && styles.trackInfoTV]}>
             <Text style={styles.title} numberOfLines={2}>{currentTrack?.title || '—'}</Text>
-            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={touchVisibleControls} />
+            <ArtistNameLink track={currentTrack} navigation={navigation} style={styles.artist} scrollProps={scrollProps} onFocus={() => touchVisibleControls('focus')} />
           </View>}
 
           {lyricsVisible && !controlsVisible && autoLyrics}
