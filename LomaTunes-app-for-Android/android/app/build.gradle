@@ -220,6 +220,9 @@ chaquopy {
 
 dependencies {
     implementation("com.facebook.react:react-android")
+    // FileProvider for the Android Verificar atualizações
+    // installer handoff (LomaApkUpdateModule).
+    implementation("androidx.core:core:1.13.1")
 
     def isGifEnabled = (findProperty('expo.gif.enabled') ?: "") == "true";
     def isWebpEnabled = (findProperty('expo.webp.enabled') ?: "") == "true";

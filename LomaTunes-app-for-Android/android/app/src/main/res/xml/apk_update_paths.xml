@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Only the downloaded-update folder is shared, and only with
+     the system installer, via LomaApkUpdateModule. -->
+<paths>
+    <cache-path name="apk_updates" path="apk-updates/" />
+</paths>

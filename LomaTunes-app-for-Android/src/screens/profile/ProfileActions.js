@@ -16,6 +16,9 @@ import {
   isHotUpdateAvailable, checkForUpdates, applyCheckedUpdate,
   rollbackHotUpdate, restartForHotUpdate, getInstalledHotUpdateLine,
 } from '../../services/hotUpdateService';
+import {
+  isApkUpdateAvailable, checkForApkUpdates, applyApkUpdate,
+} from '../../services/apkUpdateService';
 
 /**
  * Internet / Wi-Fi shortcut (kiosk mode). Also used by the Profile loading
@@ -111,6 +114,46 @@ export default function ProfileActions({
     } finally {
       setHotUpdateBusy(false);
       refreshHotUpdateInstalled();
+    }
+  };
+  // Android APK update (Davi 2027-01-01): same Verificar
+  // atualizações spirit as Windows, through the system
+  // installer. Separate state so the Windows flow is untouched.
+  const [apkUpdateStatus, setApkUpdateStatus] = useState('');
+  const [apkUpdateBusy, setApkUpdateBusy] = useState(false);
+  const [apkPendingUpdate, setApkPendingUpdate] = useState(null);
+  const checkApkUpdates = async () => {
+    if (apkUpdateBusy) return;
+    setApkUpdateBusy(true);
+    setApkPendingUpdate(null);
+    try {
+      const decision = await checkForApkUpdates(setApkUpdateStatus);
+      setApkUpdateStatus(decision.label || '');
+      if (decision.kind === 'update') setApkPendingUpdate(decision);
+    } catch (e) {
+      setApkUpdateStatus('Não consegui verificar agora: '
+        + String(e?.message ?? e)
+        + ' O aplicativo continua utilizável nesta versão.');
+    } finally {
+      setApkUpdateBusy(false);
+    }
+  };
+  const runApkUpdate = async (decision) => {
+    if (apkUpdateBusy) return;
+    setApkUpdateBusy(true);
+    try {
+      const result = await applyApkUpdate(decision, setApkUpdateStatus);
+      setApkUpdateStatus(result.label || '');
+      if (result.kind === 'needs-permission') {
+        // Keep the offer: after granting, Atualizar agora
+        // continues without checking again.
+        setApkPendingUpdate(decision);
+      }
+    } catch (e) {
+      setApkUpdateStatus(String(e?.message ?? e));
+      setApkPendingUpdate(decision);
+    } finally {
+      setApkUpdateBusy(false);
     }
   };
   const toggleRecommendationSource = async () => {
@@ -242,6 +285,70 @@ export default function ProfileActions({
           </Focusable>
           {!!hotUpdateStatus && (
             <Text accessibilityLiveRegion="polite" style={styles.infoText}>{hotUpdateStatus}</Text>
+          )}
+        </>
+      )}
+
+      {/* Android: Verificar atualizações downloads the new APK
+          (hash checked) and opens the system installer over
+          this app; Android asks permission and confirmation. */}
+      {isApkUpdateAvailable() && !isHotUpdateAvailable() && (
+        <>
+          <Focusable id="profile-apk-update" group="profile" order={3.95} scrollRef={pageScrollRef}
+            scrollOffsetRef={pageOffsetRef} onPress={checkApkUpdates}>
+            <TouchableOpacity focusable={false} style={styles.loginButton}
+              onPress={checkApkUpdates} disabled={apkUpdateBusy}>
+              <Text style={styles.loginButtonText}>Verificar atualizações</Text>
+            </TouchableOpacity>
+          </Focusable>
+          {!!apkPendingUpdate && (
+            <View style={styles.updatePrompt}>
+              <Text style={styles.updatePromptTitle}>
+                Há uma nova atualização disponível!
+              </Text>
+              {!!apkPendingUpdate.remote?.label && (
+                <Text style={styles.updatePromptText}>
+                  {apkPendingUpdate.remote.label}
+                </Text>
+              )}
+              <View style={styles.updatePromptActions}>
+                <Focusable id="profile-apk-update-now" group="profile" order={3.96}
+                  style={styles.updatePromptAction}
+                  scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                  onPress={() => {
+                    const decision = apkPendingUpdate;
+                    setApkPendingUpdate(null);
+                    runApkUpdate(decision);
+                  }}>
+                  <TouchableOpacity focusable={false} style={styles.updatePromptButton}
+                    disabled={apkUpdateBusy} onPress={() => {
+                      const decision = apkPendingUpdate;
+                      setApkPendingUpdate(null);
+                      runApkUpdate(decision);
+                    }}>
+                    <Text style={styles.loginButtonText}>Atualizar agora</Text>
+                  </TouchableOpacity>
+                </Focusable>
+                <Focusable id="profile-apk-update-later" group="profile" order={3.97}
+                  style={styles.updatePromptAction}
+                  scrollRef={pageScrollRef} scrollOffsetRef={pageOffsetRef}
+                  onPress={() => {
+                    setApkPendingUpdate(null);
+                    setApkUpdateStatus('Atualização adiada.');
+                  }}>
+                  <TouchableOpacity focusable={false} style={styles.updatePromptButton}
+                    onPress={() => {
+                      setApkPendingUpdate(null);
+                      setApkUpdateStatus('Atualização adiada.');
+                    }}>
+                    <Text style={styles.loginButtonText}>Atualizar depois</Text>
+                  </TouchableOpacity>
+                </Focusable>
+              </View>
+            </View>
+          )}
+          {!!apkUpdateStatus && (
+            <Text accessibilityLiveRegion="polite" style={styles.infoText}>{apkUpdateStatus}</Text>
           )}
         </>
       )}

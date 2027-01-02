@@ -31,6 +31,9 @@ import {
   restartForHotUpdate,
 } from '../services/hotUpdateService';
 import {
+  isApkUpdateAvailable, checkForApkUpdates, applyApkUpdate,
+} from '../services/apkUpdateService';
+import {
   shouldCheckForUpdate, shouldShowUpdatePrompt, updateVersionOf,
   setUpdatePromptOpen,
 } from '../services/updatePromptPolicy';
@@ -68,7 +71,9 @@ export default function UpdatePrompt() {
 
   useEffect(() => {
     mountedRef.current = true;
-    if (!isHotUpdateAvailable()) return undefined;
+    if (!isHotUpdateAvailable() && !isApkUpdateAvailable()) {
+      return undefined;
+    }
     (async () => {
       try {
         if (!shouldCheckForUpdate({
@@ -77,7 +82,11 @@ export default function UpdatePrompt() {
         })) return;
         checkedThisOpening = true;
         lastCheckAt = Date.now();
-        const result = await checkForUpdates(() => {});
+        // Windows Testing: hot update. Android: APK update
+        // (Davi 2027-01-01), same pop-up and policy.
+        const result = isHotUpdateAvailable()
+          ? await checkForUpdates(() => {})
+          : await checkForApkUpdates(() => {});
         if (mountedRef.current
           && shouldShowUpdatePrompt(
             result, dismissedThisOpeningVersion)) {
@@ -129,7 +138,9 @@ export default function UpdatePrompt() {
     setBusy(true);
     setStatus('Baixando e aplicando a atualização…');
     try {
-      const result = await applyCheckedUpdate(decision, setStatus);
+      const result = decision?.source === 'android-apk'
+        ? await applyApkUpdate(decision, setStatus)
+        : await applyCheckedUpdate(decision, setStatus);
       if (result?.kind === 'applied') {
         // No restart question (Davi 2026-12-29 17:40): applied
         // means close and reopen by itself on the new version.
@@ -153,6 +164,20 @@ export default function UpdatePrompt() {
         setApplied(true);
         setStatus('O aplicativo vai fechar, atualizar e reabrir '
           + 'sozinho.');
+      } else if (result?.kind === 'installer-launched') {
+        // Android: the system installer is open and asks the
+        // person to confirm; the app is replaced over itself.
+        // Buttons stay: cancelling the installer must not trap
+        // the person behind this pop-up.
+        setStatus(result.label
+          || 'O instalador do Android abriu: confirme para '
+          + 'atualizar.');
+      } else if (result?.kind === 'needs-permission') {
+        // Buttons return below; after granting, Atualizar
+        // agora continues from here.
+        setStatus(result.label
+          || 'Permita o LomaTunes instalar aplicativos e toque '
+          + 'em Atualizar agora de novo.');
       } else {
         // Nothing was applied: honest state, buttons return.
         setStatus('Não consegui atualizar agora. O aplicativo '
@@ -187,9 +212,10 @@ export default function UpdatePrompt() {
           Há uma nova atualização disponível!
         </Text>
         <Text style={styles.text}>
-          {version
-            ? `Versão ${version} do LomaTunes Testing.`
-            : 'Nova versão do LomaTunes Testing.'}
+          {decision?.remote?.label
+            || (version
+              ? `Versão ${version} do LomaTunes Testing.`
+              : 'Nova versão do LomaTunes Testing.')}
         </Text>
         {modal ? (
           <View style={styles.progress}>
