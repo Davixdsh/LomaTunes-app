@@ -119,6 +119,46 @@ fi
 echo "Versão atual: $CURRENT_VERSION"
 
 # ==========================================================
+# CHOOSE APK VARIANT
+# ==========================================================
+
+BUILD_VARIANT=""
+BUILD_VARIANT_LABEL=""
+GRADLE_ARGS=()
+
+while [ -z "$BUILD_VARIANT" ]; do
+    echo ""
+    echo "Qual APK você quer gerar?"
+    echo "  1) Normal"
+    echo "  2) Testing (LomaAudioEngine + Crossfade nativo)"
+    printf "Escolha 1 ou 2: "
+
+    if ! read -r BUILD_CHOICE; then
+        echo ""
+        echo "❌ Nenhuma variante escolhida. APK não gerado."
+        exit 1
+    fi
+
+    case "$BUILD_CHOICE" in
+        1|normal|Normal|NORMAL)
+            BUILD_VARIANT="normal"
+            BUILD_VARIANT_LABEL="Normal"
+            ;;
+        2|testing|Testing|TESTING)
+            BUILD_VARIANT="testing"
+            BUILD_VARIANT_LABEL="Testing"
+            GRADLE_ARGS=("-PlomaAudioEngineTesting=true")
+            ;;
+        *)
+            echo "Opção inválida. Digite 1 para Normal ou 2 para Testing."
+            ;;
+    esac
+done
+
+echo ""
+echo "✅ Variante escolhida: $BUILD_VARIANT_LABEL"
+
+# ==========================================================
 # UPDATE VERSION
 # ==========================================================
 
@@ -193,6 +233,7 @@ echo "🏗️ Iniciando compilação local do APK (Gradle)..."
 echo ""
 echo "Versão: $NEW_VERSION"
 echo "Version Code: $NEW_VERSION_CODE"
+echo "Variante: $BUILD_VARIANT_LABEL"
 echo ""
 
 # ==========================================================
@@ -397,8 +438,8 @@ echo "🚧 Parando daemons antigos do Gradle (para garantir o ambiente correto).
 (cd android && ./gradlew --stop >/dev/null 2>&1 || true)
 
 echo ""
-echo "🚧 Rodando: ./gradlew :app:assembleRelease"
-(cd android && ./gradlew :app:assembleRelease) || {
+echo "🚧 Rodando: ./gradlew :app:assembleRelease ${GRADLE_ARGS[*]}"
+(cd android && ./gradlew :app:assembleRelease "${GRADLE_ARGS[@]}") || {
     echo ""
     echo "❌ O build local falhou."
     exit 1
@@ -419,9 +460,14 @@ if [ ! -f "$LOCAL_APK" ]; then
     exit 1
 fi
 
-APK_FILE="$APK_DIR/LomaTunes-v$NEW_VERSION.apk"
+if [ "$BUILD_VARIANT" = "testing" ]; then
+    APK_FILE="$APK_DIR/LomaTunes-v$NEW_VERSION-Testing.apk"
+else
+    APK_FILE="$APK_DIR/LomaTunes-v$NEW_VERSION.apk"
+fi
 
 cp "$LOCAL_APK" "$APK_FILE"
+APK_BASENAME=$(basename "$APK_FILE")
 
 echo ""
 echo "✅ APK gerado:"
@@ -1020,7 +1066,7 @@ UPLOAD_RESPONSE=$(curl -sS \
     -X POST \
     "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name" \
     -H "Authorization: Bearer $GOOGLE_ACCESS_TOKEN" \
-    -F "metadata={\"name\":\"LomaTunes-v${NEW_VERSION}.apk\",\"mimeType\":\"application/vnd.android.package-archive\"};type=application/json;charset=UTF-8" \
+    -F "metadata={\"name\":\"${APK_BASENAME}\",\"mimeType\":\"application/vnd.android.package-archive\"};type=application/json;charset=UTF-8" \
     -F "file=@$APK_FILE;type=application/vnd.android.package-archive"
 )
 
@@ -1051,7 +1097,7 @@ echo "✅ APK ENVIADO PARA O GOOGLE DRIVE!"
 echo "=========================================="
 
 echo ""
-echo "📦 Arquivo: LomaTunes-v${NEW_VERSION}.apk"
+echo "📦 Arquivo: $APK_BASENAME"
 echo "🆔 ID: $FILE_ID"
 
 # ==========================================================
@@ -1112,7 +1158,7 @@ EMAIL_TEMP=$(mktemp)
 cat > "$EMAIL_TEMP" <<EOF
 From: LomaTunes <$EMAIL_REMETENTE>
 To: $EMAIL_DESTINO
-Subject: LomaTunes v$NEW_VERSION - Novo APK
+Subject: LomaTunes v$NEW_VERSION $BUILD_VARIANT_LABEL - Novo APK
 MIME-Version: 1.0
 Content-Type: text/html; charset="UTF-8"
 
@@ -1122,13 +1168,15 @@ Content-Type: text/html; charset="UTF-8"
 
 <p><strong>Version Code:</strong> $NEW_VERSION_CODE</p>
 
+<p><strong>Variante:</strong> $BUILD_VARIANT_LABEL</p>
+
 <p>Uma nova versão do aplicativo LomaTunes foi gerada com sucesso.</p>
 
 <p>O APK está disponível para download através do Google Drive:</p>
 
 <p>
 <a href="$APK_LINK">
-📥 Baixar LomaTunes v$NEW_VERSION
+📥 Baixar LomaTunes v$NEW_VERSION $BUILD_VARIANT_LABEL
 </a>
 </p>
 
